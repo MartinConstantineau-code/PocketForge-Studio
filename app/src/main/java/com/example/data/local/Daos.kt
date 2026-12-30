@@ -26,6 +26,9 @@ interface ProjectDao {
 
     @Query("DELETE FROM app_projects WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("UPDATE app_projects SET deletionState = :state, deletionError = :error WHERE id = :id")
+    suspend fun updateDeletionState(id: Long, state: String, error: String = "")
 }
 
 @Dao

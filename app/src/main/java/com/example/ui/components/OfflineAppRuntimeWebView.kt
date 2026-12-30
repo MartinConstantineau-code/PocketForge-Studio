@@ -54,7 +54,11 @@ class OfflineAppJsBridge(
     private val onToggleStatus: (tableName: String, id: Long) -> String,
     private val onDeleteRecord: (tableName: String, id: Long) -> Boolean,
     private val onClearCompleted: (tableName: String) -> Int,
-    private val onSearchNotes: (query: String, collection: String) -> String
+    private val onSearchNotes: (query: String, collection: String) -> String,
+    private val onAddRecordResult: (tableName: String, title: String, tag: String, status: String) -> String = { _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onToggleStatusResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onDeleteRecordResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onClearCompletedResult: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" }
 ) {
     @JavascriptInterface
     fun listRecords(tableName: String): String = onListRecords(tableName)
@@ -74,6 +78,24 @@ class OfflineAppJsBridge(
 
     @JavascriptInterface
     fun searchNotes(query: String, collection: String): String = onSearchNotes(query, collection)
+
+    /**
+     * Structured-result variants (v2 contract). Each returns a JSON object with
+     * ok/error/message so generated apps can tell apart success, validation problems,
+     * database errors and storage failures — and never report a false save.
+     */
+    @JavascriptInterface
+    fun addRecordV2(tableName: String, title: String, tag: String, status: String): String =
+        onAddRecordResult(tableName, title, tag, status)
+
+    @JavascriptInterface
+    fun toggleStatusV2(tableName: String, id: Long): String = onToggleStatusResult(tableName, id)
+
+    @JavascriptInterface
+    fun deleteRecordV2(tableName: String, id: Long): String = onDeleteRecordResult(tableName, id)
+
+    @JavascriptInterface
+    fun clearCompletedV2(tableName: String): String = onClearCompletedResult(tableName)
 }
 
 /**

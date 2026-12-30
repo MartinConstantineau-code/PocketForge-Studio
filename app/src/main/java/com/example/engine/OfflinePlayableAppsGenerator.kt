@@ -8,7 +8,48 @@ package com.example.engine
  */
 object OfflinePlayableAppsGenerator {
 
-    fun generateCalculatorHtml(titleEsc: String, subtitleEsc: String, tableJs: String): String = """
+    /**
+     * Minimal save-failure banner shared by the playable templates: explains the failure,
+     * offers retry through the persistence runtime, and never clears user input.
+     */
+    private const val SAVE_ERROR_SNIPPET = """
+  function forgeShowSaveError(store, res) {
+    let banner = document.getElementById("save-error-banner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "save-error-banner";
+      banner.setAttribute("role", "alert");
+      banner.style.cssText = "position:fixed;left:12px;right:12px;bottom:16px;z-index:60;background:#7A2E2E;color:#fff;padding:12px 14px;border-radius:12px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:14px;box-shadow:0 4px 16px rgba(0,0,0,0.25);";
+      const text = document.createElement("span");
+      text.id = "save-error-text";
+      text.style.flex = "1";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Retry";
+      retry.style.cssText = "background:#fff;color:#7A2E2E;border:none;border-radius:8px;padding:8px 14px;font-weight:600;min-height:40px;cursor:pointer;";
+      retry.addEventListener("click", () => {
+        const r2 = store.retryLast();
+        if (r2.ok) { banner.remove(); } else {
+          const t = document.getElementById("save-error-text");
+          if (t) t.textContent = r2.message || "Still unable to save.";
+        }
+      });
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss";
+      dismiss.style.cssText = "background:transparent;color:#fff;border:1px solid rgba(255,255,255,0.6);border-radius:8px;padding:8px 10px;min-height:40px;cursor:pointer;";
+      dismiss.addEventListener("click", () => banner.remove());
+      banner.appendChild(text);
+      banner.appendChild(retry);
+      banner.appendChild(dismiss);
+      document.body.appendChild(banner);
+    }
+    const t = document.getElementById("save-error-text");
+    if (t) t.textContent = res.message || "Could not save.";
+  }
+"""
+
+    fun generateCalculatorHtml(titleEsc: String, subtitleEsc: String, tableJs: String, persistenceJs: String = ForgePersistenceJs.loadFromModulePaths()): String = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -104,10 +145,16 @@ object OfflinePlayableAppsGenerator {
 </div>
 
 <script>
+$persistenceJs
+</script>
+
+<script>
 (function(){
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_calc_" + TABLE;
+$SAVE_ERROR_SNIPPET
+  const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   let current = "0";
   let prev = null;
   let pendingOp = null;
@@ -130,22 +177,19 @@ object OfflinePlayableAppsGenerator {
   }
 
   function saveHistory(line) {
-    if (hasBridge) {
-      window.ForgeLocal.addRecord(TABLE, line, "Calc", "Done");
-    } else {
-      const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-      list.unshift({ id: Date.now(), title: line, priority: "Calc", status: "Done" });
-      localStorage.setItem(FALLBACK_KEY, JSON.stringify(list.slice(0, 30)));
-    }
-    loadHistory();
+    const res = store.add(line, "Calc", "Done");
+    if (!res.ok) forgeShowSaveError(store, res);
   }
 
   function loadHistory() {
-    let rows = [];
-    try {
-      rows = hasBridge ? JSON.parse(window.ForgeLocal.listRecords(TABLE) || "[]")
-                       : JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-    } catch(e) { rows = []; }
+    store.loadRecords();
+  }
+
+  store.onChange(function(rows) {
+    renderHistoryRows(rows);
+  });
+
+  function renderHistoryRows(rows) {
     if (!rows.length) {
       histList.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 0;">Press = to save calculations offline.</div>';
       return;
@@ -162,12 +206,8 @@ object OfflinePlayableAppsGenerator {
     }));
     histList.querySelectorAll("[data-del]").forEach(btn => btn.addEventListener("click", () => {
       const id = Number(btn.getAttribute("data-del"));
-      if (hasBridge) window.ForgeLocal.deleteRecord(TABLE, id);
-      else {
-        const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]").filter(x => Number(x.id) !== id);
-        localStorage.setItem(FALLBACK_KEY, JSON.stringify(list));
-      }
-      loadHistory();
+      const res = store.remove(id);
+      if (!res.ok) forgeShowSaveError(store, res);
     }));
   }
 
@@ -241,9 +281,8 @@ object OfflinePlayableAppsGenerator {
     document.getElementById("histCard").style.display = historyVisible ? "block" : "none";
   });
   document.getElementById("clearHistBtn").addEventListener("click", () => {
-    if (hasBridge) window.ForgeLocal.clearCompleted(TABLE);
-    else localStorage.removeItem(FALLBACK_KEY);
-    loadHistory();
+    const res = store.clearCompleted();
+    if (!res.ok) forgeShowSaveError(store, res);
   });
 
   render();
@@ -254,7 +293,7 @@ object OfflinePlayableAppsGenerator {
 </html>
 """.trimIndent()
 
-    fun generateSnakeHtml(titleEsc: String, subtitleEsc: String, tableJs: String): String = """
+    fun generateSnakeHtml(titleEsc: String, subtitleEsc: String, tableJs: String, persistenceJs: String = ForgePersistenceJs.loadFromModulePaths()): String = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -329,10 +368,16 @@ object OfflinePlayableAppsGenerator {
 </div>
 
 <script>
+$persistenceJs
+</script>
+
+<script>
 (function(){
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_snake_" + TABLE;
+$SAVE_ERROR_SNIPPET
+  const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
   const CELLS = 16;
@@ -353,11 +398,10 @@ object OfflinePlayableAppsGenerator {
   }
 
   function loadScores() {
-    let rows = [];
-    try {
-      rows = hasBridge ? JSON.parse(window.ForgeLocal.listRecords(TABLE) || "[]")
-                       : JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-    } catch(e) { rows = []; }
+    store.loadRecords();
+  }
+
+  store.onChange(function(rows) {
     const parsed = rows.map(r => {
       const m = String(r.title || "").match(/(\d+)/);
       return { pts: m ? parseInt(m[1], 10) : 0, label: r.title || "0 pts", mode: r.priority || "Classic" };
@@ -372,19 +416,14 @@ object OfflinePlayableAppsGenerator {
         '<div class="score-row"><span>#' + (i+1) + ' ' + p.label.replace(/</g,"&lt;") + '</span><span style="color:var(--muted)">' + p.mode + '</span></div>'
       ).join("");
     }
-  }
+  });
 
   function recordScore(pts) {
     if (pts <= 0) return;
     const speedName = speedMs <= 85 ? "Turbo" : (speedMs >= 160 ? "Chill" : "Classic");
     const label = pts + " pts";
-    if (hasBridge) window.ForgeLocal.addRecord(TABLE, label, speedName, "Done");
-    else {
-      const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-      list.unshift({ id: Date.now(), title: label, priority: speedName, status: "Done" });
-      localStorage.setItem(FALLBACK_KEY, JSON.stringify(list.slice(0, 20)));
-    }
-    loadScores();
+    const res = store.add(label, speedName, "Done");
+    if (!res.ok) forgeShowSaveError(store, res);
   }
 
   function draw() {
@@ -496,7 +535,7 @@ object OfflinePlayableAppsGenerator {
 </html>
 """.trimIndent()
 
-    fun generateTicTacToeHtml(titleEsc: String, subtitleEsc: String, tableJs: String): String = """
+    fun generateTicTacToeHtml(titleEsc: String, subtitleEsc: String, tableJs: String, persistenceJs: String = ForgePersistenceJs.loadFromModulePaths()): String = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -556,10 +595,16 @@ object OfflinePlayableAppsGenerator {
 </div>
 
 <script>
+$persistenceJs
+</script>
+
+<script>
 (function(){
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_ttt_" + TABLE;
+$SAVE_ERROR_SNIPPET
+  const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 
   let cells = Array(9).fill("");
@@ -606,21 +651,15 @@ object OfflinePlayableAppsGenerator {
 
   function saveResult(winner) {
     const label = winner === "DRAW" ? "Draw" : (winner + " Won");
-    if (hasBridge) window.ForgeLocal.addRecord(TABLE, label, vsAi ? "vs AI" : "2P", "Done");
-    else {
-      const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-      list.unshift({ id: Date.now(), title: label, priority: vsAi ? "vs AI" : "2P", status: "Done" });
-      localStorage.setItem(FALLBACK_KEY, JSON.stringify(list));
-    }
-    loadScores();
+    const res = store.add(label, vsAi ? "vs AI" : "2P", "Done");
+    if (!res.ok) forgeShowSaveError(store, res);
   }
 
   function loadScores() {
-    let rows = [];
-    try {
-      rows = hasBridge ? JSON.parse(window.ForgeLocal.listRecords(TABLE) || "[]")
-                       : JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-    } catch(e) { rows = []; }
+    store.loadRecords();
+  }
+
+  store.onChange(function(rows) {
     let x = 0, o = 0, d = 0;
     rows.forEach(r => {
       const t = String(r.title || "");
@@ -629,7 +668,7 @@ object OfflinePlayableAppsGenerator {
     document.getElementById("xWins").textContent = x;
     document.getElementById("oWins").textContent = o;
     document.getElementById("draws").textContent = d;
-  }
+  });
 
   function render() {
     const board = document.getElementById("board");
@@ -706,7 +745,7 @@ object OfflinePlayableAppsGenerator {
 </html>
 """.trimIndent()
 
-    fun generateNotepadHtml(titleEsc: String, subtitleEsc: String, tableJs: String): String = """
+    fun generateNotepadHtml(titleEsc: String, subtitleEsc: String, tableJs: String, persistenceJs: String = ForgePersistenceJs.loadFromModulePaths()): String = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -757,10 +796,18 @@ object OfflinePlayableAppsGenerator {
   </div>
 </div>
 <script>
+$persistenceJs
+</script>
+
+<script>
 (function(){
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_notes_" + TABLE;
+$SAVE_ERROR_SNIPPET
+  const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
+  let noteRows = [];
+  store.onChange(function(rows) { noteRows = rows; renderNotes(); });
   const TAGS = ["Note", "Idea", "Draft", "Pinned"];
   let selectedTag = "Note";
   let query = "";
@@ -774,11 +821,11 @@ object OfflinePlayableAppsGenerator {
   }
 
   function loadNotes(){
-    let rows = [];
-    try {
-      rows = hasBridge ? JSON.parse(window.ForgeLocal.listRecords(TABLE) || "[]")
-                       : JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-    } catch(e){ rows = []; }
+    store.loadRecords();
+  }
+
+  function renderNotes(){
+    const rows = noteRows;
     const filtered = rows.filter(r => !query || String(r.title||"").toLowerCase().includes(query.toLowerCase()));
     const box = document.getElementById("notesList");
     if (!filtered.length) {
@@ -796,12 +843,8 @@ object OfflinePlayableAppsGenerator {
     }).join("");
     box.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => {
       const id = Number(b.getAttribute("data-del"));
-      if (hasBridge) window.ForgeLocal.deleteRecord(TABLE, id);
-      else {
-        const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]").filter(x => Number(x.id) !== id);
-        localStorage.setItem(FALLBACK_KEY, JSON.stringify(list));
-      }
-      loadNotes();
+      const res = store.remove(id);
+      if (!res.ok) forgeShowSaveError(store, res);
     }));
   }
 
@@ -811,18 +854,16 @@ object OfflinePlayableAppsGenerator {
     const b = document.getElementById("noteBody").value.trim();
     if (!t) return;
     const combined = b ? (t + " — " + b) : t;
-    if (hasBridge) window.ForgeLocal.addRecord(TABLE, combined, selectedTag, "Open");
-    else {
-      const list = JSON.parse(localStorage.getItem(FALLBACK_KEY) || "[]");
-      list.unshift({ id: Date.now(), title: combined, priority: selectedTag, status: "Open", created_at: new Date().toISOString().slice(0,10) });
-      localStorage.setItem(FALLBACK_KEY, JSON.stringify(list));
+    const res = store.add(combined, selectedTag, "Open");
+    if (res.ok) {
+      document.getElementById("noteTitle").value = "";
+      document.getElementById("noteBody").value = "";
+    } else {
+      forgeShowSaveError(store, res);
     }
-    document.getElementById("noteTitle").value = "";
-    document.getElementById("noteBody").value = "";
-    loadNotes();
   });
 
-  document.getElementById("searchBox").addEventListener("input", e => { query = e.target.value || ""; loadNotes(); });
+  document.getElementById("searchBox").addEventListener("input", e => { query = e.target.value || ""; renderNotes(); });
   document.getElementById("themeBtn").addEventListener("click", () => document.body.classList.toggle("dark"));
   renderTags();
   loadNotes();

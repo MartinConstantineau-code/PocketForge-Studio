@@ -40,6 +40,26 @@ class ExampleInstrumentedTest {
   }
 
   @Test
+  fun verifiedDeletionRemovesEverythingOrReportsIncomplete() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val container = com.example.di.AppContainer(context)
+    val repo = container.repository
+    kotlinx.coroutines.runBlocking {
+      // Create a project with real generated files and preview data.
+      val projectId = repo.createProject(
+        name = "Deletion Probe",
+        description = "temporary",
+        targetStack = "Flutter"
+      )
+      assertTrue(projectId > 0)
+      repo.syncProjectFiles(projectId)
+      val outcome = repo.deleteProject(projectId)
+      assertTrue("deletion must verify cleanly: ${outcome.failedSteps}", outcome.verified)
+      assertTrue(outcome.failedSteps.isEmpty())
+    }
+  }
+
+  @Test
   fun useAppContext() {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext

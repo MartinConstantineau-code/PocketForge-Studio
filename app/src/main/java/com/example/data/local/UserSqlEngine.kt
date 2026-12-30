@@ -24,6 +24,59 @@ data class SqlQueryResult(
 /**
  * Metadata describing a table inside the user's offline local database.
  */
+/**
+ * Structured result of a single database mutation, distinguishing success,
+ * validation problems, database errors and storage failures so that no caller
+ * ever has to guess whether user input was actually persisted.
+ */
+enum class SqlOpError { NONE, VALIDATION, DATABASE, STORAGE, UNAVAILABLE, UNKNOWN }
+
+data class SqlOpResult(
+    val ok: Boolean,
+    val id: Long = -1L,
+    val affected: Int = 0,
+    val status: String = "",
+    val error: SqlOpError = SqlOpError.NONE,
+    val message: String = ""
+) {
+    fun toJson(): String {
+        val obj = org.json.JSONObject()
+        obj.put("ok", ok)
+        if (id >= 0) obj.put("id", id)
+        if (affected > 0) obj.put("affected", affected)
+        if (status.isNotBlank()) obj.put("status", status)
+        if (!ok) {
+            obj.put("error", error.name.lowercase())
+            obj.put("message", message.ifBlank {
+                when (error) {
+                    SqlOpError.VALIDATION -> "The entry is missing required information."
+                    SqlOpError.DATABASE -> "The on-device database reported an error."
+                    SqlOpError.STORAGE -> "Device storage is full or unavailable."
+                    SqlOpError.UNAVAILABLE -> "Storage is unavailable."
+                    else -> "The operation could not be completed."
+                }
+            })
+        }
+        return obj.toString()
+    }
+
+    companion object {
+        fun failure(error: SqlOpError, message: String = "") =
+            SqlOpResult(ok = false, error = error, message = message)
+
+        fun classify(e: Throwable): SqlOpError {
+            val name = e.javaClass.simpleName
+            val msg = (e.message ?: "").lowercase()
+            return when {
+                name.contains("SQLiteFull") || "sqlite_full" in msg || "database or disk is full" in msg ||
+                    "no space left" in msg || "out of memory" in msg -> SqlOpError.STORAGE
+                name.startsWith("SQLite") || name.contains("SQLException") -> SqlOpError.DATABASE
+                else -> SqlOpError.UNKNOWN
+            }
+        }
+    }
+}
+
 data class SqlTableInfo(
     val name: String,
     val columns: List<String>,
@@ -637,10 +690,53 @@ class UserSqlEngine(
         tag: String = "Gentle",
         status: String = "Open"
     ): Long {
-        val safeTable = sanitizeTableName(tableName)
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return -1L
         return try {
+            insertAppRecordOrThrow(tableName, title, tag, status)
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    /**
+     * Structured variant of [insertAppRecordSync]: reports validation, database and
+     * storage failures explicitly so generated apps can preserve user input and retry.
+     */
+    fun insertAppRecordResultSync(
+        tableName: String,
+        title: String,
+        tag: String = "Gentle",
+        status: String = "Open"
+    ): SqlOpResult {
+        if (title.trim().isBlank()) {
+            return SqlOpResult.failure(SqlOpError.VALIDATION, "The entry is empty.")
+        }
+        if (tableName.isBlank()) {
+            return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing target table.")
+        }
+        return try {
+            val id = insertAppRecordOrThrow(tableName, title, tag, status)
+            if (id > 0) {
+                SqlOpResult(ok = true, id = id)
+            } else {
+                SqlOpResult.failure(SqlOpError.DATABASE, "The insert did not produce a row.")
+            }
+        } catch (e: Exception) {
+            SqlOpResult.failure(SqlOpResult.classify(e), e.message ?: "")
+        }
+    }
+
+    private fun insertAppRecordOrThrow(
+        tableName: String,
+        title: String,
+        tag: String = "Gentle",
+        status: String = "Open"
+    ): Long {
+        val safeTable = sanitizeTableName(tableName)
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) throw IllegalArgumentException("blank title")
+        return run {
             val db = openWritable()
             ensureStandardTable(db, safeTable)
             val cols = mutableListOf<String>()
@@ -686,62 +782,105 @@ class UserSqlEngine(
                 if (v is Long) stmt.bindLong(idx + 1, v) else stmt.bindString(idx + 1, v.toString())
             }
             stmt.executeInsert()
-        } catch (_: Exception) {
-            -1L
         }
     }
 
     /**
      * Toggles a row's status between 'Open' and 'Done' using a parameterized query.
      */
-    fun toggleRecordStatusSync(tableName: String, id: Long): String {
+    private fun toggleRecordStatusOrThrow(tableName: String, id: Long): String {
         val safeTable = sanitizeTableName(tableName)
-        return try {
-            val db = openWritable()
-            var currentStatus = "Open"
-            db.rawQuery("SELECT status FROM $safeTable WHERE id = ?", arrayOf(id.toString())).use { c ->
-                if (c.moveToFirst() && !c.isNull(0)) {
-                    currentStatus = c.getString(0) ?: "Open"
-                }
+        val db = openWritable()
+        var currentStatus = "Open"
+        db.rawQuery("SELECT status FROM $safeTable WHERE id = ?", arrayOf(id.toString())).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                currentStatus = c.getString(0) ?: "Open"
             }
-            val nextStatus = if (currentStatus.equals("Done", ignoreCase = true)) "Open" else "Done"
-            val stmt = db.compileStatement("UPDATE $safeTable SET status = ? WHERE id = ?")
-            stmt.bindString(1, nextStatus)
-            stmt.bindLong(2, id)
-            stmt.executeUpdateDelete()
-            nextStatus
+        }
+        val nextStatus = if (currentStatus.equals("Done", ignoreCase = true)) "Open" else "Done"
+        val stmt = db.compileStatement("UPDATE $safeTable SET status = ? WHERE id = ?")
+        stmt.bindString(1, nextStatus)
+        stmt.bindLong(2, id)
+        stmt.executeUpdateDelete()
+        return nextStatus
+    }
+
+    fun toggleRecordStatusResultSync(tableName: String, id: Long): SqlOpResult {
+        if (id <= 0) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing record identifier.")
+        return try {
+            val status = toggleRecordStatusOrThrow(tableName, id)
+            SqlOpResult(ok = true, status = status)
+        } catch (e: Exception) {
+            SqlOpResult.failure(SqlOpResult.classify(e), e.message ?: "")
+        }
+    }
+
+    fun toggleRecordStatusSync(tableName: String, id: Long): String {
+        return try {
+            toggleRecordStatusOrThrow(tableName, id)
         } catch (_: Exception) {
             "Open"
         }
+    }
+
+    private fun deleteRecordByIdOrThrow(tableName: String, id: Long): Int {
+        val safeTable = sanitizeTableName(tableName)
+        val db = openWritable()
+        val stmt = db.compileStatement("DELETE FROM $safeTable WHERE id = ?")
+        stmt.bindLong(1, id)
+        return stmt.executeUpdateDelete()
     }
 
     /**
      * Deletes a single row by id using a parameterized query.
      */
     fun deleteRecordByIdSync(tableName: String, id: Long): Boolean {
-        val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = openWritable()
-            val stmt = db.compileStatement("DELETE FROM $safeTable WHERE id = ?")
-            stmt.bindLong(1, id)
-            stmt.executeUpdateDelete() > 0
+            deleteRecordByIdOrThrow(tableName, id) > 0
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun deleteRecordResultSync(tableName: String, id: Long): SqlOpResult {
+        if (id <= 0) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing record identifier.")
+        return try {
+            val affected = deleteRecordByIdOrThrow(tableName, id)
+            if (affected > 0) {
+                SqlOpResult(ok = true, affected = affected)
+            } else {
+                SqlOpResult.failure(SqlOpError.DATABASE, "No matching record was found to delete.")
+            }
+        } catch (e: Exception) {
+            SqlOpResult.failure(SqlOpResult.classify(e), e.message ?: "")
+        }
+    }
+
+    private fun clearCompletedOrThrow(tableName: String): Int {
+        val safeTable = sanitizeTableName(tableName)
+        val db = openWritable()
+        val stmt = db.compileStatement("DELETE FROM $safeTable WHERE LOWER(status) = ?")
+        stmt.bindString(1, "done")
+        return stmt.executeUpdateDelete()
     }
 
     /**
      * Deletes all rows marked 'Done' in a project table.
      */
     fun clearCompletedRecordsSync(tableName: String): Int {
-        val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = openWritable()
-            val stmt = db.compileStatement("DELETE FROM $safeTable WHERE LOWER(status) = ?")
-            stmt.bindString(1, "done")
-            stmt.executeUpdateDelete()
+            clearCompletedOrThrow(tableName)
         } catch (_: Exception) {
             0
+        }
+    }
+
+    fun clearCompletedResultSync(tableName: String): SqlOpResult {
+        return try {
+            val affected = clearCompletedOrThrow(tableName)
+            SqlOpResult(ok = true, affected = affected)
+        } catch (e: Exception) {
+            SqlOpResult.failure(SqlOpResult.classify(e), e.message ?: "")
         }
     }
 }

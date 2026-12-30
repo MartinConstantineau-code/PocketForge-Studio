@@ -872,10 +872,8 @@ private fun FlutterCodeEditorTab(
     runtime: WorkspaceRuntimeState,
     viewModel: ForgeViewModel
 ) {
-    var editorText by remember(runtime.selectedFilePath, runtime.selectedFileContent) {
-        mutableStateOf(runtime.selectedFileContent)
-    }
-    val hasUnsaved = editorText != runtime.selectedFileContent
+    val editorText = runtime.editorText
+    val hasUnsaved = runtime.editorDraftDirty
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -915,27 +913,68 @@ private fun FlutterCodeEditorTab(
                     )
                     if (hasUnsaved) {
                         StatusPill(
-                            text = "Edited",
+                            text = if (runtime.editorDraftRecovered) "Draft recovered" else "Unsaved draft",
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
-                    },
-                    enabled = !runtime.selectedFilePath.startsWith("proposals/"),
-                    modifier = Modifier.testTag("save_code_file_button")
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save File")
+                if (runtime.selectedFilePath.startsWith("proposals/")) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.acceptProposal(projectId, runtime.selectedFilePath) },
+                            modifier = Modifier.testTag("accept_proposal_button")
+                        ) { Text("Accept") }
+                        OutlinedButton(
+                            onClick = { viewModel.rejectProposal(projectId, runtime.selectedFilePath) },
+                            modifier = Modifier.testTag("reject_proposal_button")
+                        ) { Text("Reject") }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
+                        },
+                        modifier = Modifier.testTag("save_code_file_button")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save File")
+                    }
                 }
             }
         }
 
         item {
+            if (runtime.editorDraftConflicted) {
+                Text(
+                    "The saved file changed since this draft was started. Saving will overwrite those changes; discarding keeps them.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (runtime.editorDraftRecovered) {
+                Text(
+                    "Recovered unsaved edits from a previous session.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = hasUnsaved,
+                    onClick = { viewModel.discardEditorDraft(projectId) }
+                ) { Text("Discard edits") }
+                OutlinedButton(
+                    enabled = runtime.editorCanUndo,
+                    onClick = { viewModel.undoEditorChange(projectId) },
+                    modifier = Modifier.testTag("editor_undo_button")
+                ) { Text("Undo") }
+                OutlinedButton(
+                    enabled = runtime.editorCanRedo,
+                    onClick = { viewModel.redoEditorChange(projectId) },
+                    modifier = Modifier.testTag("editor_redo_button")
+                ) { Text("Redo") }
+            }
             OutlinedButton(
                 enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
                 onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath) }
@@ -947,7 +986,7 @@ private fun FlutterCodeEditorTab(
             OutlinedTextField(
                 value = editorText,
                 readOnly = runtime.selectedFilePath.startsWith("proposals/"),
-                onValueChange = { editorText = it },
+                onValueChange = { viewModel.onEditorTextChange(projectId, it) },
                 textStyle = CodeTextStyle,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -981,6 +1020,17 @@ private fun FilesAndBuildTab(
                 Text("The ZIP includes a Flutter WebView runner for saved HTML and separate native Flutter canvas sources. The runner has no studio bridge. Saved records, models and signed builds are excluded.")
                 if (runtime.projectFiles.any { it.relativePath.startsWith("proposals/") }) {
                     Text("Edited files preserved. Review proposed replacements in proposals/ before exporting. Proposals are excluded from the ZIP.")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.rollbackRegeneration(project.id) },
+                    modifier = Modifier.testTag("rollback_regeneration_button")
+                ) { Text("Undo last regeneration") }
+                if (runtime.appRuntimeOutdated) {
+                    Text(
+                        "This app's save layer predates the reliability fix: failed saves can be reported as successful. Tap Regenerate once to upgrade it — your hand-edits are preserved as proposals.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(

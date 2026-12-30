@@ -662,6 +662,13 @@ private fun ProjectOverviewCard(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (project.deletionState == "deletion_incomplete") {
+                    Text(
+                        text = "Deletion incomplete — some data could not be verified as removed. Tap delete again to finish cleanup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text(
                     text = project.description,
                     style = MaterialTheme.typography.bodySmall,

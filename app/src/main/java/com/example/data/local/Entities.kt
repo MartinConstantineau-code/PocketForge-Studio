@@ -17,7 +17,9 @@ data class AppProjectEntity(
     val pqcSignedFingerprint: String = "",
     val zkpEnabled: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletionState: String = "active",
+    val deletionError: String = ""
 )
 
 @Entity(tableName = "local_models")

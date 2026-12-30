@@ -17,7 +17,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         FineTuneAdapterEntity::class,
         VaultSecretEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class ForgeDatabase : RoomDatabase() {
@@ -29,6 +29,13 @@ abstract class ForgeDatabase : RoomDatabase() {
     abstract fun vaultSecretDao(): VaultSecretDao
 
     companion object {
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_projects ADD COLUMN deletionState TEXT NOT NULL DEFAULT 'active'")
+                db.execSQL("ALTER TABLE app_projects ADD COLUMN deletionError TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: ForgeDatabase? = null
 
@@ -50,6 +57,7 @@ abstract class ForgeDatabase : RoomDatabase() {
                         "forgelocal_encrypted_studio.db"
                     )
                         .openHelperFactory(SupportOpenHelperFactory(passphrase))
+                        .addMigrations(MIGRATION_1_2)
                         // No destructive fallback: schema upgrades must ship real migrations
                         // instead of silently erasing user projects and secrets.
                         .build()

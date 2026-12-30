@@ -100,6 +100,257 @@ class LocalWorkspaceFileManager(private val context: Context) {
             }
         }
 
+    // ---------- P0-03: staged, recoverable regeneration ----------
+
+    data class RegenOutcome(
+        val revision: Long,
+        val updatedPaths: List<String>,
+        val proposalPaths: List<String>,
+        val preservedUserFiles: List<String>
+    )
+
+    private fun stateDir(projectId: Long) = File(context.noBackupFilesDir, "generated/$projectId")
+    private fun stagingDir(projectId: Long) = File(context.noBackupFilesDir, "staging/$projectId")
+    private fun trashDir(projectId: Long) = File(context.noBackupFilesDir, "trash/$projectId")
+    private fun snapshotsRoot(projectId: Long) = File(context.noBackupFilesDir, "snapshots/$projectId")
+    private fun journalFile(projectId: Long) = File(stateDir(projectId), "journal.json")
+    private fun manifestFile(projectId: Long) = File(stateDir(projectId), "manifest.json")
+
+    private fun copyTree(from: File, to: File) {
+        if (to.exists()) to.deleteRecursively()
+        if (!from.isDirectory) return
+        from.walkTopDown().filter { it.isFile }.forEach { f ->
+            val rel = f.relativeTo(from)
+            val dest = File(to, rel.path)
+            dest.parentFile?.mkdirs()
+            f.copyTo(dest, overwrite = true)
+        }
+    }
+
+    private fun writeJournal(projectId: Long, revision: Long, phase: String) {
+        val f = journalFile(projectId)
+        f.parentFile?.mkdirs()
+        atomicWrite(f, "{\"revision\":$revision,\"phase\":\"$phase\",\"at\":${System.currentTimeMillis()}}")
+    }
+
+    /**
+     * Generate into a staging tree first, then activate with a journal so an
+     * interrupted regeneration can be completed or rolled back instead of
+     * leaving a half-written project.
+     */
+    suspend fun stagedWriteProjectFiles(projectId: Long, files: Map<String, String>): RegenOutcome =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val staging = stagingDir(projectId)
+                val revision = System.currentTimeMillis()
+
+                writeJournal(projectId, revision, "staging")
+                // Stage: full copy of the current editable tree, then apply generated output.
+                copyTree(dir, staging)
+                val state = stateDir(projectId)
+                val updated = mutableListOf<String>()
+                val proposals = mutableListOf<String>()
+                val preserved = mutableListOf<String>()
+                files.forEach { (path, content) ->
+                    val rel = sanitizeRelativePath(path)
+                    val target = File(staging, rel)
+                    val stamp = File(state, digest(rel))
+                    val old = target.takeIf { it.isFile }?.readText()
+                    val candidate = File(staging, "proposals/$rel")
+                    if (old != null && old != content &&
+                        (!stamp.isFile || stamp.readText() != digest(old))) {
+                        // User-modified: keep user content, stage the alternative as a proposal.
+                        preserved.add(rel)
+                        if (candidate.isFile && candidate.readText() != content) {
+                            archive(projectId, "proposals/$rel", candidate.readText())
+                        }
+                        atomicWrite(candidate, content)
+                        proposals.add("proposals/$rel")
+                    } else {
+                        if (old != content) {
+                            atomicWrite(target, content)
+                            updated.add(rel)
+                        }
+                        atomicWrite(stamp, digest(content))
+                        candidate.delete()
+                    }
+                }
+
+                // Preserve pre-upgrade user files that happen to live under proposals/ or
+                // use .forge-* names: anything in the staging tree without a generator
+                // provenance must never be silently discarded by activation.
+                // (Activation is a wholesale swap, so every staged file is preserved by
+                // construction; nothing outside the tree is touched.)
+
+                // Activate: swap staging into place with a journaled two-rename sequence.
+                writeJournal(projectId, revision, "activating")
+                val trash = trashDir(projectId)
+                if (trash.exists()) trash.deleteRecursively()
+                trash.parentFile?.mkdirs()
+                if (dir.exists() && !dir.renameTo(trash)) {
+                    writeJournal(projectId, revision, "failed")
+                    throw java.io.IOException("Could not stage current workspace for replacement")
+                }
+                if (!staging.renameTo(dir)) {
+                    // Roll back immediately: nothing user-owned is lost at this point.
+                    trash.renameTo(dir)
+                    writeJournal(projectId, revision, "failed")
+                    throw java.io.IOException("Could not activate regenerated workspace")
+                }
+                // Success: the previous tree becomes the pre-regeneration snapshot.
+                val snapshots = snapshotsRoot(projectId)
+                snapshots.mkdirs()
+                val snapDest = File(snapshots, "pre-$revision")
+                if (snapDest.exists()) snapDest.deleteRecursively()
+                if (!trash.renameTo(snapDest)) trash.deleteRecursively()
+                pruneSnapshots(projectId)
+                writeManifest(projectId, revision)
+                writeJournal(projectId, revision, "complete")
+                RegenOutcome(revision, updated, proposals, preserved)
+            }
+        }
+
+    private fun pruneSnapshots(projectId: Long) {
+        val snaps = snapshotsRoot(projectId).listFiles()?.sortedByDescending { it.name } ?: return
+        snaps.drop(3).forEach { it.deleteRecursively() }
+    }
+
+    private fun writeManifest(projectId: Long, revision: Long) {
+        val dir = getProjectDir(projectId)
+        val state = stateDir(projectId)
+        val entries = StringBuilder()
+        var first = true
+        dir.walkTopDown().filter { it.isFile }.forEach { f ->
+            val rel = f.relativeTo(dir).invariantSeparatorsPath
+            if (rel.split('/').any { it.startsWith(".forge-") }) return@forEach
+            val stamp = File(state, digest(rel))
+            val classified = when {
+                rel.startsWith("proposals/") -> "pending_alternative"
+                stamp.isFile && stamp.readText() == digest(f.readText()) -> "generator_owned"
+                else -> "user_authored"
+            }
+            if (!first) entries.append(',')
+            first = false
+            entries.append("\n  \"${rel.replace("\"", "\\\"")}\": {\"digest\": \"${digest(f.readText())}\", \"origin\": \"$classified\"}")
+        }
+        atomicWrite(
+            manifestFile(projectId),
+            "{\n  \"version\": 1,\"revision\": $revision,\"generatedAt\": ${System.currentTimeMillis()},\"files\": {$entries\n  }\n}"
+        )
+    }
+
+    /** Roll the editable tree back to the most recent pre-regeneration snapshot. */
+    suspend fun rollbackRegeneration(projectId: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val snapshots = snapshotsRoot(projectId).listFiles()
+                    ?.filter { it.isDirectory && it.name.startsWith("pre-") }
+                    ?.sortedByDescending { it.name }
+                val latest = snapshots?.firstOrNull() ?: return@withLock false
+                val dir = getProjectDir(projectId)
+                val revision = System.currentTimeMillis()
+                writeJournal(projectId, revision, "activating")
+                val trash = trashDir(projectId)
+                if (trash.exists()) trash.deleteRecursively()
+                trash.parentFile?.mkdirs()
+                if (dir.exists() && !dir.renameTo(trash)) {
+                    writeJournal(projectId, revision, "failed")
+                    throw java.io.IOException("Could not stage current workspace for rollback")
+                }
+                val restored = File(context.noBackupFilesDir, "rollback-staging/$projectId")
+                copyTree(latest, restored)
+                if (!restored.renameTo(dir)) {
+                    trash.renameTo(dir)
+                    restored.deleteRecursively()
+                    writeJournal(projectId, revision, "failed")
+                    throw java.io.IOException("Could not activate rolled-back workspace")
+                }
+                // Keep the pre-rollback tree as a snapshot too, so rollback is reversible.
+                val snapDest = File(snapshotsRoot(projectId).apply { mkdirs() }, "pre-$revision")
+                if (snapDest.exists()) snapDest.deleteRecursively()
+                if (!trash.renameTo(snapDest)) trash.deleteRecursively()
+                pruneSnapshots(projectId)
+                writeManifest(projectId, revision)
+                writeJournal(projectId, revision, "complete")
+                true
+            }
+        }
+
+    suspend fun hasRollbackSnapshot(projectId: Long): Boolean = withContext(Dispatchers.IO) {
+        snapshotsRoot(projectId).listFiles()
+            ?.any { it.isDirectory && it.name.startsWith("pre-") } == true
+    }
+
+    /** Complete or undo any regeneration interrupted mid-swap. Call once at startup. */
+    suspend fun recoverInterruptedRegenerations() = withContext(Dispatchers.IO) {
+        val generatedRoot = File(context.noBackupFilesDir, "generated")
+        generatedRoot.listFiles()?.filter { it.isDirectory }?.forEach { projDir ->
+            val projectId = projDir.name.toLongOrNull() ?: return@forEach
+            val journal = journalFile(projectId)
+            if (!journal.isFile) return@forEach
+            val text = runCatching { journal.readText() }.getOrNull() ?: return@forEach
+            if ("\"phase\":\"complete\"" in text || "\"phase\":\"failed\"" in text) return@forEach
+            writes.withLock {
+                val dir = File(workspacesRoot, "project_$projectId")
+                val staging = stagingDir(projectId)
+                val trash = trashDir(projectId)
+                when {
+                    // Swap finished but cleanup did not: finish it.
+                    dir.isDirectory && trash.isDirectory -> {
+                        val snapDest = File(snapshotsRoot(projectId).apply { mkdirs() }, "pre-recovered-${System.currentTimeMillis()}")
+                        if (!trash.renameTo(snapDest)) trash.deleteRecursively()
+                        staging.deleteRecursively()
+                        writeJournal(projectId, System.currentTimeMillis(), "complete")
+                    }
+                    // Swap never finished: restore the original tree wholesale.
+                    !dir.isDirectory && trash.isDirectory -> {
+                        trash.renameTo(dir)
+                        staging.deleteRecursively()
+                        writeJournal(projectId, System.currentTimeMillis(), "failed")
+                    }
+                    // Staging never activated: discard staging, original tree untouched.
+                    else -> {
+                        staging.deleteRecursively()
+                        writeJournal(projectId, System.currentTimeMillis(), "failed")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Accept a proposed alternative: it replaces the live file (which is archived first). */
+    suspend fun acceptProposal(projectId: Long, proposalPath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val rel = sanitizeRelativePath(proposalPath)
+                if (!rel.startsWith("proposals/")) return@withLock false
+                val proposal = File(getProjectDir(projectId), rel)
+                if (!proposal.isFile) return@withLock false
+                val targetRel = rel.removePrefix("proposals/")
+                val target = File(getProjectDir(projectId), targetRel)
+                if (target.isFile) archive(projectId, targetRel, target.readText())
+                atomicWrite(target, proposal.readText())
+                proposal.delete()
+                writeManifest(projectId, System.currentTimeMillis())
+                true
+            }
+        }
+
+    /** Reject a proposed alternative. It is archived before removal, never silently lost. */
+    suspend fun rejectProposal(projectId: Long, proposalPath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val rel = sanitizeRelativePath(proposalPath)
+                if (!rel.startsWith("proposals/")) return@withLock false
+                val proposal = File(getProjectDir(projectId), rel)
+                if (!proposal.isFile) return@withLock false
+                archive(projectId, rel, proposal.readText())
+                proposal.delete()
+                true
+            }
+        }
+
     suspend fun writeSingleFile(projectId: Long, relativePath: String, content: String) =
         withContext(Dispatchers.IO) {
             writes.withLock {
@@ -146,12 +397,42 @@ class LocalWorkspaceFileManager(private val context: Context) {
             }
         }
 
+    data class ProjectCleanupResult(
+        val workspaceGone: Boolean,
+        val historyGone: Boolean,
+        val generatedStateGone: Boolean,
+        val snapshotsGone: Boolean,
+        val stagingGone: Boolean
+    ) {
+        val complete: Boolean
+            get() = workspaceGone && historyGone && generatedStateGone && snapshotsGone && stagingGone
+    }
+
     suspend fun deleteProjectDir(projectId: Long): Boolean =
+        deleteProjectStorage(projectId).complete
+
+    /**
+     * Delete every piece of project-owned file storage and verify each removal.
+     * Returns per-step verification instead of a best-effort boolean.
+     */
+    suspend fun deleteProjectStorage(projectId: Long): ProjectCleanupResult =
         withContext(Dispatchers.IO) {
             val dir = File(workspacesRoot, "project_$projectId")
+            dir.deleteRecursively()
             File(context.noBackupFilesDir, "history/$projectId").deleteRecursively()
             File(context.noBackupFilesDir, "generated/$projectId").deleteRecursively()
-            dir.exists() && dir.deleteRecursively()
+            File(context.noBackupFilesDir, "snapshots/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "staging/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "trash/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "rollback-staging/$projectId").deleteRecursively()
+            ProjectCleanupResult(
+                workspaceGone = !dir.exists(),
+                historyGone = !File(context.noBackupFilesDir, "history/$projectId").exists(),
+                generatedStateGone = !File(context.noBackupFilesDir, "generated/$projectId").exists(),
+                snapshotsGone = !File(context.noBackupFilesDir, "snapshots/$projectId").exists(),
+                stagingGone = !File(context.noBackupFilesDir, "staging/$projectId").exists() &&
+                    !File(context.noBackupFilesDir, "trash/$projectId").exists()
+            )
         }
 
     suspend fun snapshotForExport(id: Long): LinkedHashMap<String, String> =

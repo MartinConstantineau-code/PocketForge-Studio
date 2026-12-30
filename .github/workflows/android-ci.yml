@@ -35,6 +35,12 @@ jobs:
         env:
           FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:compileReleaseKotlin --no-daemon
+      - name: Validate generated JavaScript contracts
+        env:
+          FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
+        run: |
+          node tools/js_tests/persistence.test.js
+          node tools/js_tests/validate_generated.js "$FORGE_FIXTURE_DIR/app/index.html" "$FORGE_FIXTURE_DIR/html_runner/assets/index.html" "$FORGE_FIXTURE_DIR"/playable_*.html
       - uses: actions/upload-artifact@v4
         with:
           name: room-schemas-and-results

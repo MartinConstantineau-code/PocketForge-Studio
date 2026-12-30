@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 class ForgeRepository(
     private val appContext: android.content.Context,
     private val db: ForgeDatabase,
+    val draftStore: com.example.data.local.EditorDraftStore,
     val sqlEngine: UserSqlEngine,
     val fileManager: LocalWorkspaceFileManager,
     val ragEngine: VectorRagEngine,
@@ -89,6 +90,7 @@ class ForgeRepository(
     }
 
     suspend fun ensureSeededOfflineWorkspace() = withContext(Dispatchers.IO) {
+        fileManager.recoverInterruptedRegenerations()
         reconcileModelFiles()
         val seedPrefs = appContext.getSharedPreferences("forgelocal_seed_state", android.content.Context.MODE_PRIVATE)
         if (seedPrefs.getBoolean("initial_seed_written", false)) return@withContext
@@ -413,11 +415,75 @@ class ForgeRepository(
     fun previewEngine(id: Long): UserSqlEngine =
         previews.getOrPut(id) { UserSqlEngine(appContext, projectId = id) }
 
-    suspend fun deleteProject(projectId: Long) = withContext(Dispatchers.IO) {
-        db.projectDao().deleteById(projectId)
+    enum class ProjectDeletionState(val dbValue: String) {
+        ACTIVE("active"),
+        PENDING_DELETION("pending_deletion"),
+        DELETING("deleting"),
+        DELETION_INCOMPLETE("deletion_incomplete"),
+        DELETED("deleted")
+    }
+
+    data class DeletionOutcome(
+        val verified: Boolean,
+        val failedSteps: List<String>
+    )
+
+    /**
+     * Verified deletion lifecycle: pending -> deleting -> (deleted | deletion_incomplete).
+     * The project row is removed only after every cleanup step is verified; otherwise the
+     * row stays with state deletion_incomplete so cleanup can be retried and the user is
+     * never told something was deleted when it was not.
+     */
+    suspend fun deleteProject(projectId: Long): DeletionOutcome = withContext(Dispatchers.IO) {
+        db.projectDao().updateDeletionState(projectId, ProjectDeletionState.PENDING_DELETION.dbValue)
+        db.projectDao().updateDeletionState(projectId, ProjectDeletionState.DELETING.dbValue)
+        val failed = mutableListOf<String>()
+
         synchronized(this@ForgeRepository) { previews.remove(projectId)?.close() }
         appContext.deleteDatabase("preview_$projectId.db")
-        fileManager.deleteProjectDir(projectId)
+        if (appContext.getDatabasePath("preview_$projectId.db").exists()) {
+            failed.add("preview database")
+        }
+
+        val cleanup = fileManager.deleteProjectStorage(projectId)
+        if (!cleanup.workspaceGone) failed.add("workspace files")
+        if (!cleanup.historyGone) failed.add("file history")
+        if (!cleanup.generatedStateGone) failed.add("generation state")
+        if (!cleanup.snapshotsGone) failed.add("snapshots")
+        if (!cleanup.stagingGone) failed.add("staging areas")
+
+        draftStore.clearProject(projectId)
+        val draftsGone = draftStore.listDrafts(projectId).isEmpty()
+        if (!draftsGone) failed.add("editor drafts")
+
+        if (failed.isEmpty()) {
+            db.projectDao().deleteById(projectId)
+            if (db.projectDao().getById(projectId) != null) {
+                failed.add("project record")
+            }
+        }
+
+        if (failed.isEmpty()) {
+            writeDeletionAudit(projectId)
+            DeletionOutcome(verified = true, failedSteps = emptyList())
+        } else {
+            db.projectDao().updateDeletionState(
+                projectId,
+                ProjectDeletionState.DELETION_INCOMPLETE.dbValue,
+                "Unverified cleanup: ${failed.joinToString()}"
+            )
+            DeletionOutcome(verified = false, failedSteps = failed)
+        }
+    }
+
+    private fun writeDeletionAudit(projectId: Long) {
+        try {
+            val dir = java.io.File(appContext.noBackupFilesDir, "deletion_audit").apply { mkdirs() }
+            java.io.File(dir, "$projectId-${System.currentTimeMillis()}.txt")
+                .writeText("projectId=$projectId deletedAt=${System.currentTimeMillis()} verified=true")
+        } catch (_: Exception) {
+            // Audit is best-effort; deletion itself is already verified.
+        }
     }
 
     suspend fun syncProjectFiles(projectId: Long): Map<String, String> = withContext(Dispatchers.IO) {
@@ -434,7 +500,7 @@ class ForgeRepository(
             coderModelName = coderName,
             embedModelName = embedName
         )
-        fileManager.writeProjectFiles(projectId, generated)
+        fileManager.stagedWriteProjectFiles(projectId, generated)
         generated
     }
 
@@ -447,6 +513,25 @@ class ForgeRepository(
 
     suspend fun saveRunnableAppHtml(projectId: Long, html: String) = withContext(Dispatchers.IO) {
         fileManager.writeSingleFile(projectId, "app/index.html", html)
+    }
+
+    suspend fun rollbackRegeneration(projectId: Long): Boolean =
+        fileManager.rollbackRegeneration(projectId)
+
+    suspend fun hasRollbackSnapshot(projectId: Long): Boolean =
+        fileManager.hasRollbackSnapshot(projectId)
+
+    suspend fun acceptProposal(projectId: Long, proposalPath: String): Boolean =
+        fileManager.acceptProposal(projectId, proposalPath)
+
+    suspend fun rejectProposal(projectId: Long, proposalPath: String): Boolean =
+        fileManager.rejectProposal(projectId, proposalPath)
+
+    suspend fun recoverInterruptedRegenerations() =
+        fileManager.recoverInterruptedRegenerations()
+
+    suspend fun getProject(projectId: Long): AppProjectEntity? = withContext(Dispatchers.IO) {
+        db.projectDao().getById(projectId)
     }
 
     suspend fun getProjectSnapshot(projectId: Long): Pair<String, String>? = withContext(Dispatchers.IO) {
@@ -486,6 +571,20 @@ class ForgeRepository(
     suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) =
         fileManager.writeSingleFile(projectId, relativePath, content)
 
+    suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) =
+        draftStore.saveDraft(projectId, relativePath, baseSha256, content)
+
+    suspend fun loadEditorDraft(projectId: Long, relativePath: String) =
+        draftStore.loadDraft(projectId, relativePath)
+
+    suspend fun listEditorDrafts(projectId: Long) = draftStore.listDrafts(projectId)
+
+    suspend fun clearEditorDraft(projectId: Long, relativePath: String) =
+        draftStore.clearDraft(projectId, relativePath)
+
+    suspend fun clearEditorDraftsForProject(projectId: Long) =
+        draftStore.clearProject(projectId)
+
     suspend fun deleteWorkspaceFile(projectId: Long, relativePath: String): Boolean =
         fileManager.deleteSingleFile(projectId, relativePath)
 
@@ -494,9 +593,21 @@ class ForgeRepository(
             val project = db.projectDao().getById(projectId) ?: return@withContext false
             val fileMap = fileManager.snapshotForExport(projectId)
             fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
+            val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+            fileMap["forge/app_spec.json"] = com.example.engine.AppSpecification.toSpecJson(blueprint, projectId)
+            fileMap["forge/compatibility_report.md"] = com.example.engine.AppSpecification.compatibilityReportMarkdown(blueprint)
             val bundle = flutterGenerator.buildExportBundleText(project.name, fileMap)
             fileManager.writeBundleToSafUri(uri, bundle)
         }
+
+    fun exportCompatibilityWarnings(project: AppProjectEntity): List<String> {
+        val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+        return com.example.engine.AppSpecification.Platform.entries
+            .filter { it != com.example.engine.AppSpecification.Platform.STUDIO_PREVIEW }
+            .flatMap { platform -> com.example.engine.AppSpecification.analyzeExport(blueprint, platform) }
+            .distinctBy { it.blockId to it.platform }
+            .map { "'${it.blockTitle}' is ${it.support.label} on ${it.platform.label}" }
+    }
 
     suspend fun exportProjectZipToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
@@ -504,6 +615,9 @@ class ForgeRepository(
             ensureProjectFilesExist(projectId)
             val fileMap = fileManager.snapshotForExport(projectId)
             fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
+            val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+            fileMap["forge/app_spec.json"] = com.example.engine.AppSpecification.toSpecJson(blueprint, projectId)
+            fileMap["forge/compatibility_report.md"] = com.example.engine.AppSpecification.compatibilityReportMarkdown(blueprint)
             if (fileMap.isEmpty()) return@withContext false
             val savedHtml = fileMap["app/index.html"] ?: return@withContext false
             if (savedHtml.isBlank()) return@withContext false

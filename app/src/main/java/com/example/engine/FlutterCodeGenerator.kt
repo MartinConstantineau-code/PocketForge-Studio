@@ -8,7 +8,9 @@ import com.example.data.local.AppProjectEntity
  * ready for offline editing, inspection, or export via Android Storage Access Framework (SAF).
  */
 class FlutterCodeGenerator(
-    private val runnableAppGenerator: OfflineRunnableAppGenerator = OfflineRunnableAppGenerator()
+    persistenceJs: String? = null,
+    private val runnableAppGenerator: OfflineRunnableAppGenerator =
+        persistenceJs?.let { OfflineRunnableAppGenerator(it) } ?: OfflineRunnableAppGenerator()
 ) {
 
     fun generateFullStackProject(

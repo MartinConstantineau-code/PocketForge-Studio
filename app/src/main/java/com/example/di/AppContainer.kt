@@ -28,7 +28,7 @@ class AppContainer(context: Context) {
     private val sqlEngine = UserSqlEngine(appContext)
     private val fileManager = LocalWorkspaceFileManager(appContext)
     private val ragEngine = VectorRagEngine()
-    private val flutterGenerator = FlutterCodeGenerator()
+    private val flutterGenerator = FlutterCodeGenerator(persistenceJs = com.example.engine.ForgePersistenceJs.fromAssets(appContext))
     private val aiOrchestrator = OfflineAiOrchestrator(ragEngine, cryptoEngine)
     private val liteRtRuntime = LiteRtLlmRuntime(appContext)
     private val byokEngine = ByokCloudAiEngine()
@@ -36,6 +36,7 @@ class AppContainer(context: Context) {
     val repository = ForgeRepository(
         appContext = appContext,
         db = database,
+        draftStore = com.example.data.local.EditorDraftStore(appContext),
         sqlEngine = sqlEngine,
         fileManager = fileManager,
         ragEngine = ragEngine,

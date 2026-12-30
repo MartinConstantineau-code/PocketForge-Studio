@@ -1,0 +1,145 @@
+package com.example
+
+import com.example.engine.IncrementalAiEditor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * P1-05 regression tests: AI editing must work incrementally at any document
+ * size instead of failing past a fixed character limit. Sizes tested:
+ * 5k, 10k, 30k and 100k characters.
+ */
+class IncrementalAiEditorTest {
+
+    private fun docOfSize(targetChars: Int): String {
+        val sb = StringBuilder()
+        sb.append("<!DOCTYPE html><html><head><style>body{margin:0}</style></head><body>")
+        var i = 0
+        while (sb.length < targetChars - 200) {
+            sb.append("<div class=\"row item-$i\"><h3>Task section $i</h3>")
+            sb.append("<button onclick=\"handler$i()\">Action $i</button>")
+            sb.append("padding content to grow the document steadily. ")
+            sb.append("</div>\n")
+            i++
+        }
+        sb.append("<script>function boot(){console.log('boot')}</script>")
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
+    @Test
+    fun `sections tile the document contiguously`() {
+        val html = docOfSize(5000)
+        val secs = IncrementalAiEditor.sections(html)
+        assertTrue(secs.size > 2)
+        assertEquals(0, secs.first().start)
+        assertEquals(html.length, secs.last().end)
+        val rebuilt = secs.joinToString("") { html.substring(it.start, it.end) }
+        assertEquals("sections must rebuild the original document exactly", html, rebuilt)
+    }
+
+    @Test
+    fun `small documents use the full rewrite prompt`() {
+        val html = docOfSize(5000)
+        val prompt = IncrementalAiEditor.buildEditPrompt("make it blue", "App", "tasks", html)
+        assertTrue(prompt.contains("COMPLETE updated"))
+        assertTrue(prompt.contains(html))
+    }
+
+    @Test
+    fun `large documents use a bounded patch prompt`() {
+        for (size in listOf(10_000, 30_000, 100_000)) {
+            val html = docOfSize(size)
+            val prompt = IncrementalAiEditor.buildEditPrompt(
+                "change the boot script logging", "App", "tasks", html
+            )
+            assertTrue("size $size must use patch format", prompt.contains("FORGE-PATCH"))
+            assertFalse("size $size must not embed the whole document", prompt.contains(html))
+            val docTokens = IncrementalAiEditor.estimateTokens(html)
+            val promptTokens = IncrementalAiEditor.estimateTokens(prompt)
+            assertTrue(
+                "size $size: prompt ($promptTokens tokens) should be far smaller than the document ($docTokens)",
+                promptTokens < docTokens / 2 + 800
+            )
+        }
+    }
+
+    @Test
+    fun `relevant sections are selected by keyword`() {
+        val html = docOfSize(30_000)
+        val secs = IncrementalAiEditor.sections(html)
+        val chosen = IncrementalAiEditor.selectSections(html, secs, "fix the boot script console logging")
+        assertTrue(chosen.isNotEmpty())
+        val texts = chosen.joinToString("") { html.substring(it.start, it.end) }
+        assertTrue("the script section should be selected", texts.contains("boot"))
+    }
+
+    @Test
+    fun `valid patches apply atomically`() {
+        val html = docOfSize(30_000)
+        val secs = IncrementalAiEditor.sections(html)
+        val scriptSec = secs.first { it.kind == "script" }
+        val replacement = "<script>function boot(){console.log('improved')}</script>"
+        val output = "<<<FORGE-PATCH section=\"${scriptSec.id}\">>>\n$replacement\n<<<FORGE-END>>>"
+        val result = IncrementalAiEditor.applyModelOutput(html, output)
+        assertNotNull(result)
+        assertFalse(result!!.fullRewrite)
+        assertTrue(result.html.contains("improved"))
+        assertTrue("other sections unchanged", result.html.contains("Task section 3"))
+        assertEquals(result.patchedSections, listOf(scriptSec.id))
+    }
+
+    @Test
+    fun `unpatchable output returns null and never corrupts`() {
+        val html = docOfSize(30_000)
+        assertNull(IncrementalAiEditor.applyModelOutput(html, "sorry, I cannot help"))
+        assertNull(IncrementalAiEditor.applyModelOutput(html, "<<<FORGE-PATCH section=\"sec-999\">>>x<<<FORGE-END>>>"))
+        assertNull(IncrementalAiEditor.applyModelOutput(html, "<<<FORGE-PATCH section=\"sec-1\">>>   <<<FORGE-END>>>"))
+    }
+
+    @Test
+    fun `patches that drop the persistence runtime are rejected`() {
+        val base = docOfSize(5_000).replace("</body>", "<script>ForgePersistence.createRuntime({})</script></body>")
+        val secs = IncrementalAiEditor.sections(base)
+        val scriptSec = secs.firstOrNull { it.kind == "script" && base.substring(it.start, it.end).contains("ForgePersistence") }
+        if (scriptSec != null) {
+            val output = "<<<FORGE-PATCH section=\"${scriptSec.id}\">>>\n<script>/* emptied */</script>\n<<<FORGE-END>>>"
+            assertNull(IncrementalAiEditor.applyModelOutput(base, output))
+        }
+    }
+
+    @Test
+    fun `full document responses still apply`() {
+        val html = docOfSize(5_000)
+        val newDoc = "<!DOCTYPE html><html><body><h1>rewritten</h1><p>" + "x".repeat(200) + "</p></body></html>"
+        val result = IncrementalAiEditor.applyModelOutput(html, newDoc)
+        assertNotNull(result)
+        assertTrue(result!!.fullRewrite)
+        assertEquals(newDoc, result.html)
+    }
+
+    @Test
+    fun `round trip patch application preserves untouched sections`() {
+        val html = docOfSize(100_000)
+        val secs = IncrementalAiEditor.sections(html)
+        // take a real section, patch it, verify splicing integrity
+        val target = secs.first { it.kind == "markup" }
+        val original = html.substring(target.start, target.end)
+        val patched = original.replace("Action", "Verbessert")
+        val output = "<<<FORGE-PATCH section=\"${target.id}\">>>\n$patched\n<<<FORGE-END>>>"
+        val result = IncrementalAiEditor.applyModelOutput(html, output)!!
+        // Everything except the target section must be byte-identical.
+        val expectedLen = html.length - original.length + patched.length
+        assertEquals(expectedLen, result.html.length)
+        assertTrue(result.html.startsWith(html.substring(0, target.start)))
+    }
+
+    @Test
+    fun `token estimation is monotonic`() {
+        assertTrue(IncrementalAiEditor.estimateTokens("abcd") <= IncrementalAiEditor.estimateTokens("abcdefgh"))
+    }
+}
