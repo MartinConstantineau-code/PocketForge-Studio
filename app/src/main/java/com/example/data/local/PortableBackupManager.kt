@@ -140,9 +140,23 @@ class PortableBackupManager(private val context: Context) {
             throw IllegalArgumentException("Not a PocketForge backup file")
         }
         val saltLen = container.read()
-        val salt = container.readNBytes(saltLen)
+        val salt = ByteArray(saltLen).also { buf ->
+            var off = 0
+            while (off < saltLen) {
+                val n = container.read(buf, off, saltLen - off)
+                if (n < 0) throw IllegalArgumentException("Truncated backup header")
+                off += n
+            }
+        }
         val nonceLen = container.read()
-        val nonce = container.readNBytes(nonceLen)
+        val nonce = ByteArray(nonceLen).also { buf ->
+            var off = 0
+            while (off < nonceLen) {
+                val n = container.read(buf, off, nonceLen - off)
+                if (n < 0) throw IllegalArgumentException("Truncated backup header")
+                off += n
+            }
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, deriveKey(passphrase, salt), GCMParameterSpec(128, nonce))
         val buf = ByteArray(64 * 1024)

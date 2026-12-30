@@ -77,3 +77,47 @@ See KNOWN_LIMITATIONS.md for the honest list.
   window is ever silently discarded.
 - **Restoration journal**: restore state transitions are durable; interrupted restores
   roll back on the next startup before any project list is shown.
+
+## Corrective round additions
+
+### Bridge version guarantee matrix (honest, per backend)
+
+| Bridge | Exactly-once | Operation identity | Uncertain outcomes | Notes |
+|--------|--------------|--------------------|--------------------|-------|
+| v3 (operation ids) | YES — recorded result returned for replays | 128-bit random + per-runtime entropy | No | Conflict on id reuse with different payload |
+| v2 (structured results) | NO | none | Yes — honest failure reporting only | Heuristic dedup marked `reconciliationRequired` |
+| v1 (plain) | NO | none | Yes | Heuristic only, never proof |
+| localStorage fallback | NO | none | Yes | Development/preview only |
+
+The runtime exposes `capabilities` — applications and audits can inspect
+`exactlyOnce`, `operationIdentity`, `uncertaintyPossible` and `bridgeVersion` instead
+of assuming. Exactly-once is claimed ONLY where the backend demonstrates it.
+
+### Operation identity — honest semantics
+
+- Ids carry 128 bits of randomness plus a per-runtime instance component; collision
+  across independent runtimes is cryptographically improbable, including under a fixed
+  clock.
+- Replay protection is **bounded**: the newest 10,000 operations per project are
+  retained. Beyond that horizon a replayed id is treated as new. This is a documented
+  bound, not a claim of indefinite protection.
+- Retention pruning is post-commit maintenance; its failure never fails a user mutation.
+- `_forge_ops` content is operational metadata: excluded from backups and user-facing
+  table listings. It is scoped to its project database and deleted with it.
+- Fingerprints cover table, kind and exact inputs — not raw payloads beyond what the
+  mutation itself stores.
+
+### Backup format v3
+
+Typed collision-proof entry identities; see BACKUP_FORMAT_V2.md (retained for v1/v2
+parsing reference) and PHASE_4_1_CORRECTIVE_AUDIT.md. User files named `records.json`,
+`project.json`, `manifest.json` or living under a `records/` directory can never
+collide with internal payloads.
+
+### Memory behavior (measured)
+
+Backup export streams rows database→zip→cipher→destination; restore decrypts in
+chunks through a temporary file. Benchmark evidence: instrumented tests
+`backupMemoryScalingBenchmark` / `backupMemoryBenchmarkLargestSize` measure peak heap
+at 1,001/10,000/100,001 records — assertions require sub-linear scaling. Results are
+written to `backup-memory-benchmark.csv` on the test device during CI runs.

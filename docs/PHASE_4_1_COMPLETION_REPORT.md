@@ -141,3 +141,34 @@ weakening was introduced; the new instrumented tests run in the existing emulato
 Unchanged from Phase 4: INTERNAL ALPHA. This phase closes the release-blocking data-integrity
 defects found in the post-merge audit; store release still requires the pre-release chores in
 docs/ROADMAP.md.
+
+---
+
+# Corrective round addendum (post-audit)
+
+An independent acceptance audit of revision `bc173257` identified nine findings.
+All production corrections are implemented on the same branch; evidence and
+method per finding: **PHASE_4_1_CORRECTIVE_AUDIT.md**; permanent regression matrix:
+**PHASE_4_1_REGRESSION_MATRIX.md**.
+
+| Finding | Severity | Status |
+|---------|----------|--------|
+| 1 WebView test depth | P0 | CORRECTED — full matrix with intermediate assertions |
+| 2 Backup namespace collisions | P0 | CORRECTED — format v3 typed identities |
+| 3 Restoration lifecycle gaps | P0 | CORRECTED — restoreState machine + hardened recovery |
+| 4 Operation identity collisions | P0 | CORRECTED — CSPRNG ids + payload fingerprints + conflicts |
+| 5 Legacy bridge honesty | P0 | CORRECTED — capabilities object, reconciliationRequired |
+| 6 Editor revision safety | P0 | CORRECTED — no UI blocking, revision-aware saves |
+| 7 Contract semantic validation | P1 | CORRECTED — executable bindings compared |
+| 8 Workspace ownership | P1 | CORRECTED — durable ownership registry |
+| 9 Migration/deletion | P1 | CORRECTED — resurrection gate + artifact accounting |
+| 10 Backup memory | P1 | CORRECTED — streaming pipeline, measured benchmarks |
+| 11 Error propagation | P1 | CORRECTED — typed BackupResultCode, localized en/fr-CA |
+
+Flutter analyzer infos: style-level lints in generated template code — reviewed,
+cosmetic, deferred to the export-hardening phase (documented in the corrective audit).
+
+Honest remaining gaps: the fault-injection interruption-point matrix (11 points) is
+covered architecturally (state machine + startup recovery) but not every point has an
+individual automated fault-injection test; scenario coverage A–E is partially
+emulator-verified. Nothing is claimed beyond what the regression matrix lists.

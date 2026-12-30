@@ -46,4 +46,14 @@
     <string name="restore_preview_title">Restaurer cette sauvegarde ?</string>
     <string name="restore_action">Restaurer</string>
     <string name="restore_never_overwrites">Importé comme nouveau projet. Les projets existants ne sont jamais écrasés.</string>
+    <!-- Corrective round: typed backup outcome messages -->
+    <string name="backup_result_no_projects">Il n’y a pas encore de projets à sauvegarder.</string>
+    <string name="backup_result_read_failed">La sauvegarde n’a pas pu être complétée parce que certaines données n’ont pas pu être lues. Rien n’a été écrit.</string>
+    <string name="backup_result_write_failed">Le fichier de sauvegarde n’a pas pu être écrit. Vérifiez la destination et réessayez.</string>
+    <string name="backup_result_wrong_passphrase">Mot de passe incorrect ou fichier de sauvegarde corrompu.</string>
+    <string name="backup_result_invalid_backup">Ce fichier n’est pas une sauvegarde PocketForge valide.</string>
+    <string name="backup_result_verification_failed">La vérification de la sauvegarde a échoué — la sauvegarde a été refusée plutôt que partiellement restaurée.</string>
+    <string name="backup_result_recovery_required">Une restauration précédente a été interrompue. La récupération a été effectuée; veuillez réessayer.</string>
+    <string name="backup_result_insufficient_storage">Stockage ou mémoire insuffisant pour compléter la sauvegarde.</string>
+    <string name="op_conflict_message">Ce changement n’a pas été appliqué parce que son identité d’opération a déjà été utilisée pour un changement différent.</string>
 </resources>

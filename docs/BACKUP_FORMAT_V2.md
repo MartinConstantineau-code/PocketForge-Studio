@@ -55,3 +55,24 @@ Every restore records its state transitions in a durable journal before mutating
 anything. A restore interrupted mid-flight (process death, crash) is detected on the
 next startup and rolled back completely: the partial project never appears in the
 project list.
+
+---
+
+## Superseded by v3 (corrective round)
+
+Format **v3** replaces v2 for all new backups: typed entry identities eliminate the
+namespace collision between user workspace files and internal payloads. v2 and v1
+backups remain readable through their original parse paths. v3 layout:
+
+```
+manifest.json                      (written last; typed items)
+project_N/meta/project.json        category: project_metadata (required)
+project_N/workspace/<path>         category: workspace_file | proposal_file
+project_N/db/records.json          category: database_records
+project_N/db/inventory.json        category: database_inventory
+```
+
+Every manifest item carries: category, archivePath, workspacePath (for workspace
+items), sha256, length, required. The parser validates duplicates, missing required
+entries, length/checksum consistency and declared-vs-found project counts; any
+validation error refuses the import rather than partially restoring.

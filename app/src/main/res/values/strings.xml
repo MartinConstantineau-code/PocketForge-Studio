@@ -46,4 +46,14 @@
     <string name="restore_preview_title">Restore this backup?</string>
     <string name="restore_action">Restore</string>
     <string name="restore_never_overwrites">Imported as a new project. Existing projects are never overwritten.</string>
+    <!-- Corrective round: typed backup outcome messages -->
+    <string name="backup_result_no_projects">There are no projects to back up yet.</string>
+    <string name="backup_result_read_failed">The backup could not be completed because some data could not be read. Nothing was written.</string>
+    <string name="backup_result_write_failed">The backup file could not be written. Check the destination and try again.</string>
+    <string name="backup_result_wrong_passphrase">Wrong passphrase or corrupted backup file.</string>
+    <string name="backup_result_invalid_backup">This is not a valid PocketForge backup file.</string>
+    <string name="backup_result_verification_failed">Backup verification failed — the backup was refused rather than partially restored.</string>
+    <string name="backup_result_recovery_required">A previous restore was interrupted. Recovery has run; please try again.</string>
+    <string name="backup_result_insufficient_storage">Not enough storage or memory to complete the backup.</string>
+    <string name="op_conflict_message">This change was not applied because its operation identity was already used for a different change.</string>
 </resources>
