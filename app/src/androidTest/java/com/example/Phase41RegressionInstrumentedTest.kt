@@ -120,6 +120,63 @@ class Phase41RegressionInstrumentedTest {
         assertTrue(parsed.entries[0].legacyRecords.isNotEmpty())
     }
 
+    @Test
+    fun emptyProjectBackupIsValidAndDistinctFromFailure() {
+        // Zero records is a legitimate backup: tables present with empty rows arrays —
+        // structurally distinct from a read failure, which must abort instead.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("EmptyProj", "e", "Flutter", startBlank = true)
+            val bytes = repo.buildEncryptedBackupBytes("pw".toCharArray(), includeRecords = true)
+                ?: error("empty project must still produce a valid backup")
+            val mgr = com.example.data.local.PortableBackupManager(context)
+            val parsed = mgr.parseBackup("pw".toCharArray(), bytes)
+            val entry = parsed.entries.first { it.name == "EmptyProj" }
+            assertNotNull("records.json exists even with zero rows", entry.recordsJson)
+            repo.deleteProject(pid)
+        }
+    }
+
+    @Test
+    fun autoincrementSequenceSurvivesRoundTrip() {
+        // After deleting the newest row, the sequence must still not reuse its id
+        // in the restored copy — sequences are part of the backup contract.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis()
+        var engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        try {
+            engine.addRecordV3Sync("seqtest", "one", "G", "Open", "sq1")
+            engine.addRecordV3Sync("seqtest", "two", "G", "Open", "sq2")
+            val arr = org.json.JSONArray(engine.queryTableRecordsJsonSync("seqtest"))
+            // delete the newest (id 2)
+            var newestId = -1L
+            for (i in 0 until arr.length()) newestId = maxOf(newestId, arr.getJSONObject(i).getLong("id"))
+            engine.deleteRecordV3Sync("seqtest", newestId, "sqd")
+            // export + restore into a second database
+            val sw = java.io.StringWriter()
+            kotlinx.coroutines.runBlocking { engine.writeBackupJson(sw) }
+            val pid2 = pid + 500
+            val engine2 = com.example.data.local.UserSqlEngine(context, projectId = pid2)
+            try {
+                kotlinx.coroutines.runBlocking { engine2.restoreBackupJson(java.io.StringReader(sw.toString())) }
+                val ins = engine2.addRecordV3Sync("seqtest", "three", "G", "Open", "sq3")
+                assertTrue(ins.ok)
+                val arr2 = org.json.JSONArray(engine2.queryTableRecordsJsonSync("seqtest"))
+                var maxId = -1L
+                for (i in 0 until arr2.length()) maxId = maxOf(maxId, arr2.getJSONObject(i).getLong("id"))
+                assertTrue("restored sequence must not reuse the retired id $newestId", maxId > newestId)
+            } finally {
+                engine2.close()
+                context.deleteDatabase("preview_$pid2.db")
+            }
+        } finally {
+            engine.close()
+            context.deleteDatabase("preview_$pid.db")
+        }
+    }
+
     // ---------- P0-9: exactly-once durable operations ----------
 
     @Test

@@ -2,8 +2,9 @@
 
 Honest list, as of the Phase 3 hardening.
 
-1. **No migration from the pre-encryption database.** The first install after the
-   SQLCipher change starts fresh. Pre-release only.
+1. **Row-count matrix ceiling in automated verification.** Backup round-trip tests run
+   to 1,001 rows in emulator CI; 10k/100k are design-verified (constant-memory streaming)
+   but not executed in CI.
 2. **Generated Flutter native sources are scaffolding.** The exported `lib/main.dart`
    compiles (CI-verified) and renders the UI blocks, but data persistence wiring
    (sqflite) is the developer's step. The HTML runner is the faithful export.
@@ -18,8 +19,9 @@ Honest list, as of the Phase 3 hardening.
 6. **PQC/ZKP features are educational experiments** with non-standard parameters —
    not real post-quantum protection. Labeled "(Lab)".
 7. **LoRA tuning is a word-weight experiment**, not neural fine-tuning.
-8. **Backups exclude records.** Restoring a backup recreates app structure, not the
-   data users typed into apps. Documented in BACKUP_AND_RECOVERY.md.
+8. **Records are excluded from structure-only backups** by design; complete-mode backups
+   (format v2) are lossless. Legacy v1 backups restore rows without original ids/dates —
+   honestly labeled at restore time.
 9. **Rollback keeps 3 snapshots** per project; deeper history is per-file only.
 10. **In the small embedded preview**, dense generated apps can overlap their bottom
     navigation; the full-screen layout is fine. Cosmetic.
@@ -34,6 +36,17 @@ Honest list, as of the Phase 3 hardening.
 - ~~Backup restore losing blueprints~~ — fixed (direct restore + verification).
 - ~~Read failures overwriting generated-app data~~ — fixed (explicit persistence states).
 - ~~No pre-encryption database migration~~ — fixed (recoverable validated migration).
+
+## Resolved in Phase 4.1
+
+- ~~200-row backup truncation~~ — fixed (streaming exact export, format v2).
+- ~~Backup read failures producing empty-but-valid-looking backups~~ — fixed (loud abort).
+- ~~Duplicate records on retry after lost acknowledgement~~ — fixed (exactly-once v3 operations).
+- ~~Content-matching as duplicate proof~~ — removed for v3-capable runtimes.
+- ~~Edits lost when navigating within the 800 ms debounce window~~ — fixed (synchronous flush).
+- ~~Interrupted restores presenting partial projects~~ — fixed (durable journal + startup rollback).
+- ~~AI validation missing constant-bound storage identifiers~~ — fixed (structured contract).
+- ~~Plaintext migration backups retained forever~~ — fixed (7-day retention policy).
 
 ## Still open
 

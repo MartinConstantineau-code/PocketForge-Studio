@@ -60,3 +60,20 @@ See KNOWN_LIMITATIONS.md for the honest list.
 - **Deletion lifecycle**: writes blocked for pending-deletion projects; interrupted
   deletions resume at startup.
 
+## Phase 4.1 additions
+
+- **Exactly-once operations (v3 bridge contract)**: every logical mutation carries a stable
+  operation id whose outcome is persisted atomically with the mutation in the same SQLite
+  transaction. A retry after a lost acknowledgement returns the recorded result instead of
+  re-executing — inserts cannot duplicate, toggles cannot double-flip, deletes and clears
+  cannot re-run. The operation log is durable across process restarts and retention-capped.
+  Two legitimate identical entries remain independent: content is never used as duplicate proof.
+- **Structured read contract**: `listRecordsV2` returns `{"ok":true,"rows":[...]}` or
+  `{"ok":false,"error":"read_failed"}`. A failed native read is never represented as a
+  successful empty database; the runtime enters `read_failed`/`temporarily_unavailable`
+  with mutations paused until storage is healthy again.
+- **Draft durability**: navigation (close/switch project) flushes pending editor drafts
+  synchronously before cancelling debounced writes — no work typed within the debounce
+  window is ever silently discarded.
+- **Restoration journal**: restore state transitions are durable; interrupted restores
+  roll back on the next startup before any project list is shown.

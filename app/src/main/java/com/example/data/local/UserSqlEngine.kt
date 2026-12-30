@@ -886,7 +886,11 @@ class UserSqlEngine(
                     json.name("rows").beginArray()
                     try {
                         val quoted = "\"" + table.replace("\"", "\"\"") + "\""
-                        db.rawQuery("SELECT * FROM $quoted ORDER BY rowid", null).use { cursor ->
+                        // WITHOUT ROWID tables have no rowid to order by; ordering is a
+                        // determinism nicety, never a correctness requirement.
+                        val orderByRowid = ddl?.contains("WITHOUT ROWID") != true
+                        val selectSql = if (orderByRowid) "SELECT * FROM $quoted ORDER BY rowid" else "SELECT * FROM $quoted"
+                        db.rawQuery(selectSql, null).use { cursor ->
                             val colCount = cursor.columnCount
                             while (cursor.moveToNext()) {
                                 rowCount++
@@ -919,6 +923,18 @@ class UserSqlEngine(
                     inventory.add(BackupTableInventory(table, rowCount))
                 }
                 json.endArray()
+                // AUTOINCREMENT sequences must survive exactly: after end-of-table
+                // deletions the sequence can exceed max(id), and reusing a retired id
+                // would corrupt referential meaning for the user.
+                json.name("sequences").beginObject()
+                try {
+                    db.rawQuery("SELECT name, seq FROM sqlite_sequence", null).use { c ->
+                        while (c.moveToNext()) json.name(c.getString(0)).value(c.getLong(1))
+                    }
+                } catch (_: Exception) {
+                    // No AUTOINCREMENT table exists yet — legitimately absent.
+                }
+                json.endObject()
                 json.endObject()
                 json.flush()
                 db.execSQL("COMMIT")
@@ -958,6 +974,29 @@ class UserSqlEngine(
                                 rows += res
                             }
                             json.endArray()
+                        }
+                        "sequences" -> {
+                            // Restore AUTOINCREMENT sequences exactly. sqlite_sequence
+                            // cannot be created manually, but its rows can be written
+                            // once an AUTOINCREMENT table exists. Applied after all
+                            // inserts so retired ids are never reused.
+                            json.beginObject()
+                            while (json.hasNext()) {
+                                val seqTable = json.nextName()
+                                val seq = json.nextLong()
+                                try {
+                                    val del = db.compileStatement("DELETE FROM sqlite_sequence WHERE name = ?")
+                                    del.bindString(1, seqTable)
+                                    del.executeUpdateDelete()
+                                    val ins = db.compileStatement("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)")
+                                    ins.bindString(1, seqTable)
+                                    ins.bindLong(2, seq)
+                                    ins.executeInsert()
+                                } catch (_: Exception) {
+                                    // Table has no AUTOINCREMENT — sequence not applicable.
+                                }
+                            }
+                            json.endObject()
                         }
                         else -> json.skipValue()
                     }
