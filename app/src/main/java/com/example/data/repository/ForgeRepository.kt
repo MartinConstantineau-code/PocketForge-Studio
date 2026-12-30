@@ -530,6 +530,10 @@ class ForgeRepository(
     suspend fun recoverInterruptedRegenerations() =
         fileManager.recoverInterruptedRegenerations()
 
+    suspend fun getProject(projectId: Long): AppProjectEntity? = withContext(Dispatchers.IO) {
+        db.projectDao().getById(projectId)
+    }
+
     suspend fun getProjectSnapshot(projectId: Long): Pair<String, String>? = withContext(Dispatchers.IO) {
         val project = db.projectDao().getById(projectId) ?: return@withContext null
         val html = readRunnableAppHtml(projectId)
@@ -589,9 +593,21 @@ class ForgeRepository(
             val project = db.projectDao().getById(projectId) ?: return@withContext false
             val fileMap = fileManager.snapshotForExport(projectId)
             fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
+            val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+            fileMap["forge/app_spec.json"] = com.example.engine.AppSpecification.toSpecJson(blueprint, projectId)
+            fileMap["forge/compatibility_report.md"] = com.example.engine.AppSpecification.compatibilityReportMarkdown(blueprint)
             val bundle = flutterGenerator.buildExportBundleText(project.name, fileMap)
             fileManager.writeBundleToSafUri(uri, bundle)
         }
+
+    fun exportCompatibilityWarnings(project: AppProjectEntity): List<String> {
+        val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+        return com.example.engine.AppSpecification.Platform.entries
+            .filter { it != com.example.engine.AppSpecification.Platform.STUDIO_PREVIEW }
+            .flatMap { platform -> com.example.engine.AppSpecification.analyzeExport(blueprint, platform) }
+            .distinctBy { it.blockId to it.platform }
+            .map { "'${it.blockTitle}' is ${it.support.label} on ${it.platform.label}" }
+    }
 
     suspend fun exportProjectZipToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
@@ -599,6 +615,9 @@ class ForgeRepository(
             ensureProjectFilesExist(projectId)
             val fileMap = fileManager.snapshotForExport(projectId)
             fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
+            val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
+            fileMap["forge/app_spec.json"] = com.example.engine.AppSpecification.toSpecJson(blueprint, projectId)
+            fileMap["forge/compatibility_report.md"] = com.example.engine.AppSpecification.compatibilityReportMarkdown(blueprint)
             if (fileMap.isEmpty()) return@withContext false
             val savedHtml = fileMap["app/index.html"] ?: return@withContext false
             if (savedHtml.isBlank()) return@withContext false

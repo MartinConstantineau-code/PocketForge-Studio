@@ -889,6 +889,8 @@ class ForgeViewModel(
 
     fun exportProjectZip(projectId: Long, uri: Uri) {
         viewModelScope.launch {
+            val project = repository.getProject(projectId)
+            val warnings = project?.let { repository.exportCompatibilityWarnings(it) }.orEmpty()
             val ok = try {
                 repository.exportProjectZipToUri(projectId, uri)
             } catch (error: Exception) {
@@ -896,8 +898,11 @@ class ForgeViewModel(
                 false
             }
             postStatus(
-                if (ok) "Exported full project .zip archive (HTML5 app + Flutter + SQL)!"
-                else "ZIP export failed — check destination permissions."
+                if (ok) {
+                    if (warnings.isEmpty()) "Exported full project .zip archive (HTML5 app + Flutter + SQL)!"
+                    else "Exported .zip — with platform notices: ${warnings.take(3).joinToString("; ")}" +
+                        if (warnings.size > 3) " (+${warnings.size - 3} more in forge/compatibility_report.md)" else ""
+                } else "ZIP export failed — check destination permissions."
             )
         }
     }
