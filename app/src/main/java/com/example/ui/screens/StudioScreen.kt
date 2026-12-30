@@ -350,7 +350,7 @@ fun StudioScreen(
                                 onCheckedChange = { includeRecords = it },
                                 modifier = Modifier.testTag("backup_include_records")
                             )
-                            Text("Include app records (complete backup)", style = MaterialTheme.typography.bodySmall)
+                            Text(stringResource(R.string.backup_include_records), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -385,7 +385,7 @@ fun StudioScreen(
                 pendingRestore = null
                 restorePreview = null
             },
-            title = { Text("Restore this backup?") },
+            title = { Text(stringResource(R.string.restore_preview_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     preview.projects.forEach { name ->
@@ -397,9 +397,9 @@ fun StudioScreen(
                         )
                     }
                     if (preview.projects.size > 1) {
-                        Text("Each entry is imported as a new project. Existing projects are never overwritten.", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.restore_never_overwrites), style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Text("Imported as a new project. Existing projects are never overwritten.", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.restore_never_overwrites), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -412,7 +412,7 @@ fun StudioScreen(
                         viewModel.restoreEncryptedBackup(pending.first, pending.second)
                     },
                     modifier = Modifier.testTag("restore_confirm_button")
-                ) { Text("Restore") }
+                ) { Text(stringResource(R.string.restore_action)) }
             },
             dismissButton = {
                 TextButton(onClick = {

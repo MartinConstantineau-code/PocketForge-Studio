@@ -42,4 +42,8 @@
     <string name="regen_upgrade_notice">This app\'s save layer predates the reliability fix: failed saves can be reported as successful. Tap Regenerate once to upgrade it — your hand-edits are preserved as proposals.</string>
     <string name="deletion_incomplete_notice">Deletion incomplete — some data could not be verified as removed. Tap delete again to finish cleanup.</string>
     <string name="cd_backup">Encrypted backup of all projects</string>
+    <string name="backup_include_records">Include app records (complete backup)</string>
+    <string name="restore_preview_title">Restore this backup?</string>
+    <string name="restore_action">Restore</string>
+    <string name="restore_never_overwrites">Imported as a new project. Existing projects are never overwritten.</string>
 </resources>
