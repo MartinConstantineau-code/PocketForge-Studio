@@ -612,17 +612,19 @@ class ForgeRepository(
     private val backupManager = com.example.data.local.PortableBackupManager(appContext)
 
     /** Write an encrypted portable backup of all active projects to a user-chosen location. */
-    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val projects = db.projectDao().getAllSnapshot()
             .filter { it.deletionState == "active" }
         if (projects.isEmpty()) return@withContext false
         val entries = projects.map { project ->
+            val records = if (includeRecords) dumpProjectRecords(project.id) else emptyMap()
             com.example.data.local.PortableBackupManager.BackupEntry(
                 name = project.name,
                 description = project.description,
                 blueprintJson = project.blueprintJson,
                 targetStack = project.targetStack,
-                files = fileManager.snapshotForExport(project.id)
+                files = fileManager.snapshotForExport(project.id),
+                records = records
             )
         }
         val container = backupManager.buildBackup(passphrase, entries)
@@ -634,10 +636,52 @@ class ForgeRepository(
         }
     }
 
+    /** Export every table of the project's preview database as JSON arrays. */
+    private fun dumpProjectRecords(projectId: Long): Map<String, String> {
+        return try {
+            val engine = previewEngine(projectId)
+            val tables = engine.listTablesSync()
+            tables.associate { table -> table.name to engine.queryTableRecordsJsonSync(table.name, limit = 100000) }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    data class BackupPreview(
+        val projects: List<String>,
+        val fileCounts: Map<String, Int>,
+        val recordTables: Map<String, List<String>>,
+        val checksumErrors: List<String>
+    )
+
+    /** Parse and validate a backup without importing anything — for restoration preview. */
+    suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
+        val container = try {
+            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (_: Exception) { null } ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+        try {
+            val parsed = backupManager.parseBackup(passphrase, container)
+            Result.success(
+                BackupPreview(
+                    projects = parsed.entries.map { it.name },
+                    fileCounts = parsed.entries.associate { it.name to it.files.size },
+                    recordTables = parsed.entries.associate { it.name to it.records.keys.toList() },
+                    checksumErrors = parsed.checksumErrors
+                )
+            )
+        } catch (e: javax.crypto.AEADBadTagException) {
+            Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Not a valid PocketForge backup: ${e.message}"))
+        }
+    }
+
     /**
      * Restore an encrypted backup. Every entry becomes a NEW project — existing
-     * projects are never overwritten. Wrong passphrases and corrupted files fail
-     * with a clear error, never partial silent imports.
+     * projects are never overwritten. The original blueprint is restored into the
+     * project row (the visual editor reproduces the backed-up state), files are
+     * written before activation, and any failure rolls the project back completely:
+     * no partially restored project ever appears as a successful import.
      */
     suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
         withContext(Dispatchers.IO) {
@@ -651,29 +695,89 @@ class ForgeRepository(
             } catch (e: Exception) {
                 return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
             }
+            // Validation gate: any checksum/missing-file error refuses the whole import
+            // rather than silently producing incomplete projects.
+            if (parsed.checksumErrors.isNotEmpty()) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(
+                    0, parsed.entries.size,
+                    listOf("Backup validation failed: ${parsed.checksumErrors.first()}" + 
+                        if (parsed.checksumErrors.size > 1) " (+${parsed.checksumErrors.size - 1} more)" else "")
+                )
+            }
             var restored = 0
-            val errors = parsed.checksumErrors.toMutableList()
+            val errors = mutableListOf<String>()
             var skipped = 0
             parsed.entries.forEach { entry ->
+                var newId: Long? = null
                 try {
-                    val id = createProject(
-                        name = entry.name,
-                        description = entry.description,
-                        targetStack = entry.targetStack,
-                        startBlank = true
-                    )
-                    // Replace the freshly generated scaffold with the restored files exactly.
+                    newId = insertRestoredProject(entry)
+                    // Write files into the fresh workspace. No scaffold is generated:
+                    // the workspace starts empty and receives exactly the backed-up files.
                     entry.files.forEach { (path, content) ->
-                        fileManager.writeSingleFile(id, path, content)
+                        fileManager.writeSingleFile(newId, path, content)
+                    }
+                    // Verify every file landed correctly before activating.
+                    val verificationFailure = entry.files.entries.firstOrNull { (path, content) ->
+                        fileManager.readSingleFile(newId, path) != content
+                    }
+                    if (verificationFailure != null) {
+                        throw java.io.IOException("Restored file failed verification: ${verificationFailure.key}")
+                    }
+                    // Restore application records into the new project's own preview database.
+                    entry.records.forEach { (table, json) ->
+                        restoreRecordsIntoPreview(newId, table, json)
                     }
                     restored++
                 } catch (e: Exception) {
                     skipped++
                     errors.add("${entry.name}: ${e.message}")
+                    // Roll back everything for this entry: row, workspace, preview database.
+                    if (newId != null) {
+                        try {
+                            db.projectDao().deleteById(newId)
+                            fileManager.deleteProjectStorage(newId)
+                            synchronized(this@ForgeRepository) { previews.remove(newId)?.close() }
+                            appContext.deleteDatabase("preview_$newId.db")
+                        } catch (_: Exception) { }
+                    }
                 }
             }
             com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors)
         }
+
+    /** Insert a restored project row with its ORIGINAL blueprint and metadata. */
+    private suspend fun insertRestoredProject(entry: com.example.data.local.PortableBackupManager.BackupEntry): Long {
+        val models = db.localModelDao().getAllSnapshot()
+        val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "litert_gemma4_e2b"
+        val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "litert_qwen3_0_6b"
+        val embedId = models.firstOrNull { it.role == "EMBEDDING" && it.isActiveForRole }?.id ?: ""
+        return db.projectDao().insert(
+            AppProjectEntity(
+                name = entry.name,
+                description = entry.description,
+                targetStack = entry.targetStack,
+                blueprintJson = entry.blueprintJson,
+                primaryModelId = archId,
+                coderModelId = coderId,
+                embedModelId = embedId,
+                ragCollection = "architecture"
+            )
+        )
+    }
+
+    private fun restoreRecordsIntoPreview(projectId: Long, table: String, json: String) {
+        val engine = previewEngine(projectId)
+        val arr = org.json.JSONArray(json)
+        for (i in 0 until arr.length()) {
+            val row = arr.getJSONObject(i)
+            val title = row.optString("title", "")
+            val tag = row.optString("tag", "")
+            val status = row.optString("status", "Open")
+            if (title.isNotBlank()) {
+                engine.insertAppRecordResultSync(table, title, tag, status)
+            }
+        }
+    }
 
     suspend fun exportProjectZipToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {

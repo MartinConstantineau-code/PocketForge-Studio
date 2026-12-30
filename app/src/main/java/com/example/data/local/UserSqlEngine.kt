@@ -627,6 +627,8 @@ class UserSqlEngine(
         }
     }
 
+    fun listTablesSync(): List<SqlTableInfo> = kotlinx.coroutines.runBlocking { listTables() }
+
     private fun sanitizeTableName(raw: String): String {
         if (projectId != null) {
             val label = raw.ifBlank { "tasks" }

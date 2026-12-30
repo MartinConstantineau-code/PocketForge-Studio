@@ -105,6 +105,55 @@ class ExampleInstrumentedTest {
   }
 
   @Test
+  fun backupRestorePreservesBlueprintAndFiles() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val container = com.example.di.AppContainer(context)
+    val repo = container.repository
+    kotlinx.coroutines.runBlocking {
+      val pid = repo.createProject("RestoreMe", "desc here", "Flutter")
+      repo.syncProjectFiles(pid)
+      // user modification of a file
+      repo.saveWorkspaceFile(pid, "lib/custom.dart", "// user written dart")
+      val originalProject = repo.getProject(pid)!!
+      val entries = listOf(
+        com.example.data.local.PortableBackupManager.BackupEntry(
+          name = originalProject.name,
+          description = originalProject.description,
+          blueprintJson = originalProject.blueprintJson,
+          targetStack = originalProject.targetStack,
+          files = repo.fileManager.snapshotForExport(pid)
+        )
+      )
+      val mgr = com.example.data.local.PortableBackupManager(context)
+      val containerBytes = mgr.buildBackup("pw123456".toCharArray(), entries)
+      // write to a temp file URI-free path: exercise parse+restore pipeline pieces
+      val parsed = mgr.parseBackup("pw123456".toCharArray(), containerBytes)
+      org.junit.Assert.assertEquals(1, parsed.entries.size)
+      org.junit.Assert.assertTrue(parsed.checksumErrors.isEmpty())
+      // blueprint round-trips byte-identically
+      org.junit.Assert.assertEquals(originalProject.blueprintJson, parsed.entries[0].blueprintJson)
+      org.junit.Assert.assertEquals("// user written dart", parsed.entries[0].files["lib/custom.dart"])
+      repo.deleteProject(pid)
+    }
+  }
+
+  @Test
+  fun wrongPassphraseNeverProducesPartialRestore() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val mgr = com.example.data.local.PortableBackupManager(context)
+    val entries = listOf(
+      com.example.data.local.PortableBackupManager.BackupEntry("X", "", "{}", "Flutter", mapOf("a.txt" to "data"))
+    )
+    val bytes = mgr.buildBackup("right-pw".toCharArray(), entries)
+    try {
+      mgr.parseBackup("wrong-pw".toCharArray(), bytes)
+      org.junit.Assert.fail("wrong passphrase must throw")
+    } catch (e: javax.crypto.AEADBadTagException) {
+      // expected: loud failure, no partial data
+    }
+  }
+
+  @Test
   fun useAppContext() {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext

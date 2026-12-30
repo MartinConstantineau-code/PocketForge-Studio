@@ -129,19 +129,31 @@ fun StudioScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var backupMode by remember { mutableStateOf<String?>(null) } // "export" or "restore"
     var pendingBackupPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pendingIncludeRecords by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<Pair<CharArray, android.net.Uri>?>(null) }
+    var restorePreview by remember { mutableStateOf<com.example.data.repository.ForgeRepository.BackupPreview?>(null) }
     val backupCreateLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         val pw = pendingBackupPassphrase
         pendingBackupPassphrase = null
-        if (uri != null && pw != null) viewModel.exportEncryptedBackup(pw, uri)
+        if (uri != null && pw != null) viewModel.exportEncryptedBackup(pw, uri, pendingIncludeRecords)
     }
     val backupOpenLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         val pw = pendingBackupPassphrase
         pendingBackupPassphrase = null
-        if (uri != null && pw != null) viewModel.restoreEncryptedBackup(pw, uri)
+        if (uri != null && pw != null) {
+            viewModel.previewEncryptedBackup(pw, uri) { result ->
+                result.onSuccess { preview ->
+                    pendingRestore = pw to uri
+                    restorePreview = preview
+                }.onFailure { err ->
+                    viewModel.notifyMessage(err.message ?: "Could not read backup")
+                }
+            }
+        }
     }
     val installedModelCount = remember(models) { models.count { it.isInstalled } }
     val liteRtState by viewModel.liteRtState.collectAsStateWithLifecycle()
@@ -309,6 +321,7 @@ fun StudioScreen(
     if (backupMode != null) {
         var passphrase by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
+        var includeRecords by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { backupMode = null },
             title = { Text(stringResource(if (backupMode == "export") R.string.backup_passphrase_title_export else R.string.backup_passphrase_title_restore)) },
@@ -331,6 +344,14 @@ fun StudioScreen(
                             label = { Text(stringResource(R.string.backup_passphrase_repeat)) },
                             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
                         )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(
+                                checked = includeRecords,
+                                onCheckedChange = { includeRecords = it },
+                                modifier = Modifier.testTag("backup_include_records")
+                            )
+                            Text("Include app records (complete backup)", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             },
@@ -339,6 +360,7 @@ fun StudioScreen(
                     enabled = passphrase.length >= 8 && (backupMode != "export" || passphrase == confirm),
                     onClick = {
                         pendingBackupPassphrase = passphrase.toCharArray()
+                        pendingIncludeRecords = includeRecords
                         if (backupMode == "export") {
                             backupCreateLauncher.launch("pocketforge-backup.pfbk")
                         } else {
@@ -351,6 +373,53 @@ fun StudioScreen(
             },
             dismissButton = {
                 TextButton(onClick = { backupMode = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    if (restorePreview != null && pendingRestore != null) {
+        val preview = restorePreview!!
+        AlertDialog(
+            onDismissRequest = {
+                pendingRestore?.first?.fill('\u0000')
+                pendingRestore = null
+                restorePreview = null
+            },
+            title = { Text("Restore this backup?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    preview.projects.forEach { name ->
+                        val files = preview.fileCounts[name] ?: 0
+                        val tables = preview.recordTables[name].orEmpty()
+                        Text(
+                            "• $name — $files files" + if (tables.isNotEmpty()) ", records: ${tables.joinToString()}" else "",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (preview.projects.size > 1) {
+                        Text("Each entry is imported as a new project. Existing projects are never overwritten.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Imported as a new project. Existing projects are never overwritten.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pending = pendingRestore!!
+                        pendingRestore = null
+                        restorePreview = null
+                        viewModel.restoreEncryptedBackup(pending.first, pending.second)
+                    },
+                    modifier = Modifier.testTag("restore_confirm_button")
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingRestore?.first?.fill('\u0000')
+                    pendingRestore = null
+                    restorePreview = null
+                }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }

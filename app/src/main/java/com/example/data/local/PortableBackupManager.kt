@@ -40,7 +40,8 @@ class PortableBackupManager(private val context: Context) {
         val description: String,
         val blueprintJson: String,
         val targetStack: String,
-        val files: Map<String, String>
+        val files: Map<String, String>,
+        val records: Map<String, String> = emptyMap()
     )
 
     data class RestoreReport(
@@ -122,6 +123,16 @@ class PortableBackupManager(private val context: Context) {
                         put("sha256", sha256(data))
                     })
                 }
+                entry.records.forEach { (table, json) ->
+                    val data = json.toByteArray()
+                    zip.putNextEntry(ZipEntry("$base/records/$table.json"))
+                    zip.write(data)
+                    zip.closeEntry()
+                    filesArr.put(JSONObject().apply {
+                        put("path", "records/$table.json")
+                        put("sha256", sha256(data))
+                    })
+                }
                 entriesArr.put(JSONObject().apply {
                     put("name", entry.name)
                     put("files", filesArr)
@@ -182,13 +193,35 @@ class PortableBackupManager(private val context: Context) {
                     projectFiles[rel] = data.toString(Charsets.UTF_8)
                 }
             }
+            val recordPrefix = "project_$index/records/"
+            val projectRecords = mutableMapOf<String, String>()
+            files.filterKeys { it.startsWith(recordPrefix) }.forEach { (key, data) ->
+                val rel = key.removePrefix(recordPrefix).removeSuffix(".json")
+                val expected = checksums[index to "records/$rel.json"]
+                if (expected != null && sha256(data) != expected) {
+                    checksumErrors.add("records/$rel.json (checksum mismatch)")
+                } else {
+                    projectRecords[rel] = data.toString(Charsets.UTF_8)
+                }
+            }
+            // Missing-file detection: everything declared in the manifest must be present.
+            checksums.filter { it.key.first == index }.forEach { (key, _) ->
+                val path = key.second
+                val present = if (path.startsWith("records/")) {
+                    projectRecords.containsKey(path.removePrefix("records/").removeSuffix(".json"))
+                } else {
+                    projectFiles.containsKey(path)
+                }
+                if (!present) checksumErrors.add("$path (declared in manifest but missing)")
+            }
             entries.add(
                 BackupEntry(
                     name = projectJson.getString("name"),
                     description = projectJson.optString("description", ""),
                     blueprintJson = projectJson.optString("blueprintJson", "{}"),
                     targetStack = projectJson.optString("targetStack", "Flutter"),
-                    files = projectFiles
+                    files = projectFiles,
+                    records = projectRecords
                 )
             )
             index++

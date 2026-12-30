@@ -1029,14 +1029,26 @@ class ForgeViewModel(
         }
     }
 
-    fun exportEncryptedBackup(passphrase: CharArray, uri: Uri) {
+    fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false) {
         viewModelScope.launch {
-            val ok = repository.exportEncryptedBackup(passphrase, uri)
+            val ok = repository.exportEncryptedBackup(passphrase, uri, includeRecords)
             passphrase.fill('\u0000')
             postStatus(
                 if (ok) "Encrypted backup saved. Keep your passphrase safe — it is never stored."
                 else "Backup failed — check destination permissions and that projects exist."
             )
+        }
+    }
+
+    private val _backupPreview = kotlinx.coroutines.flow.MutableStateFlow<ForgeRepository.BackupPreview?>(null)
+    val backupPreview: kotlinx.coroutines.flow.StateFlow<ForgeRepository.BackupPreview?> = _backupPreview
+    data class PendingRestore(val passphrase: CharArray, val uri: Uri)
+
+    fun previewEncryptedBackup(passphrase: CharArray, uri: Uri, onReady: (Result<ForgeRepository.BackupPreview>) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.previewEncryptedBackup(passphrase, uri)
+            if (result.isFailure) passphrase.fill('\u0000')
+            onReady(result)
         }
     }
 
