@@ -94,7 +94,9 @@ enum class GeneratedAppArchetype(
  * via the `window.ForgeLocal` Android bridge (plus `localStorage` fallback when exported),
  * and local Vector RAG search.
  */
-class OfflineRunnableAppGenerator {
+class OfflineRunnableAppGenerator(
+    private val persistenceJs: String = ForgePersistenceJs.loadFromModulePaths()
+) {
 
     fun detectArchetype(project: AppProjectEntity, blueprint: AppBlueprint): GeneratedAppArchetype {
         val text = buildString {
@@ -159,13 +161,13 @@ class OfflineRunnableAppGenerator {
 
         when (archetype) {
             GeneratedAppArchetype.CALCULATOR ->
-                return OfflinePlayableAppsGenerator.generateCalculatorHtml(titleEsc, subtitleEsc, tableJs)
+                return OfflinePlayableAppsGenerator.generateCalculatorHtml(titleEsc, subtitleEsc, tableJs, persistenceJs)
             GeneratedAppArchetype.SNAKE_GAME ->
-                return OfflinePlayableAppsGenerator.generateSnakeHtml(titleEsc, subtitleEsc, tableJs)
+                return OfflinePlayableAppsGenerator.generateSnakeHtml(titleEsc, subtitleEsc, tableJs, persistenceJs)
             GeneratedAppArchetype.TIC_TAC_TOE ->
-                return OfflinePlayableAppsGenerator.generateTicTacToeHtml(titleEsc, subtitleEsc, tableJs)
+                return OfflinePlayableAppsGenerator.generateTicTacToeHtml(titleEsc, subtitleEsc, tableJs, persistenceJs)
             GeneratedAppArchetype.NOTEPAD ->
-                return OfflinePlayableAppsGenerator.generateNotepadHtml(titleEsc, subtitleEsc, tableJs)
+                return OfflinePlayableAppsGenerator.generateNotepadHtml(titleEsc, subtitleEsc, tableJs, persistenceJs)
             else -> Unit
         }
 
@@ -629,6 +631,10 @@ class OfflineRunnableAppGenerator {
 </nav>
 
 <script>
+$persistenceJs
+</script>
+
+<script>
 (function() {
   const ARCHETYPE = "${archetype.name}";
   const TABLE = "${escapeJs(primaryTable)}";
@@ -669,77 +675,76 @@ class OfflineRunnableAppGenerator {
       .replace(/'/g, "&#39;");
   }
 
-  function loadRecords() {
-    if (hasBridge) {
-      try {
-        const raw = window.ForgeLocal.listRecords(TABLE);
-        records = JSON.parse(raw || "[]");
-      } catch (e) {
-        records = [];
-      }
-    } else {
-      try {
-        records = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-      } catch (e) {
-        records = [];
-      }
+  const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });
+  store.onChange(function(rows) { records = rows; renderAll(); });
+
+  function showSaveError(res) {
+    let banner = document.getElementById("save-error-banner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "save-error-banner";
+      banner.setAttribute("role", "alert");
+      banner.style.cssText = "position:fixed;left:12px;right:12px;bottom:76px;z-index:60;background:#7A2E2E;color:#fff;padding:12px 14px;border-radius:12px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:14px;box-shadow:0 4px 16px rgba(0,0,0,0.25);";
+      const text = document.createElement("span");
+      text.id = "save-error-text";
+      text.style.flex = "1";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Retry";
+      retry.style.cssText = "background:#fff;color:#7A2E2E;border:none;border-radius:8px;padding:8px 14px;font-weight:600;min-height:40px;cursor:pointer;";
+      retry.addEventListener("click", () => {
+        const r2 = store.retryLast();
+        if (r2.ok) {
+          banner.remove();
+          showToast("Saved offline");
+        } else {
+          const t = document.getElementById("save-error-text");
+          if (t) t.textContent = r2.message || "Still unable to save. Your information is still here.";
+        }
+      });
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Dismiss";
+      dismiss.setAttribute("aria-label", "Dismiss error");
+      dismiss.style.cssText = "background:transparent;color:#fff;border:1px solid rgba(255,255,255,0.6);border-radius:8px;padding:8px 10px;min-height:40px;cursor:pointer;";
+      dismiss.addEventListener("click", () => banner.remove());
+      banner.appendChild(text);
+      banner.appendChild(retry);
+      banner.appendChild(dismiss);
+      document.body.appendChild(banner);
     }
-    renderAll();
+    const t = document.getElementById("save-error-text");
+    if (t) t.textContent = res.message || "Could not save. Your information is still here.";
+  }
+
+  function loadRecords() {
+    store.loadRecords();
   }
 
   function addRecord(title, tag, status) {
-    const clean = (title || "").trim();
-    if (!clean) return;
-    const chosenTag = tag || selectedTag || "Gentle";
-    const chosenStatus = status || "Open";
-    if (hasBridge) {
-      window.ForgeLocal.addRecord(TABLE, clean, chosenTag, chosenStatus);
-    } else {
-      records.unshift({
-        id: Date.now(),
-        title: clean,
-        priority: chosenTag,
-        status: chosenStatus,
-        created_at: new Date().toISOString().slice(0, 10)
-      });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+    if (!String(title || "").trim()) return false;
+    const res = store.add(title, tag || selectedTag || "Gentle", status || "Open");
+    if (res.ok) {
+      showToast("Saved offline");
+      return true;
     }
-    loadRecords();
-    showToast("Saved offline");
+    showSaveError(res);
+    return false;
   }
 
   function toggleRecord(id) {
-    if (hasBridge) {
-      window.ForgeLocal.toggleStatus(TABLE, Number(id));
-    } else {
-      records = records.map(r => Number(r.id) === Number(id)
-        ? Object.assign({}, r, { status: (r.status || "").toLowerCase() === "done" ? "Open" : "Done" })
-        : r);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    }
-    loadRecords();
+    const res = store.toggle(id);
+    if (!res.ok) showSaveError(res);
   }
 
   function deleteRecord(id) {
-    if (hasBridge) {
-      window.ForgeLocal.deleteRecord(TABLE, Number(id));
-    } else {
-      records = records.filter(r => Number(r.id) !== Number(id));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    }
-    loadRecords();
-    showToast("Removed");
+    const res = store.remove(id);
+    if (res.ok) showToast("Removed"); else showSaveError(res);
   }
 
   function clearDone() {
-    if (hasBridge) {
-      window.ForgeLocal.clearCompleted(TABLE);
-    } else {
-      records = records.filter(r => (r.status || "").toLowerCase() !== "done");
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    }
-    loadRecords();
-    showToast("Cleared completed items");
+    const res = store.clearCompleted();
+    if (res.ok) showToast("Cleared completed items"); else showSaveError(res);
   }
 
   function getRowTitle(r) { return r.title || r.name || "Untitled"; }
@@ -981,8 +986,9 @@ class OfflineRunnableAppGenerator {
     e.preventDefault();
     const input = document.getElementById("itemTitleInput");
     if (!input) return;
-    addRecord(input.value, selectedTag, "Open");
-    input.value = "";
+    if (addRecord(input.value, selectedTag, "Open")) {
+      input.value = "";
+    }
   });
 
   // Wire home quick add (grocery / habit / general)
@@ -990,8 +996,9 @@ class OfflineRunnableAppGenerator {
     e.preventDefault();
     const input = document.getElementById("homeItemInput");
     if (!input) return;
-    addRecord(input.value, selectedTag, "Open");
-    input.value = "";
+    if (addRecord(input.value, selectedTag, "Open")) {
+      input.value = "";
+    }
   });
 
   // Wire budget form
@@ -1005,9 +1012,10 @@ class OfflineRunnableAppGenerator {
       showToast("Enter an amount greater than 0");
       return;
     }
-    addRecord("$" + amt.toFixed(2) + " — " + note, selectedTag, "Open");
-    if (amtEl) amtEl.value = "";
-    if (noteEl) noteEl.value = "";
+    if (addRecord("$" + amt.toFixed(2) + " — " + note, selectedTag, "Open")) {
+      if (amtEl) amtEl.value = "";
+      if (noteEl) noteEl.value = "";
+    }
   });
 
   // Wire flashcard form
@@ -1017,9 +1025,10 @@ class OfflineRunnableAppGenerator {
     const back = document.getElementById("cardBackInput");
     if (!front || !front.value.trim()) return;
     const combined = front.value.trim() + " :: " + (back?.value.trim() || "Review answer");
-    addRecord(combined, selectedTag, "Open");
-    front.value = "";
-    if (back) back.value = "";
+    if (addRecord(combined, selectedTag, "Open")) {
+      front.value = "";
+      if (back) back.value = "";
+    }
   });
 
   // Flashcard controls

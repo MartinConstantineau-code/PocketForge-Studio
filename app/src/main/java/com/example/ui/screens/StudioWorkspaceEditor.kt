@@ -982,6 +982,13 @@ private fun FilesAndBuildTab(
                 if (runtime.projectFiles.any { it.relativePath.startsWith("proposals/") }) {
                     Text("Edited files preserved. Review proposed replacements in proposals/ before exporting. Proposals are excluded from the ZIP.")
                 }
+                if (runtime.appRuntimeOutdated) {
+                    Text(
+                        "This app's save layer predates the reliability fix: failed saves can be reported as successful. Tap Regenerate once to upgrade it — your hand-edits are preserved as proposals.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { viewModel.regenerateProject(project.id) },

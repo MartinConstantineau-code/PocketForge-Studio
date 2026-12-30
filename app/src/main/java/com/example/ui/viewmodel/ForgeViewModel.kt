@@ -87,7 +87,8 @@ data class WorkspaceRuntimeState(
     val useTwoLocalModels: Boolean = false,
     val consoleOutput: String = "ForgeLocal Console ready. Commands: help, ls, cat <file>, tables, sql <query>, undo",
     val isTrainingLora: Boolean = false,
-    val statusBanner: String? = null
+    val statusBanner: String? = null,
+    val appRuntimeOutdated: Boolean = false
 )
 
 class ForgeViewModel(
@@ -280,7 +281,11 @@ class ForgeViewModel(
             onToggleStatus = { table, id -> engine.toggleRecordStatusSync(table, id) },
             onDeleteRecord = { table, id -> engine.deleteRecordByIdSync(table, id) },
             onClearCompleted = { table -> engine.clearCompletedRecordsSync(table) },
-            onSearchNotes = { _, _ -> "Private studio notes are unavailable in previews." }
+            onSearchNotes = { _, _ -> "Private studio notes are unavailable in previews." },
+            onAddRecordResult = { table, title, tag, status -> engine.insertAppRecordResultSync(table, title, tag, status).toJson() },
+            onToggleStatusResult = { table, id -> engine.toggleRecordStatusResultSync(table, id).toJson() },
+            onDeleteRecordResult = { table, id -> engine.deleteRecordResultSync(table, id).toJson() },
+            onClearCompletedResult = { table -> engine.clearCompletedResultSync(table).toJson() }
         )
     }
 
@@ -877,6 +882,7 @@ class ForgeViewModel(
                 selectedFileContent = content,
                 htmlOwnerId = projectId,
                 runnableAppHtml = html,
+                appRuntimeOutdated = html.isNotBlank() && "ForgePersistence.createRuntime" !in html,
                 runtimeReloadNonce = it.runtimeReloadNonce + 1
             )
         }
