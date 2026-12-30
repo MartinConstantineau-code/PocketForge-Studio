@@ -49,6 +49,12 @@ still works), and deletion artifact accounting in the verified-deletion suite.
   Android emulator; results recorded per CI run.
 - Benchmarks are measured (peak-heap sampling), never "verified by design".
 
+## Final CI evidence
+
+Run 52859538112 on final revision `ffa855d`: both jobs green — 33/33 instrumented
+emulator tests (0 failed), 94+ unit tests, 70/70 JavaScript contract tests, generated
+Flutter compile with executable persistence verification.
+
 ## Honest limitations (not claimed as done)
 
 - The 11 individual fault-injection interruption points of the restoration lifecycle

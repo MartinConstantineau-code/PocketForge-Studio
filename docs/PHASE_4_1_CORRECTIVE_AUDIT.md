@@ -170,6 +170,20 @@ VERIFICATION_FAILED, INVALID_BACKUP, WRONG_PASSPHRASE, RECOVERY_REQUIRED);
 zeroed in a `finally` on every exit. Record-read failure mid-stream aborts the export
 loudly — a partial output file is a visible failure, never a valid-looking backup.
 
+## CI validation evidence (final revision)
+
+Run **52859538112** on revision `ffa855d` — both jobs green: build-test (compile, lint,
+94+ unit tests, 70/70 JS contract tests, generated Flutter compile + 8 executable
+persistence tests) and encrypted-storage (all 33 instrumented emulator tests, 0 failed),
+including the WebView exactly-once matrix, the 11-point fault-injection restoration
+matrix, adversarial backup round trips, memory benchmarks and migration scenarios.
+
+Notably, the fault-injection matrix caught a real production defect during this round:
+the `restoreState = "restoring"` marker had landed on the generated-project insert
+rather than the restoration insert, making restored projects active from birth and
+newly created projects invisible — exactly the class of defect the lifecycle was
+designed to prevent. Corrected in `ffa855d` and re-verified green.
+
 ## Flutter analyzer issues
 
 The CI-generated Flutter export compiles with `flutter analyze
