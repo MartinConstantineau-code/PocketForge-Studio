@@ -199,9 +199,9 @@ fun StudioScreen(
 
         item {
             StudioCard {
-                Text("Encrypted backup", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.backup_title), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Save all your apps into one passphrase-encrypted file you can move between devices. Secrets, AI models and app records stay on this device.",
+                    stringResource(R.string.backup_description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -209,11 +209,11 @@ fun StudioScreen(
                     OutlinedButton(
                         onClick = { backupMode = "export" },
                         modifier = Modifier.testTag("backup_export_button")
-                    ) { Text("Back up") }
+                    ) { Text(stringResource(R.string.backup_export)) }
                     OutlinedButton(
                         onClick = { backupMode = "restore" },
                         modifier = Modifier.testTag("backup_restore_button")
-                    ) { Text("Restore") }
+                    ) { Text(stringResource(R.string.backup_restore)) }
                 }
             }
         }
@@ -311,16 +311,16 @@ fun StudioScreen(
         var confirm by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { backupMode = null },
-            title = { Text(if (backupMode == "export") "Choose a backup passphrase" else "Enter the backup passphrase") },
+            title = { Text(stringResource(if (backupMode == "export") R.string.backup_passphrase_title_export else R.string.backup_passphrase_title_restore)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (backupMode == "export") {
-                        Text("This passphrase encrypts the backup. It is never stored — if you forget it, the backup cannot be opened.", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.backup_passphrase_notice), style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it },
-                        label = { Text("Passphrase") },
+                        label = { Text(stringResource(R.string.backup_passphrase_label)) },
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         modifier = Modifier.testTag("backup_passphrase_input")
                     )
@@ -328,7 +328,7 @@ fun StudioScreen(
                         OutlinedTextField(
                             value = confirm,
                             onValueChange = { confirm = it },
-                            label = { Text("Repeat passphrase") },
+                            label = { Text(stringResource(R.string.backup_passphrase_repeat)) },
                             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
                         )
                     }
@@ -347,10 +347,10 @@ fun StudioScreen(
                         backupMode = null
                     },
                     modifier = Modifier.testTag("backup_passphrase_confirm")
-                ) { Text(if (backupMode == "export") "Encrypt and save" else "Decrypt and restore") }
+                ) { Text(stringResource(if (backupMode == "export") R.string.backup_confirm_export else R.string.backup_confirm_restore)) }
             },
             dismissButton = {
-                TextButton(onClick = { backupMode = null }) { Text("Cancel") }
+                TextButton(onClick = { backupMode = null }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -753,7 +753,7 @@ private fun ProjectOverviewCard(
                 )
                 if (project.deletionState == "deletion_incomplete") {
                     Text(
-                        text = "Deletion incomplete — some data could not be verified as removed. Tap delete again to finish cleanup.",
+                        text = stringResource(R.string.deletion_incomplete_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
