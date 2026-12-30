@@ -1420,6 +1420,7 @@ private interface SandboxStatement {
     fun bindDouble(index: Int, value: Double)
     fun bindNull(index: Int)
     fun bindBlob(index: Int, value: ByteArray)
+    fun clearBindings()
     fun executeInsert(): Long
     fun executeUpdateDelete(): Int
 }
@@ -1436,6 +1437,7 @@ private class CipherSandboxStatement(private val stmt: net.zetetic.database.sqlc
     override fun bindDouble(index: Int, value: Double) = stmt.bindDouble(index, value)
     override fun bindNull(index: Int) = stmt.bindNull(index)
     override fun bindBlob(index: Int, value: ByteArray) = stmt.bindBlob(index, value)
+    override fun clearBindings() = stmt.clearBindings()
     override fun executeInsert(): Long = stmt.executeInsert()
     override fun executeUpdateDelete(): Int = stmt.executeUpdateDelete()
 }
@@ -1452,6 +1454,7 @@ private class PlainSandboxStatement(private val stmt: android.database.sqlite.SQ
     override fun bindDouble(index: Int, value: Double) = stmt.bindDouble(index, value)
     override fun bindNull(index: Int) = stmt.bindNull(index)
     override fun bindBlob(index: Int, value: ByteArray) = stmt.bindBlob(index, value)
+    override fun clearBindings() = stmt.clearBindings()
     override fun executeInsert(): Long = stmt.executeInsert()
     override fun executeUpdateDelete(): Int = stmt.executeUpdateDelete()
 }
