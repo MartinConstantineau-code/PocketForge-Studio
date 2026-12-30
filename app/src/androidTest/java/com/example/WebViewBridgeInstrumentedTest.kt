@@ -70,8 +70,10 @@ class WebViewBridgeInstrumentedTest {
                   var rows = rt.getRecords();
                   var target = rows.filter(function(r){return r.title==="once";})[0];
                   if (target) {
-                    window.ForgeLocal.toggleStatusV3("wvtest", target.id, "wv-tog-1");
-                    window.ForgeLocal.toggleStatusV3("wvtest", target.id, "wv-tog-1");
+                    // Record ids round-trip as JSON strings; the production runtime
+                    // always numericises before crossing the bridge.
+                    window.ForgeLocal.toggleStatusV3("wvtest", Number(target.id), "wv-tog-1");
+                    window.ForgeLocal.toggleStatusV3("wvtest", Number(target.id), "wv-tog-1");
                     rt.loadRecords();
                     out.afterToggle = rt.getRecords().filter(function(r){return r.title==="once";})[0].status;
                   }
