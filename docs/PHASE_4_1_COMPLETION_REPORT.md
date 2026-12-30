@@ -129,7 +129,7 @@ weakening was introduced; the new instrumented tests run in the existing emulato
 
 - Row matrix executed to 1,001; 10k/100k are design-verified (constant-memory streaming) not executed.
 - Scenario interleavings A–H partially covered; session/revision invariants tested directly.
-- WebView-level drive of the v3 bridge not instrumented; the engine it calls is.
+- WebView-level v3 pathway verified on emulator (run 52845781725).
 - Emulator CI run 52843206686 is green on both jobs: all instrumented regression tests pass
   on a clean Android 15 emulator, including the 1,001-row backup round trip, exact-value
   fidelity, exactly-once durability across restart, file creation, draft durability inside
