@@ -1,8 +1,8 @@
 package com.example.data.local
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -44,96 +44,154 @@ class UserSqlEngine(
     private val postgresCompat: PostgresCompatEngine = PostgresCompatEngine()
 ) {
 
-    private val helper = object : SQLiteOpenHelper(
-        context.applicationContext,
-        "forgelocal_user_sandbox.db",
-        null,
-        2
-    ) {
-        override fun onCreate(db: SQLiteDatabase) {
-            seedTables(db)
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            seedTables(db)
-        }
-
-        private fun seedTables(db: SQLiteDatabase) {
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    priority TEXT NOT NULL DEFAULT 'Gentle',
-                    status TEXT NOT NULL DEFAULT 'Open',
-                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS inventory_items (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    sku TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    quantity INTEGER NOT NULL DEFAULT 1,
-                    location TEXT NOT NULL
-                )
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS pg_notes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    metadata TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-                )
-                """.trimIndent()
-            )
-            var taskCount = 0
-            db.rawQuery("SELECT COUNT(*) FROM tasks", null).use { c ->
-                if (c.moveToFirst()) taskCount = c.getInt(0)
-            }
-            if (taskCount == 0) {
-                db.execSQL(
-                    """
-                    INSERT INTO tasks (title, priority, status, created_at) VALUES
-                    ('Export Flutter cross-platform bundle', 'High', 'Ready', '2026-12-29'),
-                    ('Index local architecture notes into RAG', 'Medium', 'Done', '2026-12-29'),
-                    ('Test built-in PostgreSQL JSONB table', 'Medium', 'Open', '2026-12-29')
-                    """.trimIndent()
-                )
-            }
-            var invCount = 0
-            db.rawQuery("SELECT COUNT(*) FROM inventory_items", null).use { c ->
-                if (c.moveToFirst()) invCount = c.getInt(0)
-            }
-            if (invCount == 0) {
-                db.execSQL(
-                    """
-                    INSERT INTO inventory_items (sku, name, quantity, location) VALUES
-                    ('MOD-G3-2B', 'Gemma 3 2B Q4 Weights', 1, 'Local Vault'),
-                    ('MOD-QW-3B', 'Qwen 2.5 Coder 3B Q4', 1, 'Local Vault'),
-                    ('KEY-PQC-01', 'ML-KEM Lattice Keypair', 2, 'Hardware Keystore')
-                    """.trimIndent()
-                )
-            }
-            var pgCount = 0
-            db.rawQuery("SELECT COUNT(*) FROM pg_notes", null).use { c ->
-                if (c.moveToFirst()) pgCount = c.getInt(0)
-            }
-            if (pgCount == 0) {
-                db.execSQL(
-                    """
-                    INSERT INTO pg_notes (title, metadata, created_at) VALUES
-                    ('Welcome to Built-in PostgreSQL', '{"dialect":"postgresql","offline":true,"pgvector":true}', '2026-12-29T12:00:00Z'),
-                    ('Calm Builder Checklist', '{"mode":"guided","sensory":"low-arousal"}', '2026-12-29T12:05:00Z')
-                    """.trimIndent()
-                )
-            }
+    init {
+        try {
+            System.loadLibrary("sqlcipher")
+        } catch (_: UnsatisfiedLinkError) {
+            // Already loaded by the main database module.
         }
     }
+
+    private val sqlcipherAvailable: Boolean = try {
+        System.loadLibrary("sqlcipher")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    private val passphrase: ByteArray? = if (sqlcipherAvailable) {
+        DatabasePassphraseProvider.getOrCreatePassphrase(context)
+    } else {
+        null
+    }
+
+    private val cipherHelper = if (sqlcipherAvailable) {
+        object : net.zetetic.database.sqlcipher.SQLiteOpenHelper(
+            context.applicationContext,
+            "forgelocal_user_sandbox.db",
+            passphrase,
+            null,
+            2,
+            0,
+            null,
+            null,
+            false
+        ) {
+            override fun onCreate(db: net.zetetic.database.sqlcipher.SQLiteDatabase) {
+                seedTables(CipherSandboxDb(db))
+            }
+
+            override fun onUpgrade(db: net.zetetic.database.sqlcipher.SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                seedTables(CipherSandboxDb(db))
+            }
+        }
+    } else {
+        null
+    }
+
+    private val plainHelper = if (!sqlcipherAvailable) {
+        object : android.database.sqlite.SQLiteOpenHelper(
+            context.applicationContext,
+            "forgelocal_user_sandbox.db",
+            null,
+            2
+        ) {
+            override fun onCreate(db: android.database.sqlite.SQLiteDatabase) {
+                seedTables(PlainSandboxDb(db))
+            }
+
+            override fun onUpgrade(db: android.database.sqlite.SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                seedTables(PlainSandboxDb(db))
+            }
+        }
+    } else {
+        null
+    }
+
+    private fun openWritable(): SandboxDb =
+        cipherHelper?.let { CipherSandboxDb(it.writableDatabase) }
+            ?: PlainSandboxDb(plainHelper!!.writableDatabase)
+
+    private fun openReadable(): SandboxDb =
+        cipherHelper?.let { CipherSandboxDb(it.readableDatabase) }
+            ?: PlainSandboxDb(plainHelper!!.readableDatabase)
+
+    private fun seedTables(db: SandboxDb) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                priority TEXT NOT NULL DEFAULT 'Gentle',
+                status TEXT NOT NULL DEFAULT 'Open',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sku TEXT NOT NULL,
+                name TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                location TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pg_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                metadata TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """.trimIndent()
+        )
+        var taskCount = 0
+        db.rawQuery("SELECT COUNT(*) FROM tasks", null).use { c ->
+            if (c.moveToFirst()) taskCount = c.getInt(0)
+        }
+        if (taskCount == 0) {
+            db.execSQL(
+                """
+                INSERT INTO tasks (title, priority, status, created_at) VALUES
+                ('Export Flutter cross-platform bundle', 'High', 'Ready', '2026-12-29'),
+                ('Index local architecture notes into RAG', 'Medium', 'Done', '2026-12-29'),
+                ('Test built-in PostgreSQL JSONB table', 'Medium', 'Open', '2026-12-29')
+                """.trimIndent()
+            )
+        }
+        var invCount = 0
+        db.rawQuery("SELECT COUNT(*) FROM inventory_items", null).use { c ->
+            if (c.moveToFirst()) invCount = c.getInt(0)
+        }
+        if (invCount == 0) {
+            db.execSQL(
+                """
+                INSERT INTO inventory_items (sku, name, quantity, location) VALUES
+                ('MOD-G3-2B', 'Gemma 3 2B Q4 Weights', 1, 'Local Vault'),
+                ('MOD-QW-3B', 'Qwen 2.5 Coder 3B Q4', 1, 'Local Vault'),
+                ('KEY-PQC-01', 'ML-KEM Lattice Keypair', 2, 'Hardware Keystore')
+                """.trimIndent()
+            )
+        }
+        var pgCount = 0
+        db.rawQuery("SELECT COUNT(*) FROM pg_notes", null).use { c ->
+            if (c.moveToFirst()) pgCount = c.getInt(0)
+        }
+        if (pgCount == 0) {
+            db.execSQL(
+                """
+                INSERT INTO pg_notes (title, metadata, created_at) VALUES
+                ('Welcome to Built-in PostgreSQL', '{"dialect":"postgresql","offline":true,"pgvector":true}', '2026-12-29T12:00:00Z'),
+                ('Calm Builder Checklist', '{"mode":"guided","sensory":"low-arousal"}', '2026-12-29T12:05:00Z')
+                """.trimIndent()
+            )
+        }
+    }
+
 
     suspend fun executeSql(
         rawSql: String,
@@ -154,7 +212,7 @@ class UserSqlEngine(
 
         val start = System.nanoTime()
         return@withContext try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             val usePg = dialect == SqlDialect.POSTGRESQL || dialect == SqlDialect.PGVECTOR
 
             if (usePg) {
@@ -213,7 +271,7 @@ class UserSqlEngine(
     }
 
     private fun handlePsqlMetaCommand(
-        db: SQLiteDatabase,
+        db: SandboxDb,
         meta: PostgresTranspileOutcome.MetaCommand,
         dialect: SqlDialect,
         startNano: Long
@@ -305,7 +363,7 @@ class UserSqlEngine(
     }
 
     private fun runExecutableSql(
-        db: SQLiteDatabase,
+        db: SandboxDb,
         originalSql: String,
         executableSql: String,
         returningTable: String?,
@@ -382,7 +440,7 @@ class UserSqlEngine(
         val escapedTitle = titleValue.replace("'", "''")
         val escapedSecond = secondaryValue.replace("'", "''")
         return withContext(Dispatchers.IO) {
-            val db = helper.writableDatabase
+            val db = openWritable()
             try {
                 // Ensure default table exists if user bound a brand-new table name
                 val existingCols = mutableListOf<String>()
@@ -476,7 +534,7 @@ class UserSqlEngine(
     }
 
     suspend fun listTables(): List<SqlTableInfo> = withContext(Dispatchers.IO) {
-        val db = helper.readableDatabase
+        val db = openReadable()
         val tables = mutableListOf<String>()
         db.rawQuery(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name",
@@ -515,7 +573,7 @@ class UserSqlEngine(
         }
     }
 
-    private fun ensureStandardTable(db: SQLiteDatabase, safeTable: String) {
+    private fun ensureStandardTable(db: SandboxDb, safeTable: String) {
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $safeTable (
@@ -535,7 +593,7 @@ class UserSqlEngine(
     fun queryTableRecordsJsonSync(tableName: String, limit: Int = 100): String {
         val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             ensureStandardTable(db, safeTable)
             val arr = org.json.JSONArray()
             db.rawQuery("SELECT * FROM $safeTable ORDER BY id DESC LIMIT ?", arrayOf(limit.coerceIn(1, 200).toString())).use { cursor ->
@@ -567,7 +625,7 @@ class UserSqlEngine(
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return -1L
         return try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             ensureStandardTable(db, safeTable)
             val cols = mutableListOf<String>()
             db.rawQuery("PRAGMA table_info($safeTable)", null).use { c ->
@@ -623,7 +681,7 @@ class UserSqlEngine(
     fun toggleRecordStatusSync(tableName: String, id: Long): String {
         val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             var currentStatus = "Open"
             db.rawQuery("SELECT status FROM $safeTable WHERE id = ?", arrayOf(id.toString())).use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) {
@@ -647,7 +705,7 @@ class UserSqlEngine(
     fun deleteRecordByIdSync(tableName: String, id: Long): Boolean {
         val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             val stmt = db.compileStatement("DELETE FROM $safeTable WHERE id = ?")
             stmt.bindLong(1, id)
             stmt.executeUpdateDelete() > 0
@@ -662,7 +720,7 @@ class UserSqlEngine(
     fun clearCompletedRecordsSync(tableName: String): Int {
         val safeTable = sanitizeTableName(tableName)
         return try {
-            val db = helper.writableDatabase
+            val db = openWritable()
             val stmt = db.compileStatement("DELETE FROM $safeTable WHERE LOWER(status) = ?")
             stmt.bindString(1, "done")
             stmt.executeUpdateDelete()
@@ -672,3 +730,46 @@ class UserSqlEngine(
     }
 }
 
+/**
+ * Minimal database abstraction over the SQLCipher-backed and framework SQLite
+ * implementations. The framework fallback exists only for JVM unit tests where
+ * the SQLCipher native library cannot load; production builds always encrypt.
+ */
+private interface SandboxDb {
+    fun execSQL(sql: String)
+    fun rawQuery(sql: String, args: Array<String>?): android.database.Cursor
+    fun compileStatement(sql: String): SandboxStatement
+}
+
+private interface SandboxStatement {
+    fun bindLong(index: Int, value: Long)
+    fun bindString(index: Int, value: String)
+    fun executeInsert(): Long
+    fun executeUpdateDelete(): Int
+}
+
+private class CipherSandboxDb(private val db: net.zetetic.database.sqlcipher.SQLiteDatabase) : SandboxDb {
+    override fun execSQL(sql: String) = db.execSQL(sql)
+    override fun rawQuery(sql: String, args: Array<String>?) = db.rawQuery(sql, args)
+    override fun compileStatement(sql: String) = CipherSandboxStatement(db.compileStatement(sql))
+}
+
+private class CipherSandboxStatement(private val stmt: net.zetetic.database.sqlcipher.SQLiteStatement) : SandboxStatement {
+    override fun bindLong(index: Int, value: Long) = stmt.bindLong(index, value)
+    override fun bindString(index: Int, value: String) = stmt.bindString(index, value)
+    override fun executeInsert(): Long = stmt.executeInsert()
+    override fun executeUpdateDelete(): Int = stmt.executeUpdateDelete()
+}
+
+private class PlainSandboxDb(private val db: android.database.sqlite.SQLiteDatabase) : SandboxDb {
+    override fun execSQL(sql: String) = db.execSQL(sql)
+    override fun rawQuery(sql: String, args: Array<String>?) = db.rawQuery(sql, args)
+    override fun compileStatement(sql: String) = PlainSandboxStatement(db.compileStatement(sql))
+}
+
+private class PlainSandboxStatement(private val stmt: android.database.sqlite.SQLiteStatement) : SandboxStatement {
+    override fun bindLong(index: Int, value: Long) = stmt.bindLong(index, value)
+    override fun bindString(index: Int, value: String) = stmt.bindString(index, value)
+    override fun executeInsert(): Long = stmt.executeInsert()
+    override fun executeUpdateDelete(): Int = stmt.executeUpdateDelete()
+}

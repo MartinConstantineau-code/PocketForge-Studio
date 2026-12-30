@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
  * on-device LiteRT-LM neural runtime, optional BYOK engine, local workspace filesystem, PQC, and ZKP.
  */
 class ForgeRepository(
+    private val appContext: android.content.Context,
     private val db: ForgeDatabase,
     val sqlEngine: UserSqlEngine,
     val fileManager: LocalWorkspaceFileManager,
@@ -65,6 +66,8 @@ class ForgeRepository(
     val vaultSecrets: Flow<List<VaultSecretEntity>> = db.vaultSecretDao().observeAll()
 
     suspend fun ensureSeededOfflineWorkspace() = withContext(Dispatchers.IO) {
+        val seedPrefs = appContext.getSharedPreferences("forgelocal_seed_state", android.content.Context.MODE_PRIVATE)
+        if (seedPrefs.getBoolean("initial_seed_written", false)) return@withContext
         if (db.localModelDao().count() == 0) {
             db.localModelDao().insertAll(defaultLocalModels())
         }
@@ -142,6 +145,7 @@ class ForgeRepository(
                 pqcProtected = true
             )
         }
+        seedPrefs.edit().putBoolean("initial_seed_written", true).apply()
     }
 
     // --- Projects & Full-Stack Files ---
