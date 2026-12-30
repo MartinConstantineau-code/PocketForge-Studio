@@ -78,7 +78,7 @@ class WebViewBridgeInstrumentedTest {
               out.addId = addRes.id;
               var rows = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
               var row = null;
-              var list = rows.records || rows;
+              var list = rows.rows || rows.records || rows;
               for (var i = 0; i < list.length; i++) if (list[i].title === "task") row = list[i];
               out.setupVisible = row !== null;
               if (!row) return JSON.stringify(out);
@@ -89,14 +89,14 @@ class WebViewBridgeInstrumentedTest {
               var t1 = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a"));
               out.toggle1Ok = t1.ok === true;
               var afterT1 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
-              var l1 = afterT1.records || afterT1;
+              var l1 = afterT1.rows || afterT1.records || afterT1;
               for (var j = 0; j < l1.length; j++) if (Number(l1[j].id) === id) out.afterFirstToggle = l1[j].status;
 
               // --- 2. duplicate replay of the same op id: must not flip back ---
               var t1r = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a"));
               out.replayOk = t1r.ok === true;
               var afterReplay = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
-              var l2 = afterReplay.records || afterReplay;
+              var l2 = afterReplay.rows || afterReplay.records || afterReplay;
               for (var k = 0; k < l2.length; k++) if (Number(l2[k].id) === id) out.afterReplay = l2[k].status;
 
               // --- 3. three identical replays ---
@@ -104,14 +104,14 @@ class WebViewBridgeInstrumentedTest {
               window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a");
               window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a");
               var after3 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
-              var l3 = after3.records || after3;
+              var l3 = after3.rows || after3.records || after3;
               for (var m = 0; m < l3.length; m++) if (Number(l3[m].id) === id) out.afterThreeReplays = l3[m].status;
 
               // --- 4. different op id on the same record toggles back to Open ---
               var t2 = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-b"));
               out.toggle2Ok = t2.ok === true;
               var afterT2 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
-              var l4 = afterT2.records || afterT2;
+              var l4 = afterT2.rows || afterT2.records || afterT2;
               for (var n = 0; n < l4.length; n++) if (Number(l4[n].id) === id) out.afterSecondOp = l4[n].status;
 
               // --- 5/6. numeric vs string-form id: string must not silently succeed ---

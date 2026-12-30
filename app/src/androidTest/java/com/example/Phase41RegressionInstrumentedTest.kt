@@ -851,8 +851,10 @@ class Phase41EndToEndInstrumentedTest {
                         }
                     }
                     else -> {
+                        val stuckRows = repo.incompleteRestoreCountForTesting()
                         assertTrue(
-                            "interruption at $point must not leave a visible partial project: $visibleFault",
+                            "interruption at $point must not leave a visible partial project: $visibleFault " +
+                                "(all visible: $visibleNames, stuck restoring rows: $stuckRows)",
                             visibleFault.isEmpty()
                         )
                     }

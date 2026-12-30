@@ -352,8 +352,7 @@ class ForgeRepository(
                 primaryModelId = archId,
                 coderModelId = coderId,
                 embedModelId = embedId,
-                ragCollection = "architecture",
-                restoreState = "restoring"
+                ragCollection = "architecture"
             )
         )
         syncProjectFiles(newId)
@@ -1038,7 +1037,8 @@ class ForgeRepository(
                 primaryModelId = archId,
                 coderModelId = coderId,
                 embedModelId = embedId,
-                ragCollection = "architecture"
+                ragCollection = "architecture",
+                restoreState = "restoring"
             )
         )
     }
