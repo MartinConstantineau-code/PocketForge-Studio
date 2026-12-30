@@ -42,7 +42,10 @@ class Phase41RegressionInstrumentedTest {
             assertNotNull("v2 records.json must exist", entry.recordsJson)
             val inv = org.json.JSONArray(entry.recordInventoryJson)
             var declared = 0L
-            for (i in 0 until inv.length()) declared += inv.getJSONObject(i).getLong("rowCount")
+            for (i in 0 until inv.length()) {
+                val o = inv.getJSONObject(i)
+                if (o.getString("table") == "tasks") declared += o.getLong("rowCount")
+            }
             assertEquals("backup must not truncate at 200 rows", total.toLong(), declared)
             // Restore through the production pathway and verify exact row count.
             val before = repo.getProject(pid)!!.name
@@ -94,7 +97,7 @@ class Phase41RegressionInstrumentedTest {
             val json = repo.previewEngine(restored.id).queryTableRecordsJsonSync("tasks")
             assertTrue("unicode/emoji preserved", json.contains("café"))
             assertTrue("emoji preserved", json.contains("\uD83D\uDE80"))
-            assertTrue("quotes preserved", json.contains("quote"))
+            assertTrue("newlines preserved", json.contains("line one"))
             // Original ids preserved: row id 1 and 3 exist, id 2 must NOT reappear.
             val arr = org.json.JSONArray(json)
             val ids = (0 until arr.length()).map { arr.getJSONObject(it).getLong("id") }.sorted()
@@ -262,14 +265,27 @@ class Phase41RegressionInstrumentedTest {
         kotlinx.coroutines.runBlocking {
             val pid = repo.createProject("DraftDurability", "dd", "Flutter", startBlank = true)
             repo.syncProjectFiles(pid)
-            // Simulate: user typed 100ms ago, then closes project before the 800ms debounce fires.
-            // The production close path must flush the pending draft synchronously.
-            repo.saveEditorDraft(pid, "app/index.html", "base", "typed-but-not-yet-flushed")
             val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
-            // closeProject flushes dirty editor state — direct repository proof of the flush target:
-            val draft = repo.loadEditorDraft(pid, "app/index.html")
-            assertNotNull("draft must survive rapid close", draft)
-            assertEquals("typed-but-not-yet-flushed", draft!!.content)
+            vm.openProject(pid)
+            var spins = 0
+            fun bound(): Boolean {
+                val st = vm.runtime.value
+                return st.editorOwnerProjectId == pid && !st.editorLoading && st.selectedFilePath.isNotBlank()
+            }
+            while (!bound() && spins < 400) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            assertTrue("project must bind within timeout", bound())
+            // Type, then close 100ms later — long before the 800ms debounce fires.
+            // The production close path must flush the pending draft synchronously.
+            vm.onEditorTextChange(pid, "typed-100ms-before-close")
+            assertTrue(vm.runtime.value.editorDraftDirty)
+            val editedPath = vm.runtime.value.selectedFilePath
+            kotlinx.coroutines.delay(100)
+            vm.closeProject()
+            val draft = repo.loadEditorDraft(pid, editedPath)
+            assertNotNull("draft must survive rapid close inside the debounce window", draft)
+            assertEquals("typed-100ms-before-close", draft!!.content)
             repo.deleteProject(pid)
         }
     }
@@ -320,19 +336,20 @@ class Phase41EndToEndInstrumentedTest {
             repo.saveWorkspaceFile(b, "app/index.html", "B-COMMITTED")
             val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
             // Open A, type, immediately open B — the pending edit must flush to A's draft,
-            // never into B, and B must bind only its own content.
+            // never into B, and B must bind only its own content. openProject binds the
+            // default file itself; wait for the COMPLETE bound state before typing.
             vm.openProject(a)
-            // Allow the open coroutine to complete binding.
             var spins = 0
-            while (vm.runtime.value.editorOwnerProjectId != a && spins < 200) {
+            fun fullyBound(projectId: Long): Boolean {
+                val st = vm.runtime.value
+                return st.editorOwnerProjectId == projectId && !st.editorLoading && st.selectedFilePath.isNotBlank()
+            }
+            while (!fullyBound(a) && spins < 400) {
                 kotlinx.coroutines.delay(25); spins++
             }
-            vm.selectWorkspaceFile(a, "app/index.html")
-            spins = 0
-            while (vm.runtime.value.editorOwnerProjectId != a && spins < 200) {
-                kotlinx.coroutines.delay(25); spins++
-            }
+            assertTrue("project A must bind within timeout", fullyBound(a))
             vm.onEditorTextChange(a, "A-EDITED")
+            assertTrue("typed edit must register as dirty", vm.runtime.value.editorDraftDirty)
             vm.openProject(b)
             // A's unsaved work must survive as a draft owned by A.
             val draftA = repo.loadEditorDraft(a, "app/index.html")

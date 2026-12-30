@@ -104,13 +104,18 @@ class PortableBackupManager(private val context: Context) {
         val zipBytes = ByteArrayOutputStream()
         ZipOutputStream(zipBytes).use { zip ->
             val manifest = JSONObject()
-            manifest.put("backupVersion", 2)
-            manifest.put("capabilities", org.json.JSONArray().apply {
-                put("exact_rows")
-                put("schema_preservation")
-                put("original_ids")
-                put("typed_values")
-            })
+            // Entries explicitly marked legacy round-trip in the v1 rows-only layout
+            // so the legacy parse/restore path stays end-to-end testable and honest.
+            val allLegacy = entries.isNotEmpty() && entries.all { it.isLegacyFormat }
+            manifest.put("backupVersion", if (allLegacy) 1 else 2)
+            if (!allLegacy) {
+                manifest.put("capabilities", org.json.JSONArray().apply {
+                    put("exact_rows")
+                    put("schema_preservation")
+                    put("original_ids")
+                    put("typed_values")
+                })
+            }
             manifest.put("createdAt", System.currentTimeMillis())
             manifest.put("projectCount", entries.size)
             val entriesArr = JSONArray()
@@ -135,6 +140,18 @@ class PortableBackupManager(private val context: Context) {
                         put("path", path)
                         put("sha256", sha256(data))
                     })
+                }
+                if (entry.isLegacyFormat) {
+                    entry.legacyRecords.forEach { (table, json) ->
+                        val data = json.toByteArray()
+                        zip.putNextEntry(ZipEntry("$base/records/$table.json"))
+                        zip.write(data)
+                        zip.closeEntry()
+                        filesArr.put(JSONObject().apply {
+                            put("path", "records/$table.json")
+                            put("sha256", sha256(data))
+                        })
+                    }
                 }
                 entry.recordsJson?.let { recordsJson ->
                     val data = recordsJson.toByteArray()
