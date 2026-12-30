@@ -51,6 +51,9 @@ abstract class ForgeDatabase : RoomDatabase() {
                         // The library is already loaded or is auto-loaded by sqlcipher-android.
                     }
                     val passphrase = DatabasePassphraseProvider.getOrCreatePassphrase(context)
+                    // Pre-encryption installations: migrate the plaintext database recoverably
+                    // BEFORE Room ever opens it — never replaced with an empty database.
+                    LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, passphrase)
                     Room.databaseBuilder(
                         context.applicationContext,
                         ForgeDatabase::class.java,

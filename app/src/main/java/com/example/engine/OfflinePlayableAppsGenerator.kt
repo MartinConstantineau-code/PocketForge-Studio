@@ -13,6 +13,22 @@ object OfflinePlayableAppsGenerator {
      * offers retry through the persistence runtime, and never clears user input.
      */
     private const val SAVE_ERROR_SNIPPET = """
+  function forgeCaptureInputs() {
+    const snap = [];
+    document.querySelectorAll("input, textarea").forEach((el) => {
+      if (el.type === "button" || el.type === "submit" || el.type === "checkbox" || el.type === "radio") return;
+      snap.push({ el, value: el.value });
+    });
+    return snap;
+  }
+  function forgeClearSubmittedInputs(snapshot) {
+    // After a confirmed successful retry, clear the submitted fields — but only
+    // when their content is unchanged since the failure. Anything the user typed
+    // afterwards is newer input and is always preserved.
+    snapshot.forEach((entry) => {
+      if (entry.el.isConnected && entry.el.value === entry.value) entry.el.value = "";
+    });
+  }
   function forgeShowSaveError(store, res) {
     let banner = document.getElementById("save-error-banner");
     if (!banner) {
@@ -29,7 +45,10 @@ object OfflinePlayableAppsGenerator {
       retry.style.cssText = "background:#fff;color:#7A2E2E;border:none;border-radius:8px;padding:8px 14px;font-weight:600;min-height:40px;cursor:pointer;";
       retry.addEventListener("click", () => {
         const r2 = store.retryLast();
-        if (r2.ok) { banner.remove(); } else {
+        if (r2.ok) {
+          forgeClearSubmittedInputs(banner._forgeSnapshot || []);
+          banner.remove();
+        } else {
           const t = document.getElementById("save-error-text");
           if (t) t.textContent = r2.message || "Still unable to save.";
         }
@@ -44,6 +63,7 @@ object OfflinePlayableAppsGenerator {
       banner.appendChild(dismiss);
       document.body.appendChild(banner);
     }
+    banner._forgeSnapshot = forgeCaptureInputs();
     const t = document.getElementById("save-error-text");
     if (t) t.textContent = res.message || "Could not save.";
   }

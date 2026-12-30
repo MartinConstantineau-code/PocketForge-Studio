@@ -315,7 +315,9 @@ class ExampleRobolectricTest {
             assertEquals("hand edited", reopened.readSingleFile(id, html))
             assertEquals("new", reopened.readSingleFile(id, "proposals/$html"))
             assertEquals("new", reopened.readSingleFile(id, dart))
-            assertFalse(reopened.snapshotForExport(id).containsKey("proposals/$html"))
+            // Phase 4 finding: proposals are user-relevant files and must be preserved in
+            // backup and export — never silently excluded.
+            assertTrue(reopened.snapshotForExport(id).containsKey("proposals/$html"))
             assertTrue(reopened.restorePrevious(id, html))
             assertEquals("initial", reopened.readSingleFile(id, html))
             assertTrue(reopened.restorePrevious(id, html, redo = true))

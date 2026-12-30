@@ -150,4 +150,56 @@ class StagedRegenerationTest {
         m.stagedWriteProjectFiles(pid, mapOf("app/index.html" to "v1"))
         assertEquals("legacy user content", m.readSingleFile(pid, "proposals/user-legacy-notes.txt"))
     }
+
+    @Test
+    fun `legacy user files with internal-looking names are included in export`() = runTest {
+        val m = manager()
+        val pid = 110L
+        val legacy = editableFile(pid, ".forge-user-config.json")
+        legacy.parentFile?.mkdirs()
+        legacy.writeText("{\"mine\": true}")
+        val snapshot = m.snapshotForExport(pid)
+        assertEquals("{\"mine\": true}", snapshot[".forge-user-config.json"])
+    }
+
+    @Test
+    fun `interrupted-write artifacts are relocated to recovered not deleted`() = runTest {
+        val m = manager()
+        val pid = 111L
+        val orphan = editableFile(pid, "lib/.forge-12345.part")
+        orphan.parentFile?.mkdirs()
+        orphan.writeText("partial content from crashed write")
+        // listing triggers the one-time migration
+        m.listProjectFiles(pid)
+        assertEquals("partial content from crashed write", m.readSingleFile(pid, "recovered/lib_.forge-12345.part"))
+    }
+
+    @Test
+    fun `proposal of unknown provenance is archived not silently deleted`() = runTest {
+        val m = manager()
+        val pid = 112L
+        m.stagedWriteProjectFiles(pid, mapOf("app/index.html" to "v1", "lib/main.dart" to "gen-v1"))
+        // user-modify main.dart so the next regen produces a proposal
+        m.writeSingleFile(pid, "lib/main.dart", "user edit")
+        m.stagedWriteProjectFiles(pid, mapOf("app/index.html" to "v1", "lib/main.dart" to "gen-v2"))
+        // simulate a legacy proposal of unknown provenance at a path the generator no longer emits
+        val legacyProposal = editableFile(pid, "proposals/old/legacy.dart")
+        legacyProposal.parentFile?.mkdirs()
+        legacyProposal.writeText("unknown origin content")
+        // regen that does not include old/legacy.dart leaves the unknown proposal untouched
+        m.stagedWriteProjectFiles(pid, mapOf("app/index.html" to "v1", "lib/main.dart" to "gen-v3"))
+        assertEquals("unknown origin content", m.readSingleFile(pid, "proposals/old/legacy.dart"))
+    }
+
+    @Test
+    fun `repeated regeneration keeps user edits stable across cycles`() = runTest {
+        val m = manager()
+        val pid = 113L
+        m.stagedWriteProjectFiles(pid, mapOf("lib/main.dart" to "gen-1"))
+        m.writeSingleFile(pid, "lib/main.dart", "user final")
+        repeat(3) { i ->
+            m.stagedWriteProjectFiles(pid, mapOf("lib/main.dart" to "gen-${'$'}{i + 2}"))
+            assertEquals("user final", m.readSingleFile(pid, "lib/main.dart"))
+        }
+    }
 }

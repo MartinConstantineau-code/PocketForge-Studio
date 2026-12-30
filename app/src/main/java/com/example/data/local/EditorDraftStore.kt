@@ -29,8 +29,24 @@ class EditorDraftStore(context: Context) {
     private fun projectDir(projectId: Long) = File(root, projectId.toString())
 
     private fun draftFile(projectId: Long, relativePath: String): File {
+        // Collision-resistant: a SHA-256 prefix of the full canonical path, so
+        // "lib/main.dart" and "lib_main.dart" can never share a draft file.
+        val hash = sha256(relativePath).take(16)
+        return File(projectDir(projectId), "$hash.draft")
+    }
+
+    private fun legacyDraftFile(projectId: Long, relativePath: String): File {
         val encoded = relativePath.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(projectDir(projectId), "$encoded.draft")
+    }
+
+    /** Adopt a pre-existing legacy-encoded draft into the collision-resistant name once. */
+    private fun migrateLegacy(projectId: Long, relativePath: String) {
+        val legacy = legacyDraftFile(projectId, relativePath)
+        val target = draftFile(projectId, relativePath)
+        if (legacy.isFile && !target.exists()) {
+            legacy.renameTo(target)
+        }
     }
 
     suspend fun saveDraft(
@@ -49,11 +65,15 @@ class EditorDraftStore(context: Context) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
+        if (!target.isFile || target.length() == 0L) {
+            throw java.io.IOException("Draft write could not be verified")
+        }
         prune(projectId)
     }
 
     suspend fun loadDraft(projectId: Long, relativePath: String): Draft? =
         withContext(Dispatchers.IO) {
+            migrateLegacy(projectId, relativePath)
             val file = draftFile(projectId, relativePath)
             if (!file.isFile) return@withContext null
             runCatching {
@@ -62,9 +82,11 @@ class EditorDraftStore(context: Context) {
                 if (nl <= 0) return@runCatching null
                 val parts = raw.substring(0, nl).split('|')
                 if (parts.size < 4 || parts[0] != "v1") return@runCatching null
+                val storedPath = parts.drop(3).joinToString("|")
+                if (storedPath != relativePath) return@runCatching null // ownership mismatch: never load
                 Draft(
                     projectId = projectId,
-                    relativePath = parts.drop(3).joinToString("|"),
+                    relativePath = storedPath,
                     baseSha256 = parts[1],
                     updatedAt = parts[2].toLongOrNull() ?: 0L,
                     content = raw.substring(nl + 1)
@@ -98,6 +120,7 @@ class EditorDraftStore(context: Context) {
 
     suspend fun clearDraft(projectId: Long, relativePath: String) = withContext(Dispatchers.IO) {
         draftFile(projectId, relativePath).delete()
+        legacyDraftFile(projectId, relativePath).delete()
         draftFile(projectId, relativePath).let { File(it.parentFile, it.name + ".tmp") }.delete()
     }
 

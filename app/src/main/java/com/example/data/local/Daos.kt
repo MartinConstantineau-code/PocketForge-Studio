@@ -32,6 +32,12 @@ interface ProjectDao {
 
     @Query("UPDATE app_projects SET deletionState = :state, deletionError = :error WHERE id = :id")
     suspend fun updateDeletionState(id: Long, state: String, error: String = "")
+
+    @Query("SELECT deletionState FROM app_projects WHERE id = :id")
+    suspend fun deletionState(id: Long): String?
+
+    @Query("SELECT id FROM app_projects WHERE deletionState IN ('pending_deletion', 'deleting', 'deletion_incomplete')")
+    suspend fun idsWithIncompleteDeletion(): List<Long>
 }
 
 @Dao

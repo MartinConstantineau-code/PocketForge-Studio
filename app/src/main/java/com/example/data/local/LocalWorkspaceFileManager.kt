@@ -54,16 +54,45 @@ class LocalWorkspaceFileManager(private val context: Context) {
     private fun atomicWrite(target: File, text: String) {
         val parent = requireNotNull(target.parentFile)
         parent.mkdirs()
-        val tmp = File.createTempFile(".forge-", ".part", parent)
+        // Temp files live in internal storage, never inside the editable workspace:
+        // no user file is ever hidden behind an internal naming convention, and an
+        // interrupted write cannot leave artifacts among user content.
+        val tmpRoot = File(context.noBackupFilesDir, "tmp").apply { mkdirs() }
+        val tmp = File.createTempFile("write-", ".part", tmpRoot)
         try {
             tmp.outputStream().use { stream ->
                 stream.write(text.toByteArray())
                 stream.fd.sync()
             }
-            if (!tmp.renameTo(target)) throw java.io.IOException("Could not commit file")
+            val committed = tmp.renameTo(target) || run {
+                // Cross-directory fallback: copy then delete (same result, non-atomic
+                // only in the extremely unlikely case rename is unsupported).
+                runCatching { tmp.copyTo(target, overwrite = true); tmp.delete() }.isSuccess
+            }
+            if (!committed) throw java.io.IOException("Could not commit file")
         } finally {
             tmp.delete()
         }
+    }
+
+    /**
+     * One-time migration for workspaces written by versions that kept internal temp
+     * files inside the editable tree. Orphaned ".forge-*.part" artifacts are relocated
+     * into a visible recovered/ folder — recoverable, never silently deleted — so the
+     * workspace contains only user-meaningful files.
+     */
+    private fun migrateLegacyInternalFiles(projectDir: File) {
+        val recovered = File(projectDir, "recovered")
+        projectDir.walkTopDown().filter { it.isFile && it.name.startsWith(".forge-") && it.name.endsWith(".part") }
+            .forEach { orphan ->
+                val rel = orphan.relativeTo(projectDir).invariantSeparatorsPath
+                val dest = File(recovered, rel.replace('/', '_'))
+                if (!dest.exists()) {
+                    dest.parentFile?.mkdirs()
+                    orphan.copyTo(dest, overwrite = false)
+                }
+                orphan.delete()
+            }
     }
 
     private fun archive(id: Long, path: String, old: String) {
@@ -73,6 +102,22 @@ class LocalWorkspaceFileManager(private val context: Context) {
         val revision = maxOf(System.currentTimeMillis(), last + 1)
         atomicWrite(File(root, "$revision-${digest(old)}"), old)
         entries.sortedByDescending { it.name }.drop(19).forEach { it.delete() }
+    }
+
+    /**
+     * Delete a proposal file only when its provenance is known-generated; otherwise
+     * archive it first so no file of unknown origin is ever silently discarded.
+     */
+    private fun deleteProposalWithProvenance(projectId: Long, state: File, relPath: String, candidate: File) {
+        if (!candidate.isFile) return
+        val stamp = File(state, digest("proposals/$relPath"))
+        val knownGenerated = stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
+        if (!knownGenerated) archive(projectId, "proposals/$relPath", candidate.readText())
+        candidate.delete()
+    }
+
+    private fun stampProposal(state: File, relPath: String, content: String) {
+        atomicWrite(File(state, digest("proposals/$relPath")), digest(content))
     }
 
     suspend fun writeProjectFiles(projectId: Long, files: Map<String, String>) =
@@ -91,10 +136,11 @@ class LocalWorkspaceFileManager(private val context: Context) {
                             archive(projectId, "proposals/$path", candidate.readText())
                         }
                         atomicWrite(candidate, content)
+                        stampProposal(state, path, content)
                     } else {
                         if (old != content) atomicWrite(target, content)
                         atomicWrite(stamp, digest(content))
-                        candidate.delete()
+                        deleteProposalWithProvenance(projectId, state, path, candidate)
                     }
                 }
             }
@@ -166,6 +212,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                             archive(projectId, "proposals/$rel", candidate.readText())
                         }
                         atomicWrite(candidate, content)
+                        stampProposal(state, rel, content)
                         proposals.add("proposals/$rel")
                     } else {
                         if (old != content) {
@@ -173,7 +220,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                             updated.add(rel)
                         }
                         atomicWrite(stamp, digest(content))
-                        candidate.delete()
+                        deleteProposalWithProvenance(projectId, state, rel, candidate)
                     }
                 }
 
@@ -223,7 +270,6 @@ class LocalWorkspaceFileManager(private val context: Context) {
         var first = true
         dir.walkTopDown().filter { it.isFile }.forEach { f ->
             val rel = f.relativeTo(dir).invariantSeparatorsPath
-            if (rel.split('/').any { it.startsWith(".forge-") }) return@forEach
             val stamp = File(state, digest(rel))
             val classified = when {
                 rel.startsWith("proposals/") -> "pending_alternative"
@@ -355,7 +401,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             writes.withLock {
                 val path = sanitizeRelativePath(relativePath)
-                if (path.startsWith("proposals/") || path.split('/').any { it.startsWith(".forge-") }) {
+                if (path.startsWith("proposals/")) {
                     throw java.io.IOException("Generated proposals are read only")
                 }
                 val target = File(getProjectDir(projectId), path)
@@ -440,8 +486,9 @@ class LocalWorkspaceFileManager(private val context: Context) {
             writes.withLock {
                 val root = getProjectDir(id)
                 val result = linkedMapOf<String, String>()
-                root.walkTopDown().onEnter { it != File(root, "proposals") }
-                    .filter { it.isFile && !it.name.startsWith(".forge-") }
+                migrateLegacyInternalFiles(root)
+                root.walkTopDown()
+                    .filter { it.isFile }
                     .forEach { file -> result[file.relativeTo(root).invariantSeparatorsPath] = file.readText() }
                 result
             }
@@ -451,8 +498,9 @@ class LocalWorkspaceFileManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             val dir = getProjectDir(projectId)
             if (!dir.exists()) return@withContext emptyList()
+            migrateLegacyInternalFiles(dir)
             dir.walkTopDown()
-                .filter { it.isFile && !it.name.startsWith(".forge-") }
+                .filter { it.isFile }
                 .map { file ->
                     val rel = file.relativeTo(dir).path.replace("\\", "/")
                     WorkspaceFileNode(

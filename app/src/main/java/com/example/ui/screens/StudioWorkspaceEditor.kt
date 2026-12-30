@@ -935,6 +935,7 @@ private fun FlutterCodeEditorTab(
                         onClick = {
                             viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
                         },
+                        enabled = !runtime.editorLoading && runtime.editorOwnerProjectId == projectId,
                         modifier = Modifier.testTag("save_code_file_button")
                     ) {
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -983,9 +984,12 @@ private fun FlutterCodeEditorTab(
                 enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
                 onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath, redo = true) }
             ) { Text(stringResource(R.string.editor_redo_restore)) }
+            if (runtime.editorLoading) {
+                Text("Loading file…", style = MaterialTheme.typography.bodySmall)
+            }
             OutlinedTextField(
                 value = editorText,
-                readOnly = runtime.selectedFilePath.startsWith("proposals/"),
+                readOnly = runtime.selectedFilePath.startsWith("proposals/") || runtime.editorLoading,
                 onValueChange = { viewModel.onEditorTextChange(projectId, it) },
                 textStyle = CodeTextStyle,
                 modifier = Modifier

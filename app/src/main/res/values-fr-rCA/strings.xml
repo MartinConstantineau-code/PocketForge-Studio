@@ -42,4 +42,8 @@
     <string name="regen_upgrade_notice">La couche d’enregistrement de cette application est antérieure au correctif de fiabilité : un échec peut être signalé comme une réussite. Touchez Régénérer une fois pour la mettre à niveau — vos modifications manuelles sont conservées comme propositions.</string>
     <string name="deletion_incomplete_notice">Suppression incomplète — certaines données n’ont pas pu être confirmées comme supprimées. Touchez supprimer à nouveau pour terminer le nettoyage.</string>
     <string name="cd_backup">Sauvegarde chiffrée de tous les projets</string>
+    <string name="backup_include_records">Inclure les données des applications (sauvegarde complète)</string>
+    <string name="restore_preview_title">Restaurer cette sauvegarde ?</string>
+    <string name="restore_action">Restaurer</string>
+    <string name="restore_never_overwrites">Importé comme nouveau projet. Les projets existants ne sont jamais écrasés.</string>
 </resources>

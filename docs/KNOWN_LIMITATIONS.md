@@ -27,3 +27,17 @@ Honest list, as of the Phase 3 hardening.
     flows are covered, but not yet every string in the app.
 12. **No release signing config in the repo** — release builds need the founder's
     local keystore. Debug builds are reproducible.
+
+## Resolved in Phase 4
+
+- ~~Editor cross-project contamination~~ — fixed (session isolation).
+- ~~Backup restore losing blueprints~~ — fixed (direct restore + verification).
+- ~~Read failures overwriting generated-app data~~ — fixed (explicit persistence states).
+- ~~No pre-encryption database migration~~ — fixed (recoverable validated migration).
+
+## Still open
+
+- Full French translation of legacy screens (infrastructure complete, all new screens bilingual).
+- Exported Flutter persistence is unencrypted SQLite by design; documented in EXPORT_PARITY.md.
+- AI-edit undo stack is in-memory (file-history archive provides durable recovery).
+- Package name/signing/privacy policy remain pre-release chores (see ROADMAP.md).

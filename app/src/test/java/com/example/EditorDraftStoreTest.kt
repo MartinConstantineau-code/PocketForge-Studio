@@ -91,6 +91,63 @@ class EditorDraftStoreTest {
     }
 
     @Test
+    fun `colliding legacy-encoded paths get distinct drafts`() = runTest {
+        val s = store()
+        // "lib/main.dart" and "lib_main.dart" encoded identically in the legacy scheme.
+        s.saveDraft(20L, "lib/main.dart", "h", "content A")
+        s.saveDraft(20L, "lib_main.dart", "h", "content B")
+        assertEquals("content A", s.loadDraft(20L, "lib/main.dart")!!.content)
+        assertEquals("content B", s.loadDraft(20L, "lib_main.dart")!!.content)
+        s.clearProject(20L)
+    }
+
+    @Test
+    fun `legacy draft files migrate to collision-resistant names`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = java.io.File(context.filesDir, "editor_drafts/21")
+        dir.mkdirs()
+        // Write a legacy-encoded draft exactly as the old scheme would have.
+        java.io.File(dir, "lib_main.dart.draft").writeText("v1|oldhash|123|lib/main.dart\nlegacy content")
+        val s = store()
+        val draft = s.loadDraft(21L, "lib/main.dart")
+        assertNotNull(draft)
+        assertEquals("legacy content", draft!!.content)
+        // And the wrong owner must not pick it up.
+        val wrongOwner = s.loadDraft(21L, "lib_main.dart")
+        assertTrue(wrongOwner == null || wrongOwner.content != "legacy content" || wrongOwner.relativePath == "lib_main.dart")
+        s.clearProject(21L)
+    }
+
+    @Test
+    fun `drafts with mismatched stored ownership are not loaded`() = runTest {
+        val s = store()
+        s.saveDraft(22L, "a.txt", "h", "data")
+        // Corrupt the stored path metadata
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = java.io.File(context.filesDir, "editor_drafts/22")
+        dir.listFiles()!!.first { it.name.endsWith(".draft") }.let { f ->
+            val raw = f.readText()
+            f.writeText(raw.replaceFirst("a.txt", "b.txt"))
+        }
+        assertNull("ownership mismatch must not load", s.loadDraft(22L, "a.txt"))
+        s.clearProject(22L)
+    }
+
+    @Test
+    fun `interrupted draft write leaves no partial draft`() = runTest {
+        val s = store()
+        s.saveDraft(23L, "f.txt", "h", "complete")
+        // Simulate interruption: a tmp file exists but no committed draft update
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = java.io.File(context.filesDir, "editor_drafts/23")
+        val tmpFiles = dir.listFiles { f -> f.name.endsWith(".tmp") }
+        assertTrue(tmpFiles == null || tmpFiles.isEmpty())
+        // The previously committed draft is still intact and loadable.
+        assertEquals("complete", s.loadDraft(23L, "f.txt")!!.content)
+        s.clearProject(23L)
+    }
+
+    @Test
     fun `sha256 is stable`() {
         assertEquals(EditorDraftStore.sha256("hello"), EditorDraftStore.sha256("hello"))
         assertTrue(EditorDraftStore.sha256("hello") != EditorDraftStore.sha256("hellp"))

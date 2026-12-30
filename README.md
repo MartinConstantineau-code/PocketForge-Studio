@@ -71,3 +71,11 @@ Unit and Robolectric tests must run on a **Java 21** runtime (Robolectric's Andr
 ```bash
 ./gradlew :app:testDebugUnitTest
 ```
+
+## Data integrity documentation
+
+Phase 4 hardened the app around a simple rule: never lose or corrupt user data, and never
+claim success without proof. See `docs/PHASE_4_AUDIT.md` (root causes),
+`docs/PHASE_4_IMPLEMENTATION.md` (corrections), `docs/TEST_MATRIX.md`,
+`docs/BACKUP_AND_RECOVERY.md`, `docs/EDITOR_RECOVERY.md`, `docs/PROJECT_DELETION.md`,
+`docs/AI_EDITING_INTEGRITY.md` and `docs/EXPORT_PARITY.md`.
