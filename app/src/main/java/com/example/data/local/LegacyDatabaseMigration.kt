@@ -38,12 +38,47 @@ object LegacyDatabaseMigration {
         val backupPath: String?
     )
 
+    /**
+     * Retention policy for plaintext migration leftovers: keeping unencrypted copies
+     * forever would silently defeat the encryption the migration establishes. Once the
+     * encrypted database has been the live database for RETENTION_MS, the plaintext
+     * backup and set-aside original are deleted. Before that point they are retained
+     * so an interrupted or faulty migration stays recoverable.
+     */
+    private const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
+    private const val MARKER_SUFFIX = ".migration-completed-at"
+
+    @Synchronized
+    fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {
+        val dbFile = context.getDatabasePath(dbName)
+        val marker = File(dbFile.parentFile, dbName + MARKER_SUFFIX)
+        if (!marker.isFile) return
+        val completedAt = runCatching { marker.readText().trim().toLong() }.getOrDefault(0L)
+        if (completedAt <= 0L) return
+        if (System.currentTimeMillis() - completedAt < RETENTION_MS) return
+        // Only delete when the encrypted live database is present and non-empty.
+        if (!dbFile.isFile || dbFile.length() == 0L || isPlaintextSqlite(dbFile)) return
+        listOf(
+            File(dbFile.parentFile, dbName + BACKUP_SUFFIX),
+            File(dbFile.parentFile, "$dbName.migrated-plaintext"),
+            marker
+        ).forEach { it.delete() }
+    }
+
+    /** Record successful migration completion for the retention policy clock. */
+    private fun stampMigrationCompleted(dbFile: File, dbName: String) {
+        runCatching {
+            File(dbFile.parentFile, dbName + MARKER_SUFFIX).writeText(System.currentTimeMillis().toString())
+        }
+    }
+
     @Synchronized
     fun migrateIfNeeded(
         context: Context,
         passphrase: ByteArray,
         dbName: String = MAIN_DB_NAME
     ): MigrationReport {
+        enforceRetentionPolicy(context, dbName)
         val dbFile = context.getDatabasePath(dbName)
         val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
         val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
@@ -107,6 +142,7 @@ object LegacyDatabaseMigration {
                 originalAside.renameTo(dbFile)
                 throw IllegalStateException("Could not activate the encrypted database. Original restored.")
             }
+            stampMigrationCompleted(dbFile, dbName)
             val totalRows = inventory.values.sum()
             return MigrationReport(true, inventory.size, totalRows, backup.absolutePath)
         } catch (e: Exception) {

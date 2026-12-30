@@ -219,3 +219,70 @@ class IncrementalAiEditorTest {
         assertTrue(ids.contains("app_tasks_v1"))
     }
 }
+class Phase41StorageContractTest {
+    private val editor = com.example.engine.IncrementalAiEditor
+
+    @org.junit.Test
+    fun constantIdentifiersArePinnedNotJustQuotedLiterals() {
+        // The production templates use const TABLE = "..."; table: TABLE — extraction
+        // relying on quoted literals only would miss the binding entirely (P1-11).
+        val html = """
+            <script>
+              const TABLE = "expenses";
+              const STORAGE_KEY = "forgelocal_fallback_" + TABLE;
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });
+            </script>
+        """.trimIndent()
+        val ids = editor.requiredStorageIdentifiers(html)
+        org.junit.Assert.assertTrue("constant table value pinned", ids.contains("expenses"))
+    }
+
+    @org.junit.Test
+    fun structuredContractIsAuthoritativeWhenEmbedded() {
+        val html = """
+            <script>
+              window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["forgelocal_fallback_expenses"] };
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+        """.trimIndent()
+        val contract = editor.structuredStorageContract(html)
+        org.junit.Assert.assertTrue(contract.contains("expenses"))
+        org.junit.Assert.assertTrue(contract.contains("forgelocal_fallback_expenses"))
+        val effective = editor.effectiveStorageIdentifiers(html)
+        org.junit.Assert.assertTrue(effective.contains("expenses"))
+    }
+
+    @org.junit.Test
+    fun rewriteThatRenamesConstantBoundTableIsRejected() {
+        val existing = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+              ForgePersistence; ForgeLocal;
+              window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["k"] };
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+            </body></html>
+        """.trimIndent()
+        val evil = existing.replace("\"expenses\"", "\"expenses_v2\"")
+        val reason = editor.validateCandidateHtml(existing, evil)
+        org.junit.Assert.assertNotNull("renamed storage binding must be rejected", reason)
+    }
+
+    @org.junit.Test
+    fun rewritePreservingConstantBoundTableIsAccepted() {
+        val existing = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+              ForgePersistence; ForgeLocal;
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+            </body></html>
+        """.trimIndent()
+        val harmless = existing.replace("<head></head>", "<head><title>x</title></head>")
+        val reason = editor.validateCandidateHtml(existing, harmless)
+        org.junit.Assert.assertNull("binding-preserving rewrite must be accepted, got: $reason", reason)
+    }
+}
