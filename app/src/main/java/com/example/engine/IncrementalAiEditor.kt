@@ -278,14 +278,106 @@ object IncrementalAiEditor {
     )
 
     /**
+     * Unified integrity validation applied to EVERY AI-produced candidate document,
+     * whether it came from structured patches or a full-document rewrite. Returns a
+     * human-readable rejection reason, or null when the candidate is safe to apply.
+     *
+     * The rules protect the application data contract:
+     * - structural completeness (not truncated, well-formed document skeleton);
+     * - the persistence runtime must survive when the source app had one;
+     * - existing storage identifiers (table names, storage keys) must survive, so a
+     *   rewrite cannot silently orphan the user's saved records;
+     * - required runtime functionality present in the source (the offline bridge
+     *   integration) must not be dropped.
+     */
+    fun validateCandidateHtml(existingHtml: String?, candidate: String): String? {
+        if (!structurallyValid(candidate)) return "incomplete or malformed document"
+        if (truncationSuspected(candidate)) return "output appears truncated"
+        if (existingHtml != null) {
+            if (existingHtml.contains("ForgePersistence") && !candidate.contains("ForgePersistence")) {
+                return "persistence runtime removed"
+            }
+            if (existingHtml.contains("ForgeLocal") && !candidate.contains("ForgeLocal")) {
+                return "offline bridge integration removed"
+            }
+            val missing = requiredStorageIdentifiers(existingHtml).filter { !candidate.contains(it) }
+            if (missing.isNotEmpty()) {
+                return "storage binding removed: ${missing.joinToString()}"
+            }
+        }
+        return null
+    }
+
+    /**
+     * Extract the storage identifiers an application persists under: the table names
+     * and storage keys passed to ForgePersistence.createRuntime. These pin the user's
+     * saved data; an AI rewrite that drops or renames them would orphan that data.
+     */
+    fun requiredStorageIdentifiers(html: String): List<String> {
+        val ids = mutableListOf<String>()
+        val tableRe = Regex("table:\\s*[\"']([A-Za-z0-9_]+)[\"']")
+        val keyRe = Regex("storageKey:\\s*[\"']([A-Za-z0-9_.\\-]+)[\"']")
+        tableRe.findAll(html).forEach { ids.add(it.groupValues[1]) }
+        keyRe.findAll(html).forEach { ids.add(it.groupValues[1]) }
+        return ids.distinct()
+    }
+
+    /**
+     * Structural validation beyond substring presence: the document skeleton must be
+     * ordered and balanced — one <html>, one <body>, properly closed, doctype first.
+     */
+    private fun structurallyValid(html: String): Boolean {
+        val lower = html.lowercase()
+        val doctype = lower.indexOf("<!doctype")
+        val htmlOpen = lower.indexOf("<html")
+        val htmlClose = lower.lastIndexOf("</html>")
+        val bodyOpen = lower.indexOf("<body")
+        val bodyClose = lower.lastIndexOf("</body>")
+        if (doctype < 0 || htmlOpen < 0 || htmlClose < 0 || bodyOpen < 0 || bodyClose < 0) return false
+        if (!(doctype < htmlOpen && htmlOpen < bodyOpen && bodyOpen < bodyClose && bodyClose < htmlClose)) return false
+        if (Regex("<html[\s>]").findAll(lower).count() != 1) return false
+        if (Regex("</html>").findAll(lower).count() != 1) return false
+        if (Regex("<body[\s>]").findAll(lower).count() != 1) return false
+        return true
+    }
+
+    /**
+     * Truncation heuristic: a complete document ends after </html> (allowing trailing
+     * whitespace); unbalanced script/style tags or an abrupt ending signal a cut-off
+     * response that must never replace a working application.
+     */
+    private fun truncationSuspected(html: String): Boolean {
+        val lower = html.lowercase()
+        val tail = lower.substringAfterLast("</html>").trim()
+        if (tail.isNotEmpty()) return true
+        fun count(re: Regex) = re.findAll(lower).count()
+        if (count(Regex("<script[\s>]")) != count(Regex("</script>"))) return true
+        if (count(Regex("<style[\s>]")) != count(Regex("</style>"))) return true
+        return false
+    }
+
+    /** A short, meaningful change summary for the user-facing status line. */
+    fun diffSummary(existing: String, updated: String, patchedSections: List<String>, fullRewrite: Boolean): String {
+        if (fullRewrite) {
+            val delta = updated.length - existing.length
+            val sign = if (delta >= 0) "+" else ""
+            return "full rewrite ($sign$delta chars)"
+        }
+        return "updated sections: ${patchedSections.joinToString()}"
+    }
+
+    /**
      * Apply model output to [existingHtml]: either a full replacement document or
-     * a set of structured patches. Returns null when the output is unusable, in
-     * which case the caller must leave the source untouched.
+     * a set of structured patches. Both paths pass through the SAME validation
+     * pipeline. Returns null when the output is unusable, in which case the caller
+     * must leave the source untouched.
      */
     fun applyModelOutput(existingHtml: String?, rawOutput: String): AppliedEdit? {
         if (rawOutput.isBlank()) return null
-        // Full-document responses win when present and valid.
+        // Full-document responses win when present — and face the same integrity
+        // rules as patches. Nothing bypasses validation.
         extractStandaloneHtml(rawOutput)?.let { doc ->
+            if (validateCandidateHtml(existingHtml, doc) != null) return null
             return AppliedEdit(doc, emptyList(), fullRewrite = true)
         }
         if (existingHtml == null) return null
@@ -297,8 +389,11 @@ object IncrementalAiEditor {
 
         val secs = sections(existingHtml)
         val byId = secs.associateBy { it.id }
-        // Validate every patch before touching anything.
+        // Validate every patch before touching anything; duplicate or conflicting
+        // section identifiers are rejected outright rather than silently merged.
+        val seen = mutableSetOf<String>()
         for ((id, replacement) in patches) {
+            if (!seen.add(id)) return null
             if (byId[id] == null) return null
             if (replacement.isBlank()) return null
         }
@@ -308,17 +403,7 @@ object IncrementalAiEditor {
             rebuilt.append(replacements[sec.id] ?: existingHtml.substring(sec.start, sec.end))
         }
         val candidate = rebuilt.toString()
-        if (!structurallyValid(candidate)) return null
-        // Persistence runtime must survive the edit.
-        if (existingHtml.contains("ForgePersistence") && !candidate.contains("ForgePersistence")) {
-            return null
-        }
+        if (validateCandidateHtml(existingHtml, candidate) != null) return null
         return AppliedEdit(candidate, replacements.keys.toList(), fullRewrite = false)
     }
-
-    private fun structurallyValid(html: String): Boolean =
-        html.contains("<!DOCTYPE", ignoreCase = true) &&
-            html.contains("<html", ignoreCase = true) &&
-            html.contains("<body", ignoreCase = true) &&
-            html.contains("</html>", ignoreCase = true)
 }

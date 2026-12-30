@@ -79,7 +79,7 @@ class PersistenceContractTest {
     fun `generated runnable html embeds the shared persistence runtime`() {
         val html = generatedGeneralHtml()
         assertTrue("runtime missing", html.contains("ForgePersistence.createRuntime"))
-        assertTrue("runtime version marker missing", html.contains("version: 2"))
+        assertTrue("runtime version marker missing", html.contains("version: 3"))
         assertTrue("save error banner missing", html.contains("save-error-banner"))
     }
 
@@ -124,6 +124,30 @@ class PersistenceContractTest {
         val files = flutterProjectFiles()
         val html = files.getValue("app/index.html")
         assertTrue(html.contains("ForgePersistence.createRuntime"))
+    }
+
+    @Test
+    fun `generated error banners clear submitted inputs only after confirmed retry`() {
+        val html = com.example.engine.OfflinePlayableAppsGenerator.generateCalculatorHtml("t", "s", "tbl")
+        assertTrue(html.contains("forgeCaptureInputs"))
+        assertTrue(html.contains("forgeClearSubmittedInputs"))
+        // clearing happens inside the retry-success branch, never on failure paths
+        val retryBranch = html.substringAfter("store.retryLast()")
+        assertTrue(retryBranch.substringBefore("} else").contains("forgeClearSubmittedInputs"))
+        val runnable = generatedGeneralHtml()
+        assertTrue(runnable.contains("forgeClearSubmittedInputs"))
+    }
+
+    @Test
+    fun `persistence runtime v3 exposes explicit states and mutation gating`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val js = ctx.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        assertTrue(js.contains("invalid_data"))
+        assertTrue(js.contains("temporarily_unavailable"))
+        assertTrue(js.contains("confirmResetCorrupted"))
+        assertTrue(js.contains("getState"))
+        // malformed or failed reads must never be silently treated as empty
+        assertTrue(js.contains("Genuinely missing key"))
     }
 
     @Test

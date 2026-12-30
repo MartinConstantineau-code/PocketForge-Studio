@@ -215,5 +215,177 @@ function v2Bridge(behavior) {
   check("no duplicate rows", rt.getRecords().length === 1);
 }
 
+// 13. Malformed JSON in storage: never treated as empty, never overwritten.
+{
+  const store = { k: "{not valid json!!!" };
+  const world = {
+    localStorage: {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, v) => { store[key] = String(v); },
+      removeItem: (key) => { delete store[key]; }
+    },
+    console
+  };
+  vm.createContext(world);
+  vm.runInContext(src, world);
+  const rt = world.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  check("malformed JSON yields invalid_data state", rt.getState() === "invalid_data");
+  const res = rt.add("new entry", "Gentle", "Open");
+  check("mutations blocked while corrupted", res.ok === false);
+  check("corrupted bytes are never overwritten", store.k === "{not valid json!!!");
+  const reset = rt.confirmResetCorrupted();
+  check("explicit reset succeeds", reset.ok === true);
+  check("state empty after confirmed reset", rt.getState() === "empty");
+  const add2 = rt.add("after reset", "Gentle", "Open");
+  check("mutations allowed after confirmed reset", add2.ok === true);
+}
+
+// 14. Storage without corruption cannot be reset accidentally.
+{
+  const w = makeWorld({});
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.confirmResetCorrupted();
+  check("reset refused when storage is healthy", res.ok === false);
+}
+
+// 15. A throwing localStorage read is a failed read, not an empty database.
+{
+  const store = { k: JSON.stringify([{ id: 1, title: "precious", priority: "Gentle", status: "Open" }]) };
+  let throwReads = false;
+  const world = {
+    localStorage: {
+      getItem: (key) => {
+        if (throwReads) throw new Error("transient io error");
+        return key in store ? store[key] : null;
+      },
+      setItem: (key, v) => { store[key] = String(v); },
+      removeItem: (key) => { delete store[key]; }
+    },
+    console
+  };
+  vm.createContext(world);
+  vm.runInContext(src, world);
+  const rt = world.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  check("initial read loads the record", rt.getRecords().length === 1);
+  throwReads = true;
+  rt.loadRecords();
+  check("throwing read yields temporarily_unavailable", rt.getState() === "temporarily_unavailable");
+  check("last known records are preserved in memory", rt.getRecords().length === 1);
+  const res = rt.add("risky write", "Gentle", "Open");
+  check("mutation blocked during unavailable read state", res.ok === false);
+  check("stored bytes untouched after failed read", store.k.indexOf("precious") !== -1 && store.k.indexOf("risky") === -1);
+  throwReads = false;
+  rt.retryLoad();
+  check("retryLoad recovers to ready", rt.getState() === "ready");
+}
+
+// 16. Uncertain-outcome add retry never duplicates (localStorage path).
+{
+  const store = {};
+  let writeCount = 0;
+  const world = {
+    localStorage: {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, v) => {
+        writeCount++;
+        if (writeCount === 2) throw new Error("interrupted write after commit");
+        store[key] = String(v);
+      },
+      removeItem: (key) => { delete store[key]; }
+    },
+    console
+  };
+  vm.createContext(world);
+  vm.runInContext(src, world);
+  const rt = world.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  // first write is the probe (succeeds); second is the real commit which throws
+  const first = rt.add("exactly once", "Gentle", "Open");
+  check("interrupted commit reported as failure", first.ok === false);
+  // simulate: the write actually landed before throwing (partial commit)
+  store.k = JSON.stringify([{ id: 1, title: "exactly once", priority: "Gentle", status: "Open", created_at: "x", opId: "injected" }]);
+  const retry = rt.retryLast();
+  check("retry after uncertain outcome does not error", retry.ok === true);
+  rt.loadRecords();
+  const count = rt.getRecords().filter((r) => r.title === "exactly once").length;
+  check("no duplicate record after retry", count === 1);
+}
+
+// 17. Toggle retry never flips twice (bridge path, uncertain outcome).
+{
+  const bridge = v2Bridge();
+  // commit silently once, then report failure as if the ack was lost
+  bridge.rows = [{ id: 7, title: "task", priority: "Gentle", status: "Done", created_at: "x" }];
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const pre = rt.getRecords()[0].status;
+  // retry of a toggle whose pre-status was "Open" but record is already "Done"
+  const res = rt.toggle(7, "Open");
+  check("already-flipped toggle treated as success", res.ok === true);
+  check("record not flipped back", rt.getRecords()[0].status === pre);
+}
+
+// 18. Remove retry on an already-removed record is a success, not an error.
+{
+  const bridge = v2Bridge();
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.add("gone soon", "Gentle", "Open");
+  rt.loadRecords();
+  const id = rt.getRecords()[0].id;
+  bridge.deleteRecordV2("t", id); // simulate committed-but-unacked delete
+  const res = rt.remove(id, true);
+  check("remove retry on absent record is deduplicated success", res.ok === true && res.deduplicated === true);
+}
+
+// 19. Structurally invalid stored data (not array-of-records) is invalid_data.
+{
+  const store = { k: JSON.stringify({ not: "an array" }) };
+  const world = {
+    localStorage: {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, v) => { store[key] = String(v); },
+      removeItem: (key) => { delete store[key]; }
+    },
+    console
+  };
+  vm.createContext(world);
+  vm.runInContext(src, world);
+  const rt = world.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  check("wrong structure yields invalid_data", rt.getState() === "invalid_data");
+  check("wrong-structure bytes preserved", store.k.indexOf("not") !== -1);
+}
+
+// 20. Interrupted write (throw mid-setItem) rolls back in-memory state.
+{
+  let failWrites = true;
+  const store = {};
+  const world = {
+    localStorage: {
+      getItem: (key) => (key in store ? store[key] : null),
+      setItem: (key, v) => {
+        if (failWrites && !key.endsWith("::probe")) throw new Error("io error mid-write");
+        store[key] = String(v);
+      },
+      removeItem: (key) => { delete store[key]; }
+    },
+    console
+  };
+  vm.createContext(world);
+  vm.runInContext(src, world);
+  const rt = world.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  const res = rt.add("doomed", "Gentle", "Open");
+  check("interrupted write is failure", res.ok === false);
+  check("in-memory state rolled back", rt.getRecords().length === 0);
+  failWrites = false;
+  const retry = rt.retryLast();
+  check("retry after io recovery succeeds", retry.ok === true);
+  check("exactly one record written", rt.getRecords().length === 1);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

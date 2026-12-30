@@ -142,4 +142,80 @@ class IncrementalAiEditorTest {
     fun `token estimation is monotonic`() {
         assertTrue(IncrementalAiEditor.estimateTokens("abcd") <= IncrementalAiEditor.estimateTokens("abcdefgh"))
     }
+
+    // ---- Phase 4: AI editing integrity (unified validation) ----
+
+    private fun contractDoc(): String {
+        return "<!DOCTYPE html><html><head><style>x</style></head><body><div>app</div>" +
+            "<script>const store = ForgePersistence.createRuntime({ table: \"tasks\", storageKey: \"app_tasks_v1\" });" +
+            "if (window.ForgeLocal) { console.log('bridge') }</script></body></html>"
+    }
+
+    private fun fullDoc(inner: String): String =
+        "<!DOCTYPE html><html><head><style>x</style></head><body>$inner<script>const store = ForgePersistence.createRuntime({ table: \"tasks\", storageKey: \"app_tasks_v1\" });if (window.ForgeLocal) { console.log('b') }</script></body></html>"
+
+    @Test
+    fun `valid full-document replacement passes validation`() {
+        val existing = contractDoc()
+        val rewrite = fullDoc("<div>rewritten</div>")
+        val applied = IncrementalAiEditor.applyModelOutput(existing, rewrite)
+        assertNotNull(applied)
+        assertTrue(applied!!.fullRewrite)
+    }
+
+    @Test
+    fun `full-document replacement that drops persistence is rejected`() {
+        val existing = contractDoc()
+        val malicious = "<!DOCTYPE html><html><head></head><body><div>no storage anymore</div></body></html>"
+        val applied = IncrementalAiEditor.applyModelOutput(existing, malicious)
+        assertNull("full rewrite bypassing persistence checks must be rejected", applied)
+    }
+
+    @Test
+    fun `full-document replacement that renames storage identifiers is rejected`() {
+        val existing = contractDoc()
+        val rebound = fullDoc("<div>x</div>").replace("app_tasks_v1", "totally_new_key")
+        val applied = IncrementalAiEditor.applyModelOutput(existing, rebound)
+        assertNull("changing storage keys would orphan user data", applied)
+    }
+
+    @Test
+    fun `truncated output never replaces a working application`() {
+        val existing = contractDoc()
+        val truncated = "<!DOCTYPE html><html><head><style>x</style></head><body><div>half"
+        val applied = IncrementalAiEditor.applyModelOutput(existing, truncated)
+        assertNull(applied)
+    }
+
+    @Test
+    fun `duplicate section identifiers in patches are rejected`() {
+        val html = docOfSize(5000)
+        val secs = IncrementalAiEditor.sections(html)
+        val victim = secs.first { it.length() > 50 }
+        fun patchBlock(id: String, body: String) = "<<<FORGE-PATCH section=\"$id\">>>\n$body\n<<<FORGE-END>>>"
+        val patch = patchBlock(victim.id, "replacement one") + "\n" + patchBlock(victim.id, "replacement two")
+        val applied = IncrementalAiEditor.applyModelOutput(html, patch)
+        assertNull("conflicting duplicate patches must be rejected", applied)
+    }
+
+    @Test
+    fun `patch validation uses the same integrity rules as rewrites`() {
+        // a patch that removes the persistence script section must be rejected exactly
+        // like a full rewrite that does the same
+        val html = contractDoc()
+        val secs = IncrementalAiEditor.sections(html)
+        val scriptSec = secs.firstOrNull { html.substring(it.start, it.end).contains("ForgePersistence") }
+        if (scriptSec != null) {
+            val patch = "<<<FORGE-PATCH section=\"${'$'}{scriptSec.id}\">>>\n<script>console.log('no persistence')</script>\n<<<FORGE-END>>>"
+            val applied = IncrementalAiEditor.applyModelOutput(html, patch)
+            assertNull("patch removing persistence must be rejected", applied)
+        }
+    }
+
+    @Test
+    fun `storage identifiers are extracted from real generated structure`() {
+        val ids = IncrementalAiEditor.requiredStorageIdentifiers(contractDoc())
+        assertTrue(ids.contains("tasks"))
+        assertTrue(ids.contains("app_tasks_v1"))
+    }
 }

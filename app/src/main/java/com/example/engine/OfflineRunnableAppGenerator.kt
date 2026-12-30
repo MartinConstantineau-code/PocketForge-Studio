@@ -678,6 +678,22 @@ $persistenceJs
   const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });
   store.onChange(function(rows) { records = rows; renderAll(); });
 
+  function forgeCaptureInputs() {
+    const snap = [];
+    document.querySelectorAll("input, textarea").forEach((el) => {
+      if (el.type === "button" || el.type === "submit" || el.type === "checkbox" || el.type === "radio") return;
+      snap.push({ el, value: el.value });
+    });
+    return snap;
+  }
+  function forgeClearSubmittedInputs(snapshot) {
+    // Clear submitted fields after a confirmed successful retry — only when
+    // unchanged since the failure; newer input is always preserved.
+    snapshot.forEach((entry) => {
+      if (entry.el.isConnected && entry.el.value === entry.value) entry.el.value = "";
+    });
+  }
+
   function showSaveError(res) {
     let banner = document.getElementById("save-error-banner");
     if (!banner) {
@@ -695,6 +711,7 @@ $persistenceJs
       retry.addEventListener("click", () => {
         const r2 = store.retryLast();
         if (r2.ok) {
+          forgeClearSubmittedInputs(banner._forgeSnapshot || []);
           banner.remove();
           showToast("Saved offline");
         } else {
@@ -713,6 +730,7 @@ $persistenceJs
       banner.appendChild(dismiss);
       document.body.appendChild(banner);
     }
+    banner._forgeSnapshot = forgeCaptureInputs();
     const t = document.getElementById("save-error-text");
     if (t) t.textContent = res.message || "Could not save. Your information is still here.";
   }

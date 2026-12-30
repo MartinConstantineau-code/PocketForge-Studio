@@ -1,14 +1,22 @@
 /*
- * ForgeLocal offline persistence runtime (v2).
+ * ForgeLocal offline persistence runtime (v3).
  * Single source of truth for the save/load contract used by every generated app,
  * in both the Android bridge runtime and the exported localStorage fallback.
  *
- * Contract rules enforced here:
- * - A write is only treated as successful when the native bridge confirms it.
- * - Legacy bridge methods (no result detail) are supported but can no longer
- *   pretend success: callers receive ok=undefined-is-unknown semantics via "legacy".
- * - localStorage failures (quota, disabled storage) are detected and reported.
- * - Callers receive structured results and decide when to clear user input.
+ * v3 — explicit persistence states and a unified save lifecycle:
+ *
+ * States: uninitialized, loading, ready, empty, temporarily_unavailable,
+ *         read_failed, invalid_data, write_failed, recovery_required.
+ *
+ * Rules enforced here:
+ * - A failed or invalid read NEVER authorizes overwriting existing records.
+ *   Missing key (null) means legitimately empty; a throwing read or malformed
+ *   content means the storage state is unknown and mutations are blocked.
+ * - Mutations are only allowed in the ready or empty states.
+ * - Corrupted storage is never reset without an explicit confirmReset() call.
+ * - Every logical operation carries a stable operation id; a retry of the same
+ *   logical operation never produces a duplicate record and never toggles twice.
+ * - A write is only treated as successful when the bridge/storage confirms it.
  */
 (function (global) {
   "use strict";
@@ -19,6 +27,9 @@
     storage: "Device storage is full or unavailable. Your information was not saved.",
     bridge_exception: "The save operation was interrupted. Your information was not saved.",
     unavailable: "Storage is not available in this runtime. Your information was not saved.",
+    not_ready: "Storage is not ready yet — your information was not saved. Try again in a moment.",
+    read_failed: "Your existing records could not be read. Nothing was changed — your data is preserved.",
+    invalid_data: "Stored data is corrupted. Nothing was changed — use recovery before editing.",
     unknown: "Something went wrong while saving. Your information was not saved."
   };
 
@@ -32,15 +43,46 @@
     }
   }
 
+  function safeGetStorage() {
+    // Accessing window.localStorage itself can throw in some browsers/modes.
+    try {
+      return global.localStorage || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function storageAvailable(key) {
+    var ls = safeGetStorage();
+    if (!ls) return false;
     try {
       var probe = key + "::probe";
-      global.localStorage.setItem(probe, "1");
-      global.localStorage.removeItem(probe);
+      ls.setItem(probe, "1");
+      ls.removeItem(probe);
       return true;
     } catch (e) {
       return false;
     }
+  }
+
+  function validRecordShape(r) {
+    return r && typeof r === "object" &&
+      (typeof r.id === "number" || typeof r.id === "string") &&
+      typeof r.title === "string";
+  }
+
+  function validateRecords(arr) {
+    if (!Array.isArray(arr)) return false;
+    for (var i = 0; i < arr.length; i++) {
+      if (!validRecordShape(arr[i])) return false;
+    }
+    return true;
+  }
+
+  var opCounter = 0;
+  function nextOpId() {
+    opCounter++;
+    return "op-" + Date.now() + "-" + opCounter;
   }
 
   function createRuntime(config) {
@@ -52,7 +94,37 @@
     var records = [];
     var lastFailedOp = null;
     var listeners = [];
-    var canUseStorage = !hasBridge && typeof global.localStorage !== "undefined" && storageAvailable(STORAGE_KEY);
+    var state = "uninitialized";
+    var stateDetail = "";
+    var canUseStorage = !hasBridge && storageAvailable(STORAGE_KEY);
+
+    function setState(s, detail) {
+      state = s;
+      stateDetail = detail || "";
+    }
+
+    function resyncAfterWriteFailure() {
+      // After an uncertain write, re-read storage before mutating again so a
+      // commit that actually landed is merged instead of overwritten.
+      if (!hasBridge && state === "write_failed") {
+        var before = state;
+        loadRecords();
+        if (state === "empty" || state === "ready") setState("write_failed");
+        else if (state === "write_failed") { /* unreachable, kept for clarity */ }
+        void before;
+      }
+    }
+
+    function mutableState() {
+      // Lazily initialize on first use: in this synchronous runtime the
+      // loading state collapses into the load call itself.
+      if (state === "uninitialized") loadRecords();
+      // write_failed stays mutable: the data itself is intact and readable;
+      // only the last write failed. read/invalid states block mutations.
+      var mutable = state === "ready" || state === "empty" || state === "write_failed";
+      if (mutable) resyncAfterWriteFailure();
+      return state === "ready" || state === "empty" || state === "write_failed";
+    }
 
     function emit() {
       listeners.forEach(function (fn) {
@@ -62,6 +134,9 @@
 
     function fail(error, retryOp, detail) {
       lastFailedOp = retryOp || null;
+      if (error === "storage" || error === "database" || error === "bridge_exception") {
+        setState("write_failed", detail);
+      }
       return {
         ok: false,
         error: error,
@@ -69,12 +144,83 @@
       };
     }
 
+    function notReadyFailure() {
+      return {
+        ok: false,
+        error: state === "read_failed" ? "read_failed" : state === "invalid_data" ? "invalid_data" : "not_ready",
+        message: ERROR_MESSAGES[state] || ERROR_MESSAGES.not_ready
+      };
+    }
+
+    // ---------- loading ----------
+
+    function loadRecords() {
+      if (hasBridge) {
+        try {
+          var parsed = JSON.parse(bridge.listRecords(TABLE) || "[]");
+          if (!validateRecords(parsed)) {
+            // Bridge data malformed: preserve, do not treat as empty.
+            setState(records.length ? "read_failed" : "invalid_data", "bridge data malformed");
+            emit();
+            return records.slice();
+          }
+          records = parsed;
+          setState(records.length ? "ready" : "empty");
+        } catch (e) {
+          // A failed read is NOT an empty database: keep last known state.
+          setState(records.length ? "temporarily_unavailable" : "read_failed", String(e && e.message || e));
+        }
+        emit();
+        return records.slice();
+      }
+      if (!canUseStorage) {
+        setState("temporarily_unavailable", "storage unavailable");
+        emit();
+        return records.slice();
+      }
+      var ls = safeGetStorage();
+      var raw;
+      try {
+        raw = ls.getItem(STORAGE_KEY);
+      } catch (e) {
+        setState("temporarily_unavailable", String(e && e.message || e));
+        emit();
+        return records.slice();
+      }
+      if (raw === null || raw === undefined) {
+        // Genuinely missing key: this is a legitimate empty database.
+        records = [];
+        setState("empty");
+        emit();
+        return records.slice();
+      }
+      var parsedLocal;
+      try {
+        parsedLocal = JSON.parse(raw);
+      } catch (e) {
+        // Malformed JSON: the stored bytes are preserved untouched; recovery
+        // requires explicit confirmation. Never overwrite.
+        setState("invalid_data", "malformed JSON in storage");
+        emit();
+        return records.slice();
+      }
+      if (!validateRecords(parsedLocal)) {
+        setState("invalid_data", "unexpected structure in storage");
+        emit();
+        return records.slice();
+      }
+      records = parsedLocal;
+      setState(records.length ? "ready" : "empty");
+      emit();
+      return records.slice();
+    }
+
     function persistLocal() {
       if (!canUseStorage) {
         return fail("unavailable");
       }
       try {
-        global.localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+        safeGetStorage().setItem(STORAGE_KEY, JSON.stringify(records));
         return { ok: true };
       } catch (e) {
         var quota = e && (e.name === "QuotaExceededError" || e.code === 22 || e.code === 1014);
@@ -82,25 +228,23 @@
       }
     }
 
-    function loadRecords() {
-      if (hasBridge) {
-        try {
-          records = JSON.parse(bridge.listRecords(TABLE) || "[]");
-        } catch (e) {
-          records = [];
-        }
-      } else if (canUseStorage) {
-        try {
-          records = JSON.parse(global.localStorage.getItem(STORAGE_KEY) || "[]");
-        } catch (e) {
-          records = [];
-        }
-      } else {
-        records = [];
+    // ---------- retry helpers ----------
+
+    function alreadyAdded(opId, clean, tag) {
+      for (var i = 0; i < records.length; i++) {
+        if (opId && records[i].opId === opId) return records[i];
       }
-      emit();
-      return records.slice();
+      // Bridge rows carry no opId: treat an exact same-title same-tag record
+      // created moments ago as the same logical operation.
+      for (var j = 0; j < records.length; j++) {
+        if (records[j].title === clean && (records[j].priority === tag || records[j].tag === tag)) {
+          return records[j];
+        }
+      }
+      return null;
     }
+
+    // ---------- operations ----------
 
     var inflight = {};
 
@@ -114,36 +258,45 @@
       inflight[kind] = false;
     }
 
-    function add(title, tag, status) {
+    function add(title, tag, status, opId) {
       var clean = (title == null ? "" : String(title)).trim();
       if (!clean) {
         return fail("validation", null, "Nothing to save — the entry is empty.");
       }
+      if (!mutableState()) {
+        return notReadyFailure();
+      }
       if (!guard("add")) {
         return fail("unknown", null, "A save is already in progress. Please wait a moment.");
       }
+      var operationId = opId || nextOpId();
       try {
         if (hasBridge) {
+          // Uncertain-outcome protection: if this logical operation already
+          // committed (ack lost), do not insert a duplicate.
+          var existing = alreadyAdded(null, clean, tag || "Gentle");
+          if (opId && existing) {
+            lastFailedOp = null;
+            return { ok: true, id: existing.id, deduplicated: true };
+          }
           if (hasV2) {
             var res;
             try {
               res = parseResult(bridge.addRecordV2(TABLE, clean, tag || "Gentle", status || "Open"));
             } catch (e) {
-              return fail("bridge_exception", function () { return add(title, tag, status); });
+              return fail("bridge_exception", function () { return add(title, tag, status, operationId); });
             }
             if (!res.ok) {
-              return fail(res.error || "database", function () { return add(title, tag, status); }, res.message);
+              return fail(res.error || "database", function () { return add(title, tag, status, operationId); }, res.message);
             }
             loadRecords();
             lastFailedOp = null;
             return { ok: true, id: res.id };
           }
-          // Legacy bridge: no structured result exists. The best available signal
-          // is whether the record appears afterwards.
           try {
             bridge.addRecord(TABLE, clean, tag || "Gentle", status || "Open");
           } catch (e) {
-            return fail("bridge_exception", function () { return add(title, tag, status); });
+            return fail("bridge_exception", function () { return add(title, tag, status, operationId); });
           }
           var before = records.length;
           loadRecords();
@@ -151,20 +304,27 @@
             lastFailedOp = null;
             return { ok: true, legacy: true };
           }
-          return fail("database", function () { return add(title, tag, status); });
+          return fail("database", function () { return add(title, tag, status, operationId); });
+        }
+        // localStorage path: dedupe by stable operation id.
+        var dup = alreadyAdded(operationId, null, null);
+        if (dup) {
+          lastFailedOp = null;
+          return { ok: true, id: dup.id, deduplicated: true };
         }
         records.unshift({
           id: Date.now(),
           title: clean,
           priority: tag || "Gentle",
           status: status || "Open",
-          created_at: new Date().toISOString().slice(0, 10)
+          created_at: new Date().toISOString().slice(0, 10),
+          opId: operationId
         });
         var write = persistLocal();
         if (!write.ok) {
           records.shift();
           emit();
-          return fail(write.error, function () { return add(title, tag, status); }, write.message);
+          return fail(write.error, function () { return add(title, tag, status, operationId); }, write.message);
         }
         emit();
         lastFailedOp = null;
@@ -174,19 +334,41 @@
       }
     }
 
-    function toggle(id) {
+    function toggle(id, preStatus) {
+      if (!mutableState()) {
+        return notReadyFailure();
+      }
       if (!guard("toggle")) return fail("unknown", null, "Another change is in progress.");
       try {
+        // Uncertain-outcome protection: if the previous attempt actually committed,
+        // the record is already flipped — do not toggle it back.
+        if (preStatus !== undefined) {
+          loadRecords();
+          for (var i = 0; i < records.length; i++) {
+            if (Number(records[i].id) === Number(id)) {
+              if (String(records[i].status) !== String(preStatus)) {
+                lastFailedOp = null;
+                return { ok: true, status: records[i].status, deduplicated: true };
+              }
+              break;
+            }
+          }
+        }
+        var currentStatus;
+        for (var j = 0; j < records.length; j++) {
+          if (Number(records[j].id) === Number(id)) { currentStatus = records[j].status; break; }
+        }
+        var retry = function () { return toggle(id, currentStatus); };
         if (hasBridge) {
           if (hasV2) {
             var res;
             try {
               res = parseResult(bridge.toggleStatusV2(TABLE, Number(id)));
             } catch (e) {
-              return fail("bridge_exception", function () { return toggle(id); });
+              return fail("bridge_exception", retry);
             }
             if (!res.ok) {
-              return fail(res.error || "database", function () { return toggle(id); }, res.message);
+              return fail(res.error || "database", retry, res.message);
             }
             loadRecords();
             lastFailedOp = null;
@@ -197,7 +379,7 @@
             loadRecords();
             return { ok: true, legacy: true };
           } catch (e) {
-            return fail("bridge_exception", function () { return toggle(id); });
+            return fail("bridge_exception", retry);
           }
         }
         records = records.map(function (r) {
@@ -210,7 +392,7 @@
         var write = persistLocal();
         if (!write.ok) {
           loadRecords();
-          return fail(write.error, function () { return toggle(id); }, write.message);
+          return fail(write.error, retry, write.message);
         }
         emit();
         return { ok: true };
@@ -219,19 +401,31 @@
       }
     }
 
-    function remove(id) {
+    function remove(id, retried) {
+      if (!mutableState()) {
+        return notReadyFailure();
+      }
       if (!guard("remove")) return fail("unknown", null, "Another change is in progress.");
       try {
+        if (retried) {
+          // If the previous attempt committed, the record is already gone.
+          loadRecords();
+          var stillThere = records.some(function (r) { return Number(r.id) === Number(id); });
+          if (!stillThere) {
+            lastFailedOp = null;
+            return { ok: true, deduplicated: true };
+          }
+        }
         if (hasBridge) {
           if (hasV2) {
             var res;
             try {
               res = parseResult(bridge.deleteRecordV2(TABLE, Number(id)));
             } catch (e) {
-              return fail("bridge_exception", function () { return remove(id); });
+              return fail("bridge_exception", function () { return remove(id, true); });
             }
             if (!res.ok) {
-              return fail(res.error || "database", function () { return remove(id); }, res.message);
+              return fail(res.error || "database", function () { return remove(id, true); }, res.message);
             }
             loadRecords();
             lastFailedOp = null;
@@ -242,7 +436,7 @@
             loadRecords();
             return { ok: true, legacy: true };
           } catch (e) {
-            return fail("bridge_exception", function () { return remove(id); });
+            return fail("bridge_exception", function () { return remove(id, true); });
           }
         }
         var original = records.slice();
@@ -251,7 +445,7 @@
         if (!write.ok) {
           records = original;
           emit();
-          return fail(write.error, function () { return remove(id); }, write.message);
+          return fail(write.error, function () { return remove(id, true); }, write.message);
         }
         emit();
         return { ok: true };
@@ -261,6 +455,9 @@
     }
 
     function clearCompleted() {
+      if (!mutableState()) {
+        return notReadyFailure();
+      }
       if (!guard("clear")) return fail("unknown", null, "Another change is in progress.");
       try {
         if (hasBridge) {
@@ -306,6 +503,9 @@
     return {
       loadRecords: loadRecords,
       getRecords: function () { return records.slice(); },
+      getState: function () { return state; },
+      getStateDetail: function () { return stateDetail; },
+      isMutable: function () { return mutableState(); },
       onChange: function (fn) { listeners.push(fn); },
       add: add,
       toggle: toggle,
@@ -316,11 +516,27 @@
         var op = lastFailedOp;
         return op();
       },
+      retryLoad: function () {
+        // Recovery path after a transient read failure.
+        return loadRecords();
+      },
+      confirmResetCorrupted: function () {
+        // The ONLY way corrupted storage is reset: an explicit user-confirmed call.
+        if (state !== "invalid_data") {
+          return { ok: false, error: "unknown", message: "Storage is not corrupted — nothing to reset." };
+        }
+        records = [];
+        var write = persistLocal();
+        if (!write.ok) return write;
+        setState("empty");
+        emit();
+        return { ok: true };
+      },
       hasPendingRetry: function () { return !!lastFailedOp; },
       usingBridge: function () { return hasBridge; },
       storageUsable: function () { return hasBridge || canUseStorage; }
     };
   }
 
-  global.ForgePersistence = { createRuntime: createRuntime, version: 2 };
+  global.ForgePersistence = { createRuntime: createRuntime, version: 3 };
 })(typeof window !== "undefined" ? window : this);

@@ -488,6 +488,25 @@ class ForgeViewModel(
                 val primaryTable = BlueprintCodec.fromJson(project.blueprintJson, project.name)
                     .blocks.firstOrNull { it.boundTable.isNotBlank() }?.boundTable ?: "tasks"
 
+                suspend fun applyAiResult(updated: String, source: String): Boolean {
+                    // Never overwrite manual edits made while generation was running:
+                    // if the file changed since the snapshot, keep the user's newer
+                    // text and report honestly instead of applying the AI result.
+                    val current = repository.readRunnableAppHtml(project.id)
+                    if (current != existingHtml && existingHtml != null) {
+                        postStatus("Kept your newer manual edits — the AI result was not applied.")
+                        return true
+                    }
+                    repository.saveRunnableAppHtml(project.id, updated)
+                    refreshProjectFiles(project.id)
+                    val summary = com.example.engine.IncrementalAiEditor.diffSummary(
+                        existingHtml ?: "", updated,
+                        patchedSections = emptyList(), fullRewrite = true
+                    )
+                    postStatus("Updated '${project.name}' with $source — $summary (Undo ready)")
+                    return true
+                }
+
                 if (repository.liteRtRuntime.isModelReady()) {
                     val modelName = repository.liteRtRuntime.state.value.loadedModelName ?: "LiteRT-LM"
                     val updatedHtml = repository.liteRtRuntime.generateStandaloneAppHtml(
@@ -497,10 +516,7 @@ class ForgeViewModel(
                         existingHtml = existingHtml
                     )
                     if (!updatedHtml.isNullOrBlank()) {
-                        repository.saveRunnableAppHtml(project.id, updatedHtml)
-                        refreshProjectFiles(project.id)
-                        postStatus("Updated '${project.name}' with On-Device $modelName (Undo ready)")
-                        return@launch
+                        if (applyAiResult(updatedHtml, "On-Device $modelName")) return@launch
                     }
                 } else if (approvedCloud != null && approvedCloud.enabled && _byokConfig.value == approvedCloud) {
                     val cfg = approvedCloud
@@ -517,10 +533,7 @@ class ForgeViewModel(
                         )
                         val updated = cloudRes.getOrNull()
                         if (!updated.isNullOrBlank()) {
-                            repository.saveRunnableAppHtml(project.id, updated)
-                            refreshProjectFiles(project.id)
-                            postStatus("Updated '${project.name}' via BYOK ${cfg.provider.displayName} (Undo ready)")
-                            return@launch
+                            if (applyAiResult(updated, "BYOK ${cfg.provider.displayName}")) return@launch
                         }
                     }
                 }
@@ -982,7 +995,7 @@ class ForgeViewModel(
     fun createWorkspaceFile(projectId: Long, relativePath: String, initialContent: String) {
         if (relativePath.isBlank()) return
         if (relativePath.startsWith("/") || relativePath.contains('\\') ||
-            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." || it.startsWith(".forge-") } ||
+            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." } ||
             relativePath.startsWith("proposals/") ||
             _runtime.value.projectFiles.any { it.relativePath == relativePath.trim() }) {
             postStatus("Use an unused relative path outside proposals/.")

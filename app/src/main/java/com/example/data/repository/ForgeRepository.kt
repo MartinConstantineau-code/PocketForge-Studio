@@ -91,6 +91,7 @@ class ForgeRepository(
 
     suspend fun ensureSeededOfflineWorkspace() = withContext(Dispatchers.IO) {
         fileManager.recoverInterruptedRegenerations()
+        resumeIncompleteDeletions()
         reconcileModelFiles()
         val seedPrefs = appContext.getSharedPreferences("forgelocal_seed_state", android.content.Context.MODE_PRIVATE)
         if (seedPrefs.getBoolean("initial_seed_written", false)) return@withContext
@@ -476,6 +477,17 @@ class ForgeRepository(
         }
     }
 
+    /**
+     * Resume any deletion interrupted by process death. Idempotent: re-running
+     * deleteProject on an already-cleaned project verifies as deleted because every
+     * verification step checks for absence.
+     */
+    suspend fun resumeIncompleteDeletions(): List<Long> = withContext(Dispatchers.IO) {
+        val ids = db.projectDao().idsWithIncompleteDeletion()
+        ids.forEach { deleteProject(it) }
+        ids
+    }
+
     private fun writeDeletionAudit(projectId: Long) {
         try {
             val dir = java.io.File(appContext.noBackupFilesDir, "deletion_audit").apply { mkdirs() }
@@ -488,6 +500,7 @@ class ForgeRepository(
 
     suspend fun syncProjectFiles(projectId: Long): Map<String, String> = withContext(Dispatchers.IO) {
         val project = db.projectDao().getById(projectId) ?: return@withContext emptyMap()
+        if (project.deletionState != ProjectDeletionState.ACTIVE.dbValue) return@withContext emptyMap()
         val blueprint = BlueprintCodec.fromJson(project.blueprintJson, project.name)
         val models = db.localModelDao().getAllSnapshot()
         val archName = models.find { it.id == project.primaryModelId }?.name ?: "Gemma 3 2B"
@@ -568,11 +581,31 @@ class ForgeRepository(
     suspend fun readWorkspaceFile(projectId: Long, relativePath: String): String =
         fileManager.readSingleFile(projectId, relativePath)
 
-    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) =
-        fileManager.writeSingleFile(projectId, relativePath, content)
+    /**
+     * Writes of any kind are refused for projects that are pending deletion or whose
+     * deletion is incomplete: a late write must never recreate content that deletion
+     * already removed or is about to remove.
+     */
+    suspend fun isProjectWriteBlocked(projectId: Long): Boolean {
+        val state = db.projectDao().deletionState(projectId) ?: return true
+        return state != ProjectDeletionState.ACTIVE.dbValue
+    }
 
-    suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) =
+    private suspend fun requireWritable(projectId: Long) {
+        if (isProjectWriteBlocked(projectId)) {
+            throw java.io.IOException("This project is being deleted — writes are blocked.")
+        }
+    }
+
+    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+        requireWritable(projectId)
+        fileManager.writeSingleFile(projectId, relativePath, content)
+    }
+
+    suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) {
+        requireWritable(projectId)
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)
+    }
 
     suspend fun loadEditorDraft(projectId: Long, relativePath: String) =
         draftStore.loadDraft(projectId, relativePath)
@@ -585,8 +618,10 @@ class ForgeRepository(
     suspend fun clearEditorDraftsForProject(projectId: Long) =
         draftStore.clearProject(projectId)
 
-    suspend fun deleteWorkspaceFile(projectId: Long, relativePath: String): Boolean =
-        fileManager.deleteSingleFile(projectId, relativePath)
+    suspend fun deleteWorkspaceFile(projectId: Long, relativePath: String): Boolean {
+        requireWritable(projectId)
+        return fileManager.deleteSingleFile(projectId, relativePath)
+    }
 
     suspend fun exportProjectBundleToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {

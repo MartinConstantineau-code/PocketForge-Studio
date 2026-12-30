@@ -174,7 +174,7 @@ flutter:
                 UiBlockType.SQL_FORM ->
                     "SqlEntryForm(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', onInsert: (title, tag) => _insertRecord('${tableId(block.boundTable)}', title, tag)),"
                 UiBlockType.SQL_LIST ->
-                    "SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records['${tableId(block.boundTable)}'] ?? const []),"
+                    "SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records['${tableId(block.boundTable)}'] ?? const [], onToggle: (id, status) => _toggleRecord('${tableId(block.boundTable)}', id, status), onDelete: (id) => _deleteRecord('${tableId(block.boundTable)}', id)),"
                 UiBlockType.LOCAL_AI_PANEL ->
                     "OfflineRagAgentCard(title: '${escapeDart(block.title)}', collection: '${escapeDart(block.boundCollection)}', router: _router),"
                 UiBlockType.PQC_ZKP_BADGE ->
@@ -242,6 +242,17 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
       if (!mounted) return;
       setState(() => _records[table] = rows);
     }
+  }
+
+  Future<void> _toggleRecord(String table, int id, String currentStatus) async {
+    final next = currentStatus.toLowerCase() == 'done' ? 'Open' : 'Done';
+    await _store.updateRecordStatus(table, id, next);
+    await _loadRecords();
+  }
+
+  Future<void> _deleteRecord(String table, int id) async {
+    await _store.deleteRecord(table, id);
+    await _loadRecords();
   }
 
   Future<void> _insertRecord(String table, String title, String tag) async {
@@ -323,6 +334,26 @@ class LocalSqliteStore {
       'status': 'Open',
       'created_at': DateTime.now().toIso8601String(),
     });
+  }
+
+  Future<int> updateRecordStatus(String table, int id, String status) async {
+    final db = await _open();
+    return db.update(table, {'status': status}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> deleteRecord(String table, int id) async {
+    final db = await _open();
+    return db.delete(table, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> clearCompleted(String table) async {
+    final db = await _open();
+    return db.delete(table, where: 'status = ?', whereArgs: ['Done']);
+  }
+
+  Future<void> close() async {
+    await _db?.close();
+    _db = null;
   }
 }
 """.trimIndent()
@@ -507,11 +538,15 @@ class SqlLiveTable extends StatelessWidget {
     required this.table,
     required this.title,
     required this.records,
+    this.onToggle,
+    this.onDelete,
   });
 
   final String table;
   final String title;
   final List<Map<String, Object?>> records;
+  final void Function(int id, String currentStatus)? onToggle;
+  final void Function(int id)? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -534,6 +569,16 @@ class SqlLiveTable extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   title: Text('${'$'}{row['title'] ?? ''}'),
                   subtitle: Text('${'$'}{row['status'] ?? ''} · ${'$'}{row['priority'] ?? ''}'),
+                  onTap: onToggle == null
+                      ? null
+                      : () => onToggle!(row['id'] as int, '${'$'}{row['status'] ?? 'Open'}'),
+                  trailing: onDelete == null
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          tooltip: 'Delete entry',
+                          onPressed: () => onDelete!(row['id'] as int),
+                        ),
                 ),
               ),
           ],
