@@ -562,7 +562,7 @@ private fun CanvasComposerTab(
                 ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Export Project (.ZIP)", style = MaterialTheme.typography.labelLarge)
+                    Text("Export HTML + separate Flutter canvas (.ZIP)", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -585,7 +585,7 @@ private fun friendlyBlockRoleHint(type: UiBlockType): String = when (type) {
     UiBlockType.SQL_FORM -> "Lets you type and save new items in your app"
     UiBlockType.SQL_LIST -> "Displays the items you've saved live"
     UiBlockType.LOCAL_AI_PANEL -> "Adds an offline search box for your private notes"
-    UiBlockType.PQC_ZKP_BADGE -> "Confirms data stays encrypted on this phone"
+    UiBlockType.PQC_ZKP_BADGE -> "Shows blueprint checksum information"
     UiBlockType.NOTE_CARD -> "Shows helpful tips, reminders, or instructions"
 }
 
@@ -598,7 +598,7 @@ private fun friendlyBlockSubtitle(block: UiBlock): String {
         lower.contains("sqlite") && block.type == UiBlockType.SQL_LIST ->
             "Shows your saved entries live"
         (lower.contains("aes-256") || lower.contains("pqc")) && block.type == UiBlockType.PQC_ZKP_BADGE ->
-            "Encrypted & private on this phone — no cloud servers"
+            "Blueprint checksum only"
         else -> raw
     }
 }
@@ -616,8 +616,27 @@ private fun LiveAppRunnerTab(
 ) {
     val darkTheme by viewModel.darkTheme.collectAsStateWithLifecycle()
     val liteRtState by viewModel.liteRtState.collectAsStateWithLifecycle()
-    val bridge = remember(viewModel) { viewModel.createOfflineAppBridge() }
-    var aiRefinePrompt by remember { mutableStateOf("") }
+    val bridge = remember(viewModel, project.id) { viewModel.createOfflineAppBridge(project.id) }
+    var aiRefinePrompt by remember(project.id) { mutableStateOf("") }
+    val cloud by viewModel.byokConfig.collectAsStateWithLifecycle()
+    var confirmCloud by remember(project.id, cloud) { mutableStateOf(false) }
+    if (confirmCloud) {
+        AlertDialog(
+            onDismissRequest = { confirmCloud = false },
+            title = { Text("Send this edit to ${cloud.provider.displayName}?") },
+            text = { Text("The provider will receive the prompt, app name and saved HTML. Check your source for private information first.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCloud = false
+                    viewModel.refineProjectWithAi(project, aiRefinePrompt, cloud)
+                    aiRefinePrompt = ""
+                }) { Text("Send edit") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCloud = false }) { Text("Cancel") }
+            }
+        )
+    }
     val launchVoiceRefine = rememberVoicePromptTrigger(
         promptHint = "Say what change you want to make to this app",
         onResult = { spoken ->
@@ -685,7 +704,7 @@ private fun LiveAppRunnerTab(
             }
         }
 
-        if (runtime.runnableAppHtml.isBlank()) {
+        if (runtime.htmlOwnerId != project.id || runtime.runnableAppHtml.isBlank()) {
             item {
                 StudioCard(accentColor = MaterialTheme.colorScheme.primary) {
                     Text("Preparing your runnable app...", style = MaterialTheme.typography.titleMedium)
@@ -742,7 +761,7 @@ private fun LiveAppRunnerTab(
                     text = if (isGuided) {
                         "Speak or type a change — updates your live app automatically with one-tap Undo."
                     } else {
-                        "Updates app/index.html, lib/main.dart, and PostgreSQL DDL using active LiteRT-LM, BYOK, or Offline Synthesizer (with one-tap Undo)."
+                        "Model edits update HTML. The offline planner edits the canvas. Check proposals for conflicts."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -788,8 +807,12 @@ private fun LiveAppRunnerTab(
                 )
                 Button(
                     onClick = {
-                        viewModel.refineProjectWithAi(project, aiRefinePrompt)
-                        aiRefinePrompt = ""
+                        if (cloud.enabled && liteRtState.loadedModelId == null) {
+                            confirmCloud = true
+                        } else {
+                            viewModel.refineProjectWithAi(project, aiRefinePrompt)
+                            aiRefinePrompt = ""
+                        }
                     },
                     enabled = aiRefinePrompt.isNotBlank() && !runtime.isGeneratingApp,
                     shape = RoundedCornerShape(14.dp),
@@ -902,6 +925,7 @@ private fun FlutterCodeEditorTab(
                     onClick = {
                         viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
                     },
+                    enabled = !runtime.selectedFilePath.startsWith("proposals/"),
                     modifier = Modifier.testTag("save_code_file_button")
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -912,8 +936,17 @@ private fun FlutterCodeEditorTab(
         }
 
         item {
+            OutlinedButton(
+                enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
+                onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath) }
+            ) { Text("Restore previous saved version") }
+            OutlinedButton(
+                enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
+                onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath, redo = true) }
+            ) { Text("Redo restore") }
             OutlinedTextField(
                 value = editorText,
+                readOnly = runtime.selectedFilePath.startsWith("proposals/"),
                 onValueChange = { editorText = it },
                 textStyle = CodeTextStyle,
                 modifier = Modifier
@@ -944,30 +977,22 @@ private fun FilesAndBuildTab(
     ) {
         item {
             StudioCard(accentColor = MaterialTheme.colorScheme.primary) {
-                Text("Offline Full-Stack Build, ZIP & PQC Signing", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "Compiles your standalone HTML5 app, PostgreSQL & SQLite schemas, multi-model router, and Flutter package locally, signs with Lamport-SHA256 PQC, and exports a standard .zip archive.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (project.pqcSignedFingerprint.isNotBlank()) {
-                    Text(
-                        text = "Last PQC Fingerprint: ${project.pqcSignedFingerprint}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                Text("Generate source and export", style = MaterialTheme.typography.titleMedium)
+                Text("The ZIP includes a Flutter WebView runner for saved HTML and separate native Flutter canvas sources. The runner has no studio bridge. Saved records, models and signed builds are excluded.")
+                if (runtime.projectFiles.any { it.relativePath.startsWith("proposals/") }) {
+                    Text("Edited files preserved. Review proposed replacements in proposals/ before exporting. Proposals are excluded from the ZIP.")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { viewModel.buildAndSignProject(project.id) },
+                        onClick = { viewModel.regenerateProject(project.id) },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("build_and_sign_button")
+                            .testTag("regenerate_button")
                     ) {
                         Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Build & Sign")
+                        Text("Regenerate")
                     }
                     OutlinedButton(
                         onClick = onExportBundle,

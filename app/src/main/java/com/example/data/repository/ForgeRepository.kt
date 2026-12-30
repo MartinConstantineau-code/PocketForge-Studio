@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.net.Uri
+import androidx.room.withTransaction
 import com.example.crypto.KeystoreCryptoEngine
 import com.example.crypto.LatticeKeyPair
 import com.example.crypto.PostQuantumEngine
@@ -65,7 +66,30 @@ class ForgeRepository(
     val fineTuneAdapters: Flow<List<FineTuneAdapterEntity>> = db.fineTuneDao().observeAdapters()
     val vaultSecrets: Flow<List<VaultSecretEntity>> = db.vaultSecretDao().observeAll()
 
+    private suspend fun reconcileModelFiles() {
+        val oldRoot = java.io.File(appContext.filesDir, "local_models")
+        val dao = db.localModelDao()
+        for (model in dao.getAllSnapshot()) {
+            if (!model.isInstalled) continue
+            val source = java.io.File(model.localPath)
+            if (model.id.startsWith("imported_") && source.parentFile == oldRoot) {
+                // Recover interrupted moves deterministically on the next start.
+                val target = liteRtRuntime.getModelFile("${model.id}.litertlm")
+                if (!target.exists() && source.isFile && !source.renameTo(target)) continue
+                if (target.isFile) {
+                    dao.updateInstallStatus(model.id, true, target.absolutePath, model.sha256)
+                } else {
+                    dao.updateInstallStatus(model.id, false, "", "")
+                }
+            } else if (!liteRtRuntime.getModelFile(source.name).isFile) {
+                dao.updateInstallStatus(model.id, false, "", "")
+            }
+        }
+        liteRtRuntime.refreshDownloadedModels()
+    }
+
     suspend fun ensureSeededOfflineWorkspace() = withContext(Dispatchers.IO) {
+        reconcileModelFiles()
         val seedPrefs = appContext.getSharedPreferences("forgelocal_seed_state", android.content.Context.MODE_PRIVATE)
         if (seedPrefs.getBoolean("initial_seed_written", false)) return@withContext
         if (db.localModelDao().count() == 0) {
@@ -77,7 +101,7 @@ class ForgeRepository(
                 subtitle = "Offline-first Flutter + SQLite + local RAG mobile app",
                 blocks = listOf(
                     UiBlock("blk_hero", UiBlockType.HERO, "FieldOps Offline", "Autonomous full-stack app running locally with Flutter export"),
-                    UiBlock("blk_kpi", UiBlockType.METRIC_ROW, "Local Node Telemetry", "SQLite 100% Local • AES-256-GCM • PQC Ready"),
+                    UiBlock("blk_kpi", UiBlockType.METRIC_ROW, "Local Node Telemetry", "Separate local preview database"),
                     UiBlock("blk_form", UiBlockType.SQL_FORM, "Log Field Task", "Persists directly into local SQLite `tasks` table", boundTable = "tasks"),
                     UiBlock("blk_list", UiBlockType.SQL_LIST, "Active Local Tasks", "Live reactive query from sandboxed SQLite", boundTable = "tasks"),
                     UiBlock("blk_rag", UiBlockType.LOCAL_AI_PANEL, "On-Device RAG Copilot", "Queries local vector chunks offline", boundCollection = "architecture"),
@@ -87,14 +111,14 @@ class ForgeRepository(
             val id = db.projectDao().insert(
                 AppProjectEntity(
                     name = "FieldOps Offline",
-                    description = "Full-stack offline task & knowledge app with Flutter cross-platform codegen, local SQLite, RAG search, and PQC signing.",
+                    description = "Full-stack offline task & knowledge app with Flutter cross-platform codegen, local SQLite, RAG search, and a blueprint checksum.",
                     targetStack = "Flutter (Android/iOS/Desktop) + SQLite + Local RAG",
                     blueprintJson = BlueprintCodec.toJson(starterBlueprint),
                     primaryModelId = "litert_gemma4_e2b",
                     coderModelId = "litert_qwen3_0_6b",
                     embedModelId = "",
                     ragCollection = "architecture",
-                    pqcSignedFingerprint = pqcEngine.signArtifactHashBased(starterBlueprint.appTitle).publicKeyFingerprint,
+                    pqcSignedFingerprint = "",
                     zkpEnabled = true
                 )
             )
@@ -116,7 +140,7 @@ class ForgeRepository(
             db.agentPipelineDao().insert(
                 AgentPipelineEntity(
                     name = "Full-Stack Flutter + SQL Builder",
-                    description = "4-stage offline pipeline combining RAG embeddings, Architect reasoning, Flutter Coder synthesis, and PQC security verification.",
+                    description = "Offline plan with retrieval, design, code generation and review templates.",
                     stepsJson = aiOrchestrator.serializePipelineSteps(aiOrchestrator.defaultPipelineSteps())
                 )
             )
@@ -126,7 +150,7 @@ class ForgeRepository(
                 FineTuneSampleEntity(
                     adapterName = "flutter_offline_lora_v1",
                     instruction = "Build a privacy-first offline expense ledger in Flutter with local SQLite",
-                    expectedOutput = "Create an encrypted local SQLite `expenses` table, Material 3 dark dashboard, and Ring-LWE PQC export envelope with zero network permissions."
+                    expectedOutput = "Create an encrypted local SQLite `expenses` table, Material 3 dashboard and explicit offline export."
                 )
             )
             db.fineTuneDao().insertSample(
@@ -135,14 +159,6 @@ class ForgeRepository(
                     instruction = "Add local vector search to a notes app without cloud APIs",
                     expectedOutput = "Chunk notes into 280-char windows, compute 128-dim L2-normalized local embeddings, store in SQLite, and retrieve Top-K via cosine similarity."
                 )
-            )
-        }
-        if (db.vaultSecretDao().count() == 0) {
-            storeEncryptedSecret(
-                label = "Local Master Workspace Seed",
-                category = "PQC Root",
-                plainValue = "forgelocal-offline-sovereign-root-v1",
-                pqcProtected = true
             )
         }
         seedPrefs.edit().putBoolean("initial_seed_written", true).apply()
@@ -163,19 +179,6 @@ class ForgeRepository(
                 .take(24)
             val safePrefix = if (rawSlug.isBlank() || rawSlug.first().isDigit()) "app_$rawSlug" else rawSlug
             val projectTable = "${safePrefix}_entries"
-
-            sqlEngine.executeSql(
-                """
-                CREATE TABLE IF NOT EXISTS $projectTable (
-                    id SERIAL PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    priority TEXT NOT NULL DEFAULT 'Gentle',
-                    status TEXT NOT NULL DEFAULT 'Open',
-                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                """.trimIndent(),
-                SqlDialect.POSTGRESQL
-            )
 
             val starterBlocks = if (startBlank) {
                 emptyList()
@@ -314,12 +317,12 @@ class ForgeRepository(
      * End-to-end on-device AI app generation:
      * 1. Queries local Vector RAG & active encrypted LoRA adapter.
      * 2. Runs OfflineAiOrchestrator.generateFullAppPlan to synthesize tailored multi-section UI + PostgreSQL DDL.
-     * 3. Provisions the local SQL table, persists the project, generates cross-platform Flutter files, and signs with PQC.
+     * 3. Provisions the local SQL table, persists the project, generates cross-platform Flutter files, and prepares a source archive.
      */
     suspend fun generateAppEndToEndFromPrompt(
         prompt: String,
         explicitName: String = "",
-        targetStack: String = "Flutter + Built-in PostgreSQL & SQLite + Local AI"
+        targetStack: String = "Flutter + SQLite with PostgreSQL syntax support + Local AI"
     ): GeneratedProjectResult = withContext(Dispatchers.IO) {
         val models = db.localModelDao().getAllSnapshot()
         val ragHits = searchVectors(prompt, collection = null, topK = 3)
@@ -332,10 +335,6 @@ class ForgeRepository(
             ragHits = ragHits,
             loadedLoraAdapter = loadedLora
         )
-
-        if (plan.sqlDdl.isNotBlank()) {
-            sqlEngine.executeSql(plan.sqlDdl, SqlDialect.POSTGRESQL)
-        }
 
         val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "litert_gemma4_e2b"
         val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "litert_qwen3_0_6b"
@@ -353,7 +352,7 @@ class ForgeRepository(
                 ragCollection = "architecture"
             )
         )
-        buildAndSignProjectPqc(newId)
+        syncProjectFiles(newId)
 
         GeneratedProjectResult(
             projectId = newId,
@@ -407,24 +406,17 @@ class ForgeRepository(
         syncProjectFiles(projectId)
     }
 
-    suspend fun buildAndSignProjectPqc(projectId: Long): String = withContext(Dispatchers.IO) {
-        val files = syncProjectFiles(projectId)
-        val bundle = flutterGenerator.buildExportBundleText("Project_$projectId", files)
-        val sig = pqcEngine.signArtifactHashBased(bundle)
-        val existing = db.projectDao().getById(projectId)
-        if (existing != null) {
-            db.projectDao().update(
-                existing.copy(
-                    pqcSignedFingerprint = sig.publicKeyFingerprint,
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
-        }
-        sig.publicKeyFingerprint
-    }
+    // Preview HTML has no access to the studio workbench, notes, or tuning samples.
+    private val previews = mutableMapOf<Long, UserSqlEngine>()
+
+    @Synchronized
+    fun previewEngine(id: Long): UserSqlEngine =
+        previews.getOrPut(id) { UserSqlEngine(appContext, projectId = id) }
 
     suspend fun deleteProject(projectId: Long) = withContext(Dispatchers.IO) {
         db.projectDao().deleteById(projectId)
+        synchronized(this@ForgeRepository) { previews.remove(projectId)?.close() }
+        appContext.deleteDatabase("preview_$projectId.db")
         fileManager.deleteProjectDir(projectId)
     }
 
@@ -500,11 +492,8 @@ class ForgeRepository(
     suspend fun exportProjectBundleToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
             val project = db.projectDao().getById(projectId) ?: return@withContext false
-            val nodes = fileManager.listProjectFiles(projectId)
-            val fileMap = linkedMapOf<String, String>()
-            nodes.forEach { node ->
-                fileMap[node.relativePath] = fileManager.readSingleFile(projectId, node.relativePath)
-            }
+            val fileMap = fileManager.snapshotForExport(projectId)
+            fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
             val bundle = flutterGenerator.buildExportBundleText(project.name, fileMap)
             fileManager.writeBundleToSafUri(uri, bundle)
         }
@@ -513,12 +502,28 @@ class ForgeRepository(
         withContext(Dispatchers.IO) {
             val project = db.projectDao().getById(projectId) ?: return@withContext false
             ensureProjectFilesExist(projectId)
-            val nodes = fileManager.listProjectFiles(projectId)
-            val fileMap = linkedMapOf<String, String>()
-            nodes.forEach { node ->
-                fileMap[node.relativePath] = fileManager.readSingleFile(projectId, node.relativePath)
-            }
+            val fileMap = fileManager.snapshotForExport(projectId)
+            fileMap.putIfAbsent("forge/blueprint.json", project.blueprintJson)
             if (fileMap.isEmpty()) return@withContext false
+            val savedHtml = fileMap["app/index.html"] ?: return@withContext false
+            if (savedHtml.isBlank()) return@withContext false
+            var runner = "html_runner"
+            while (fileMap.keys.any { it == runner || it.startsWith("$runner/") }) runner += "_"
+            flutterGenerator.htmlRunner(savedHtml).forEach { (path, text) -> fileMap["$runner/$path"] = text }
+            fileMap.putIfAbsent("FORGE-EXPORT.txt", """
+                $runner/ contains a Flutter WebView runner for the exact saved HTML.
+                It uses browser storage when the HTML provides a fallback. Android studio
+                bridge calls, private notes and previous records do not travel with it.
+                Run flutter create --platforms=android,ios forge_preview in an empty parent.
+                Replace lib and pubspec.yaml with the copies under $runner/ and copy assets.
+                Remove the sample widget test, run flutter pub get, then flutter run.
+                Review custom JavaScript before running. Test data persistence on each target.
+                Flutter sources are generated separately from the canvas. HTML and hand edits
+                do not automatically translate into Dart. No runtime database or model is included.
+                Generate platform runners with flutter create --platforms=android,ios in a
+                separate project, copy pubspec.yaml and lib, then run flutter pub get and flutter analyze.
+                This is source code. No signed executable or archive signature is included.
+            """.trimIndent())
             val slug = project.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "forgelocal_app" }
             val prefixed = fileMap.entries.associate { (k, v) -> "$slug/$k" to v }
             fileManager.writeZipToSafUri(uri, prefixed)
@@ -528,15 +533,17 @@ class ForgeRepository(
 
     suspend fun saveByokApiKey(provider: ByokProvider, apiKey: String) = withContext(Dispatchers.IO) {
         val label = "BYOK_${provider.name}"
-        val existing = db.vaultSecretDao().getAllSnapshot().filter { it.label == label && it.category == "BYOK_API_KEY" }
-        existing.forEach { db.vaultSecretDao().deleteById(it.id) }
-        if (apiKey.isNotBlank()) {
-            storeEncryptedSecret(
-                label = label,
-                category = "BYOK_API_KEY",
-                plainValue = apiKey.trim(),
-                pqcProtected = true
-            )
+        db.withTransaction {
+            val existing = db.vaultSecretDao().getAllSnapshot().filter { it.label == label && it.category == "BYOK_API_KEY" }
+            existing.forEach { db.vaultSecretDao().deleteById(it.id) }
+            if (apiKey.isNotBlank()) {
+                storeEncryptedSecret(
+                    label = label,
+                    category = "BYOK_API_KEY",
+                    plainValue = apiKey.trim(),
+                    pqcProtected = false
+                )
+            }
         }
     }
 
@@ -556,9 +563,21 @@ class ForgeRepository(
 
     // --- Local Models & Multi-Model Switching ---
 
+    suspend fun localBuildPair(): Pair<LocalModelEntity, LocalModelEntity>? {
+        val choices = db.localModelDao().getAllSnapshot().filter { it.isInstalled && it.isActiveForRole }
+        val first = choices.singleOrNull { it.role == "ARCHITECT" } ?: return null
+        val second = choices.singleOrNull { it.role == "CODER" } ?: return null
+        if (first.localPath == second.localPath) return null
+        return first to second
+    }
+
     suspend fun switchActiveModel(model: LocalModelEntity) = withContext(Dispatchers.IO) {
-        db.localModelDao().clearActiveForRole(model.role)
-        db.localModelDao().setActiveModel(model.id)
+        db.withTransaction {
+            val saved = db.localModelDao().getAllSnapshot().firstOrNull { it.id == model.id && it.isInstalled }
+                ?: return@withTransaction
+            db.localModelDao().clearActiveForRole(saved.role)
+            db.localModelDao().setActiveModel(saved.id)
+        }
     }
 
     /**
@@ -570,14 +589,14 @@ class ForgeRepository(
         withContext(Dispatchers.IO) {
             val artifact = fileManager.importModelFromSafUri(uri, displayName)
             val format = artifact.detectedFormat
-            if (format != "LITERT" && format != "LITERTLM") {
+            if (format != "LITERTLM") {
                 java.io.File(artifact.localPath).delete()
                 throw IllegalArgumentException(
                     "Only .litertlm models can run on this device right now. " +
                         "GGUF and ONNX files are not supported by the built-in runtime."
                 )
             }
-            val id = "imported_${System.currentTimeMillis()}"
+            val id = "imported_${java.util.UUID.randomUUID()}"
             val entity = LocalModelEntity(
                 id = id,
                 name = artifact.displayName.substringBeforeLast('.'),
@@ -588,12 +607,18 @@ class ForgeRepository(
                 parameterSize = "Custom",
                 fileSizeMb = artifact.sizeMb,
                 localPath = artifact.localPath,
-                sha256 = artifact.sha256Hex.take(24),
+                sha256 = artifact.sha256Hex,
                 isInstalled = true,
                 isActiveForRole = false,
                 engineType = "LITERT_LM"
             )
-            db.localModelDao().insert(entity)
+            try {
+                db.localModelDao().insert(entity)
+            } catch (failure: Exception) {
+                java.io.File(artifact.localPath).delete()
+                throw failure
+            }
+            liteRtRuntime.refreshDownloadedModels()
             entity
         }
 
@@ -603,11 +628,17 @@ class ForgeRepository(
      */
     suspend fun markCatalogModelInstalled(modelId: String, localPath: String, sizeMb: Int, sha256Hex: String) =
         withContext(Dispatchers.IO) {
-            db.localModelDao().updateInstallStatus(modelId, true, localPath, sha256Hex.take(24))
+            db.localModelDao().updateInstallStatus(modelId, true, localPath, sha256Hex)
         }
 
+    suspend fun forgetRemovedFile(fileName: String) {
+        db.localModelDao().getAllSnapshot().filter { it.localPath.substringAfterLast('/') == fileName }
+            .forEach { markCatalogModelUninstalled(it) }
+    }
+
     suspend fun markCatalogModelUninstalled(model: LocalModelEntity) = withContext(Dispatchers.IO) {
-        db.localModelDao().updateInstallStatus(model.id, false, "", "")
+        if (model.id.startsWith("imported_")) db.localModelDao().deleteById(model.id)
+        else db.localModelDao().updateInstallStatus(model.id, false, "", "")
         if (model.isActiveForRole) {
             // Auto-promote another installed model for this role if available so no role breaks
             val fallback = db.localModelDao().getAllSnapshot()
@@ -778,34 +809,38 @@ class ForgeRepository(
         withContext(Dispatchers.IO) {
             val encrypted = cryptoEngine.encrypt(content)
             val chunks = ragEngine.chunkDocument(content)
-            val docId = db.vectorRagDao().insertDocument(
-                VectorDocumentEntity(
-                    title = title,
-                    collection = collection.ifBlank { "default" },
-                    encryptedContentBase64 = encrypted.cipherTextBase64,
-                    ivBase64 = encrypted.ivBase64,
-                    plainPreview = content.take(140),
-                    chunkCount = chunks.size
+            db.withTransaction {
+                val docId = db.vectorRagDao().insertDocument(
+                    VectorDocumentEntity(
+                        title = title,
+                        collection = collection.ifBlank { "default" },
+                        encryptedContentBase64 = encrypted.cipherTextBase64,
+                        ivBase64 = encrypted.ivBase64,
+                        plainPreview = content.take(140),
+                        chunkCount = chunks.size
+                    )
                 )
-            )
-            val entities = chunks.mapIndexed { idx, chunkText ->
-                val vec = ragEngine.embed(chunkText)
-                VectorChunkEntity(
-                    documentId = docId,
-                    documentTitle = title,
-                    collection = collection.ifBlank { "default" },
-                    chunkIndex = idx,
-                    text = chunkText,
-                    embeddingCsv = ragEngine.serializeVector(vec)
-                )
+                val entities = chunks.mapIndexed { idx, chunkText ->
+                    val vec = ragEngine.embed(chunkText)
+                    VectorChunkEntity(
+                        documentId = docId,
+                        documentTitle = title,
+                        collection = collection.ifBlank { "default" },
+                        chunkIndex = idx,
+                        text = chunkText,
+                        embeddingCsv = ragEngine.serializeVector(vec)
+                    )
+                }
+                db.vectorRagDao().insertChunks(entities)
+                entities.size
             }
-            db.vectorRagDao().insertChunks(entities)
-            entities.size
         }
 
     suspend fun deleteVectorDocument(documentId: Long) = withContext(Dispatchers.IO) {
-        db.vectorRagDao().deleteChunksForDocument(documentId)
-        db.vectorRagDao().deleteDocumentById(documentId)
+        db.withTransaction {
+            db.vectorRagDao().deleteChunksForDocument(documentId)
+            db.vectorRagDao().deleteDocumentById(documentId)
+        }
     }
 
     suspend fun searchVectors(query: String, collection: String? = null, topK: Int = 5): List<RagSearchHit> =

@@ -18,7 +18,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         VaultSecretEntity::class
     ],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class ForgeDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao

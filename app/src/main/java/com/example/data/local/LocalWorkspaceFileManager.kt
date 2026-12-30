@@ -5,6 +5,8 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 
 data class WorkspaceFileNode(
@@ -34,7 +36,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
         get() = File(context.filesDir, "workspaces").apply { mkdirs() }
 
     private val modelsRoot: File
-        get() = File(context.filesDir, "local_models").apply { mkdirs() }
+        get() = File(context.filesDir, "litert_models").apply { mkdirs() }
 
     private val adaptersRoot: File
         get() = File(context.filesDir, "lora_adapters").apply { mkdirs() }
@@ -42,41 +44,126 @@ class LocalWorkspaceFileManager(private val context: Context) {
     fun getProjectDir(projectId: Long): File =
         File(workspacesRoot, "project_$projectId").apply { mkdirs() }
 
+    private val writes = Mutex()
+
+    // The last generated digest is outside the editable and exportable workspace.
+    // A pre-upgrade file with no digest must be treated as user owned.
+    private fun digest(text: String) = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private fun atomicWrite(target: File, text: String) {
+        val parent = requireNotNull(target.parentFile)
+        parent.mkdirs()
+        val tmp = File.createTempFile(".forge-", ".part", parent)
+        try {
+            tmp.outputStream().use { stream ->
+                stream.write(text.toByteArray())
+                stream.fd.sync()
+            }
+            if (!tmp.renameTo(target)) throw java.io.IOException("Could not commit file")
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun archive(id: Long, path: String, old: String) {
+        val root = File(context.noBackupFilesDir, "history/$id/$path")
+        val entries = root.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".part") }
+        val last = entries.maxOfOrNull { it.name.substringBefore('-').toLongOrNull() ?: 0L } ?: 0L
+        val revision = maxOf(System.currentTimeMillis(), last + 1)
+        atomicWrite(File(root, "$revision-${digest(old)}"), old)
+        entries.sortedByDescending { it.name }.drop(19).forEach { it.delete() }
+    }
+
     suspend fun writeProjectFiles(projectId: Long, files: Map<String, String>) =
         withContext(Dispatchers.IO) {
-            val dir = getProjectDir(projectId)
-            files.forEach { (relPath, content) ->
-                val sanitized = sanitizeRelativePath(relPath)
-                val target = File(dir, sanitized)
-                target.parentFile?.mkdirs()
-                target.writeText(content, Charsets.UTF_8)
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                files.forEach { (path, content) ->
+                    val target = File(dir, sanitizeRelativePath(path))
+                    val stamp = File(state, digest(path))
+                    val old = target.takeIf { it.isFile }?.readText()
+                    val candidate = File(dir, "proposals/$path")
+                    if (old != null && old != content &&
+                        (!stamp.isFile || stamp.readText() != digest(old))) {
+                        if (candidate.isFile && candidate.readText() != content) {
+                            archive(projectId, "proposals/$path", candidate.readText())
+                        }
+                        atomicWrite(candidate, content)
+                    } else {
+                        if (old != content) atomicWrite(target, content)
+                        atomicWrite(stamp, digest(content))
+                        candidate.delete()
+                    }
+                }
             }
         }
 
     suspend fun writeSingleFile(projectId: Long, relativePath: String, content: String) =
         withContext(Dispatchers.IO) {
-            val dir = getProjectDir(projectId)
-            val target = File(dir, sanitizeRelativePath(relativePath))
-            target.parentFile?.mkdirs()
-            target.writeText(content, Charsets.UTF_8)
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                if (path.startsWith("proposals/") || path.split('/').any { it.startsWith(".forge-") }) {
+                    throw java.io.IOException("Generated proposals are read only")
+                }
+                val target = File(getProjectDir(projectId), path)
+                if (target.isFile) archive(projectId, path, target.readText())
+                atomicWrite(target, content)
+            }
         }
 
     suspend fun readSingleFile(projectId: Long, relativePath: String): String =
         withContext(Dispatchers.IO) {
             val target = File(getProjectDir(projectId), sanitizeRelativePath(relativePath))
-            if (target.exists() && target.isFile) target.readText(Charsets.UTF_8) else ""
+            if (target.isFile) target.readText() else ""
+        }
+
+    suspend fun restorePrevious(projectId: Long, relativePath: String, redo: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val fromPath = if (redo) "redo/$path" else path
+                val history = File(context.noBackupFilesDir, "history/$projectId/$fromPath")
+                val previous = history.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }
+                    ?.maxByOrNull { it.name } ?: return@withLock false
+                val target = File(getProjectDir(projectId), path)
+                val restored = previous.readText()
+                if (target.isFile) archive(projectId, if (redo) path else "redo/$path", target.readText())
+                atomicWrite(target, restored)
+                previous.delete()
+                true
+            }
         }
 
     suspend fun deleteSingleFile(projectId: Long, relativePath: String): Boolean =
         withContext(Dispatchers.IO) {
-            val target = File(getProjectDir(projectId), sanitizeRelativePath(relativePath))
-            target.exists() && target.delete()
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val target = File(getProjectDir(projectId), path)
+                if (target.isFile) archive(projectId, path, target.readText())
+                target.isFile && target.delete()
+            }
         }
 
     suspend fun deleteProjectDir(projectId: Long): Boolean =
         withContext(Dispatchers.IO) {
             val dir = File(workspacesRoot, "project_$projectId")
+            File(context.noBackupFilesDir, "history/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "generated/$projectId").deleteRecursively()
             dir.exists() && dir.deleteRecursively()
+        }
+
+    suspend fun snapshotForExport(id: Long): LinkedHashMap<String, String> =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val root = getProjectDir(id)
+                val result = linkedMapOf<String, String>()
+                root.walkTopDown().onEnter { it != File(root, "proposals") }
+                    .filter { it.isFile && !it.name.startsWith(".forge-") }
+                    .forEach { file -> result[file.relativeTo(root).invariantSeparatorsPath] = file.readText() }
+                result
+            }
         }
 
     suspend fun listProjectFiles(projectId: Long): List<WorkspaceFileNode> =
@@ -84,7 +171,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
             val dir = getProjectDir(projectId)
             if (!dir.exists()) return@withContext emptyList()
             dir.walkTopDown()
-                .filter { it.isFile }
+                .filter { it.isFile && !it.name.startsWith(".forge-") }
                 .map { file ->
                     val rel = file.relativeTo(dir).path.replace("\\", "/")
                     WorkspaceFileNode(
@@ -122,8 +209,9 @@ class LocalWorkspaceFileManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             val safeName = fallbackName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .ifBlank { "local_model_${System.currentTimeMillis()}.litertlm" }
-            val dest = File(modelsRoot, safeName)
-            val stagingDest = File(modelsRoot, "$safeName.part")
+            require(safeName.endsWith(".litertlm", ignoreCase = true)) { "Choose a .litertlm file" }
+            val dest = File(modelsRoot, "${java.util.UUID.randomUUID()}_$safeName")
+            val stagingDest = File(modelsRoot, "${dest.name}.part")
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
             val headerBytes = ByteArray(16)
@@ -150,11 +238,11 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 if (totalBytes <= 0L) {
                     throw IllegalStateException("The selected file is empty")
                 }
-                if (dest.exists()) dest.delete()
-                if (!stagingDest.renameTo(dest)) {
-                    stagingDest.copyTo(dest, overwrite = true)
-                    stagingDest.delete()
+                require(totalBytes > 1024) { "Model is incomplete" }
+                require(detectBinaryModelFormat(headerBytes, headerFilled, safeName) == "LITERTLM") {
+                    "Choose a LiteRT-LM model"
                 }
+                check(stagingDest.renameTo(dest)) { "Cannot install model file" }
             } catch (e: Exception) {
                 stagingDest.delete()
                 throw e
@@ -200,14 +288,22 @@ class LocalWorkspaceFileManager(private val context: Context) {
 
     suspend fun readTextFromSafUri(uri: Uri): String = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-            it.readText().take(65_536)
+            val buffer = CharArray(65_537)
+            var length = 0
+            while (length < buffer.size) {
+                val n = it.read(buffer, length, buffer.size - length)
+                if (n < 0) break
+                length += n
+            }
+            require(length <= 65_536) { "Document exceeds 65,536 characters. Split it before importing." }
+            String(buffer, 0, length)
         } ?: ""
     }
 
     suspend fun writeBundleToSafUri(uri: Uri, content: String): Boolean =
         withContext(Dispatchers.IO) {
             try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                (context.contentResolver.openOutputStream(uri, "wt") ?: return@withContext false).use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 }
                 true
@@ -232,10 +328,13 @@ class LocalWorkspaceFileManager(private val context: Context) {
     suspend fun writeZipToSafUri(uri: Uri, files: Map<String, String>): Boolean =
         withContext(Dispatchers.IO) {
             try {
-                val zipBytes = buildZipBytes(files)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(zipBytes)
-                    out.flush()
+                val stream = context.contentResolver.openOutputStream(uri, "wt") ?: return@withContext false
+                java.util.zip.ZipOutputStream(stream.buffered()).use { zip ->
+                    files.forEach { (path, text) ->
+                        zip.putNextEntry(java.util.zip.ZipEntry(sanitizeRelativePath(path)))
+                        zip.write(text.toByteArray())
+                        zip.closeEntry()
+                    }
                 }
                 true
             } catch (_: Exception) {

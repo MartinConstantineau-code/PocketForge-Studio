@@ -1,6 +1,8 @@
 # ForgeLocal — Offline-First Mobile App Studio
 
-**ForgeLocal** is an offline-first Android studio built with Kotlin and Jetpack Compose that lets beginners and engineers visually assemble, run, and export cross-platform **Flutter (Dart) + SQL + on-device AI** applications directly from a smartphone — no cloud account required.
+ForgeLocal is an Android app studio built in Kotlin and Jetpack Compose. It runs HTML previews on the phone and exports source for a Flutter WebView runner and a separate Flutter canvas. Compilation requires a Flutter toolchain. The studio does not build or sign an APK locally.
+
+**Internal alpha.** Read [Upgrade, recovery and verification](docs/REMEDIATION.md) before using an existing workspace. The Data workbench retains old shared SQL tables. New previews use separate project databases.
 
 ---
 
@@ -16,7 +18,7 @@
 2. **Offline-First Privacy**
    - No cloud APIs, no telemetry, and no sign-in walls are required for any core feature.
    - Projects, model metadata, RAG documents, fine-tuning samples, and vault secrets persist in a **SQLCipher-encrypted** local database (Room), with the database passphrase itself wrapped by the **AndroidKeyStore** AES-256-GCM key. Vault secret values are additionally field-level encrypted with the same keystore key.
-   - The app only uses the internet when **you** choose: downloading an open-weight `.litertlm` model from Hugging Face (SHA-256 verified against a pinned hash), or enabling your own optional BYOK cloud key.
+   - Network features include downloading an open-weight `.litertlm` model from Hugging Face (SHA-256 verified against a pinned hash), or enabling your own optional BYOK cloud key. System speech recognition may use a network service and requires separate confirmation.
    - File imports/exports use Android's zero-permission **Storage Access Framework (SAF)**.
 
 3. **PostgreSQL-Inspired SQL Workbench + Native SQLite**
@@ -29,10 +31,10 @@
    - Optional BYOK (bring-your-own-key) cloud generation is available but off by default; keys are stored encrypted in the vault.
    - Local RAG search uses a deterministic feature-hashing embedding engine — fast lexical retrieval, not neural semantic embeddings.
    - **Style tuning** ("adapters") is an experimental token-affinity tuner that adjusts the offline planner's word preferences. It is *not* neural-network LoRA training.
-   - The multi-model pipeline planner produces deterministic routing plans and templates; it does not chain live neural inference across models.
+   - The pipeline planner produces deterministic templates. In the AI Brain model hub, opt into two-model generation for new apps. An active architect makes a draft and a separate active coder can review it locally. Review is skipped above 9,000 characters.
 
 5. **Cryptography: Real Where It Counts, Labeled Where It Is Not**
-   - **Real**: SQLCipher database encryption, AndroidKeyStore AES-256-GCM vault encryption, SHA-256 pinned model verification, SHA-256 build-integrity checksums in exported projects.
+   - **Real**: SQLCipher database encryption, AndroidKeyStore AES-256-GCM vault encryption, SHA-256 pinned model verification, SHA-256 checksums of the embedded blueprint only.
    - **Experimental learning demos** (in the Security Lab, clearly labeled): a toy Ring-LWE-inspired lattice key exchange (small custom parameters — *not* standardized ML-KEM and *not* safe for real protection), Lamport-style one-time signatures, and Schnorr zero-knowledge proof demos. These are educational and should not be relied on for security.
 
 ---

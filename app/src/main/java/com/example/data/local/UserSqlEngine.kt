@@ -41,22 +41,30 @@ data class SqlTableInfo(
  */
 class UserSqlEngine(
     context: Context,
-    private val postgresCompat: PostgresCompatEngine = PostgresCompatEngine()
+    private val postgresCompat: PostgresCompatEngine = PostgresCompatEngine(),
+    private val projectId: Long? = null,
+    allowPlainForTests: Boolean = false
 ) {
 
-    init {
-        try {
-            System.loadLibrary("sqlcipher")
-        } catch (_: UnsatisfiedLinkError) {
-            // Already loaded by the main database module.
-        }
-    }
+    private val databaseName = projectId?.let {
+        require(it > 0)
+        "preview_$it.db"
+    } ?: "forgelocal_user_sandbox.db"
 
     private val sqlcipherAvailable: Boolean = try {
         System.loadLibrary("sqlcipher")
         true
     } catch (_: UnsatisfiedLinkError) {
         false
+    }
+
+    init {
+        check(sqlcipherAvailable || allowPlainForTests) { "Encrypted storage unavailable" }
+    }
+
+    fun close() {
+        cipherHelper?.close()
+        plainHelper?.close()
     }
 
     private val passphrase: ByteArray? = if (sqlcipherAvailable) {
@@ -68,7 +76,7 @@ class UserSqlEngine(
     private val cipherHelper = if (sqlcipherAvailable) {
         object : net.zetetic.database.sqlcipher.SQLiteOpenHelper(
             context.applicationContext,
-            "forgelocal_user_sandbox.db",
+            databaseName,
             passphrase,
             null,
             2,
@@ -92,7 +100,7 @@ class UserSqlEngine(
     private val plainHelper = if (!sqlcipherAvailable) {
         object : android.database.sqlite.SQLiteOpenHelper(
             context.applicationContext,
-            "forgelocal_user_sandbox.db",
+            databaseName,
             null,
             2
         ) {
@@ -117,6 +125,7 @@ class UserSqlEngine(
             ?: PlainSandboxDb(plainHelper!!.readableDatabase)
 
     private fun seedTables(db: SandboxDb) {
+        if (projectId != null) return
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS tasks (
@@ -547,7 +556,7 @@ class UserSqlEngine(
 
         tables.map { tableName ->
             val cols = mutableListOf<String>()
-            db.rawQuery("PRAGMA table_info($tableName)", null).use { c ->
+            db.rawQuery("PRAGMA table_info(" + android.database.DatabaseUtils.sqlEscapeString(tableName) + ")", null).use { c ->
                 val nameIdx = c.getColumnIndex("name")
                 val typeIdx = c.getColumnIndex("type")
                 while (c.moveToNext()) {
@@ -557,7 +566,8 @@ class UserSqlEngine(
                 }
             }
             var count = 0
-            db.rawQuery("SELECT COUNT(*) FROM $tableName", null).use { c ->
+            val quotedName = "\"" + tableName.replace("\"", "\"\"") + "\""
+            db.rawQuery("SELECT COUNT(*) FROM $quotedName", null).use { c ->
                 if (c.moveToFirst()) count = c.getInt(0)
             }
             SqlTableInfo(name = tableName, columns = cols, rowCount = count)
@@ -565,6 +575,12 @@ class UserSqlEngine(
     }
 
     private fun sanitizeTableName(raw: String): String {
+        if (projectId != null) {
+            val label = raw.ifBlank { "tasks" }
+            if (label.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]*"))) return "[" + label + "]"
+            return "preview_" + java.security.MessageDigest.getInstance("SHA-256")
+                .digest(label.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+        }
         val cleaned = raw.replace(Regex("[^a-zA-Z0-9_]"), "").trim('_')
         return when {
             cleaned.isBlank() -> "tasks"

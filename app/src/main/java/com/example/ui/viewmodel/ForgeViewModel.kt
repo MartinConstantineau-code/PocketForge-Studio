@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 data class SecurityLabState(
     val hardwareKeystoreReady: Boolean = true,
@@ -80,10 +79,12 @@ data class WorkspaceRuntimeState(
     val lastAppliedProjectId: Long? = null,
     val openOnPreviewTab: Boolean = false,
     val launchedAppProjectId: Long? = null,
+    val htmlOwnerId: Long? = null,
     val runnableAppHtml: String = "",
     val runtimeReloadNonce: Int = 0,
     val canUndoAiChange: Boolean = false,
     val isGeneratingApp: Boolean = false,
+    val useTwoLocalModels: Boolean = false,
     val consoleOutput: String = "ForgeLocal Console ready. Commands: help, ls, cat <file>, tables, sql <query>, undo",
     val isTrainingLora: Boolean = false,
     val statusBanner: String? = null
@@ -181,7 +182,7 @@ class ForgeViewModel(
         createNewProject(
             name = title,
             description = description,
-            targetStack = "Flutter + Built-in PostgreSQL & SQLite + Local AI"
+            targetStack = "Flutter + SQLite with PostgreSQL syntax support + Local AI"
         )
     }
 
@@ -216,19 +217,12 @@ class ForgeViewModel(
                     projectFiles = files,
                     selectedFilePath = defaultPath,
                     selectedFileContent = content,
+                    htmlOwnerId = projectId,
                     runnableAppHtml = html,
                     canUndoAiChange = canUndo,
                     runtimeReloadNonce = it.runtimeReloadNonce + 1
                 )
             }
-            val project = projects.value.firstOrNull { it.id == projectId }
-            val tables = project?.let { p ->
-                BlueprintCodec.fromJson(p.blueprintJson, p.name).blocks
-                    .filter { it.type == UiBlockType.SQL_FORM || it.type == UiBlockType.SQL_LIST }
-                    .map { it.boundTable.ifBlank { "tasks" } }
-                    .distinct()
-            }.orEmpty().ifEmpty { listOf("tasks") }
-            tables.forEach { refreshLivePreviewSql(it) }
         }
     }
 
@@ -236,6 +230,7 @@ class ForgeViewModel(
         _runtime.update {
             it.copy(
                 selectedProjectId = null,
+                htmlOwnerId = null,
                 openOnPreviewTab = false,
                 launchedAppProjectId = null
             )
@@ -252,6 +247,7 @@ class ForgeViewModel(
             _runtime.update {
                 it.copy(
                     launchedAppProjectId = projectId,
+                    htmlOwnerId = projectId,
                     runnableAppHtml = html,
                     runtimeReloadNonce = it.runtimeReloadNonce + 1
                 )
@@ -261,6 +257,7 @@ class ForgeViewModel(
 
     fun exitLaunchedApp() {
         _runtime.update { it.copy(launchedAppProjectId = null) }
+        _runtime.value.selectedProjectId?.let { id -> viewModelScope.launch { refreshProjectFiles(id) } }
         refreshSqlTables()
     }
 
@@ -271,42 +268,21 @@ class ForgeViewModel(
 
     /**
      * Builds the offline JavaScript bridge exposed to the sandboxed WebView runtime so generated
-     * apps read/write directly to real local SQLite tables and query on-device Vector RAG notes.
+     * apps access only their dedicated preview database.
      */
-    fun createOfflineAppBridge(): OfflineAppJsBridge = OfflineAppJsBridge(
-        onListRecords = { table ->
-            repository.sqlEngine.queryTableRecordsJsonSync(table)
-        },
-        onAddRecord = { table, title, tag, status ->
-            val id = repository.sqlEngine.insertAppRecordSync(table, title, tag, status)
-            refreshSqlTables()
-            refreshLivePreviewSql(table)
-            id
-        },
-        onToggleStatus = { table, id ->
-            val next = repository.sqlEngine.toggleRecordStatusSync(table, id)
-            refreshSqlTables()
-            refreshLivePreviewSql(table)
-            next
-        },
-        onDeleteRecord = { table, id ->
-            val ok = repository.sqlEngine.deleteRecordByIdSync(table, id)
-            refreshSqlTables()
-            refreshLivePreviewSql(table)
-            ok
-        },
-        onClearCompleted = { table ->
-            val count = repository.sqlEngine.clearCompletedRecordsSync(table)
-            refreshSqlTables()
-            refreshLivePreviewSql(table)
-            count
-        },
-        onSearchNotes = { query, collection ->
-            runBlocking(Dispatchers.IO) {
-                repository.synthesizeLiveRagResponse(query, collection)
-            }
-        }
-    )
+    fun createOfflineAppBridge(projectId: Long): OfflineAppJsBridge {
+        require(projectId > 0)
+        val engine by lazy { repository.previewEngine(projectId) }
+        return OfflineAppJsBridge(
+            projectId = projectId,
+            onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
+            onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
+            onToggleStatus = { table, id -> engine.toggleRecordStatusSync(table, id) },
+            onDeleteRecord = { table, id -> engine.deleteRecordByIdSync(table, id) },
+            onClearCompleted = { table -> engine.clearCompletedRecordsSync(table) },
+            onSearchNotes = { _, _ -> "Private studio notes are unavailable in previews." }
+        )
+    }
 
     /**
      * AI-first end-to-end app generation.
@@ -315,17 +291,38 @@ class ForgeViewModel(
      * 2. Optional BYOK cloud provider (if user enabled & stored an encrypted API key).
      * 3. Instant zero-download offline synthesizer (always works immediately with zero setup).
      */
+    private var generationJob: kotlinx.coroutines.Job? = null
+
+    fun setTwoLocalModels(enabled: Boolean) {
+        _runtime.update { it.copy(useTwoLocalModels = enabled) }
+        if (enabled) toggleByokEnabled(false)
+    }
+
+    private suspend fun runStage(model: LocalModelEntity, prompt: String, name: String, table: String,
+                                 html: String? = null): String? {
+        val runtime = repository.liteRtRuntime
+        if (!runtime.loadModel(model.id, model.name, model.localPath.substringAfterLast('/'))) return null
+        return runtime.generateStandaloneAppHtml(prompt, name, table, html, expectedModelId = model.id)
+    }
+
     fun generateAppFromPrompt(
         prompt: String,
         explicitName: String = "",
-        targetStack: String = "Flutter + Built-in PostgreSQL & SQLite + Local AI"
+        targetStack: String = "Flutter + SQLite with PostgreSQL syntax support + Local AI"
     ) {
         val cleanPrompt = prompt.trim()
         val cleanName = explicitName.trim()
         if (cleanPrompt.isBlank() && cleanName.isBlank()) return
-        viewModelScope.launch {
+        if (generationJob?.isActive == true) return
+        generationJob = viewModelScope.launch {
             _runtime.update { it.copy(isGeneratingApp = true) }
             try {
+                val paired = _runtime.value.useTwoLocalModels
+                val pair = if (paired) repository.localBuildPair() else null
+                if (paired && pair == null) {
+                    postStatus("Select an installed architect and coder in AI Brain. No cloud request was made.")
+                    return@launch
+                }
                 val effectivePrompt = cleanPrompt.ifBlank { cleanName }
                 val result = repository.generateAppEndToEndFromPrompt(
                     prompt = effectivePrompt,
@@ -334,7 +331,22 @@ class ForgeViewModel(
                 )
                 var engineUsed = "Instant Offline Synthesizer"
 
-                if (repository.liteRtRuntime.isModelReady()) {
+                if (pair != null) {
+                    val draft = runStage(pair.first, effectivePrompt, result.appName, result.primaryTable)
+                    engineUsed = "offline template (first model did not return a complete draft)"
+                    if (draft != null) {
+                        repository.saveRunnableAppHtml(result.projectId, draft)
+                        engineUsed = "${pair.first.name} only (review unavailable or draft too long)"
+                        if (draft.length <= 9000) {
+                            val revised = runStage(pair.second, "Review and complete this draft for: $effectivePrompt",
+                                result.appName, result.primaryTable, draft)
+                            if (revised != null) {
+                                repository.saveRunnableAppHtml(result.projectId, revised)
+                                engineUsed = "${pair.first.name} then ${pair.second.name}"
+                            }
+                        }
+                    }
+                } else if (repository.liteRtRuntime.isModelReady()) {
                     val modelName = repository.liteRtRuntime.state.value.loadedModelName ?: "LiteRT-LM"
                     val neuralHtml = repository.liteRtRuntime.generateStandaloneAppHtml(
                         prompt = effectivePrompt,
@@ -349,7 +361,7 @@ class ForgeViewModel(
                 } else if (_byokConfig.value.enabled) {
                     val cfg = _byokConfig.value
                     val key = repository.loadByokApiKey(cfg.provider)
-                    if (!key.isNullOrBlank()) {
+                    if (!key.isNullOrBlank() && cfg.enabled && _byokConfig.value == cfg) {
                         val cloudRes = repository.byokEngine.generateStandaloneAppHtml(
                             provider = cfg.provider,
                             apiKey = key,
@@ -369,9 +381,11 @@ class ForgeViewModel(
                 }
 
                 refreshSqlTables()
-                refreshLivePreviewSql(result.primaryTable)
                 postStatus("Built '${result.appName}' via $engineUsed")
                 openProject(result.projectId, startOnPreview = true)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                postStatus("Could not complete generation. Check the workspace before retrying.")
             } finally {
                 _runtime.update { it.copy(isGeneratingApp = false) }
             }
@@ -382,21 +396,26 @@ class ForgeViewModel(
      * Refines an open project right from the live preview using voice or text.
      * Snapshots previous state for One-Tap Undo, then applies LiteRT-LM / BYOK / Instant Offline update.
      */
-    fun refineProjectWithAi(project: AppProjectEntity, prompt: String) {
+    fun refineProjectWithAi(project: AppProjectEntity, prompt: String, approvedCloud: ByokConfig? = null) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isBlank()) return
-        viewModelScope.launch {
+        if (generationJob?.isActive == true) return
+        generationJob = viewModelScope.launch {
             _runtime.update { it.copy(isGeneratingApp = true) }
             try {
-                val snapshot = repository.getProjectSnapshot(project.id)
-                if (snapshot != null) {
+                val snapshot = repository.getProjectSnapshot(project.id) ?: return@launch
+                if ((repository.liteRtRuntime.isModelReady() || approvedCloud != null) && snapshot.second.length > 9000) {
+                    postStatus("This preview exceeds the safe AI edit limit. Edit the source directly.")
+                    return@launch
+                }
+                run {
                     val stack = undoStacks.getOrPut(project.id) { ArrayDeque() }
                     stack.addLast(snapshot)
                     while (stack.size > 12) stack.removeFirst()
                     _runtime.update { it.copy(canUndoAiChange = true) }
                 }
 
-                val existingHtml = snapshot?.second ?: repository.readRunnableAppHtml(project.id)
+                val existingHtml = snapshot.second
                 val primaryTable = BlueprintCodec.fromJson(project.blueprintJson, project.name)
                     .blocks.firstOrNull { it.boundTable.isNotBlank() }?.boundTable ?: "tasks"
 
@@ -414,10 +433,10 @@ class ForgeViewModel(
                         postStatus("Updated '${project.name}' with On-Device $modelName (Undo ready)")
                         return@launch
                     }
-                } else if (_byokConfig.value.enabled) {
-                    val cfg = _byokConfig.value
+                } else if (approvedCloud != null && approvedCloud.enabled && _byokConfig.value == approvedCloud) {
+                    val cfg = approvedCloud
                     val key = repository.loadByokApiKey(cfg.provider)
-                    if (!key.isNullOrBlank()) {
+                    if (!key.isNullOrBlank() && _byokConfig.value == cfg) {
                         val cloudRes = repository.byokEngine.generateStandaloneAppHtml(
                             provider = cfg.provider,
                             apiKey = key,
@@ -437,20 +456,20 @@ class ForgeViewModel(
                     }
                 }
 
+                if (repository.liteRtRuntime.isModelReady() || approvedCloud != null) {
+                    postStatus("No complete model response. Source unchanged.")
+                    return@launch
+                }
                 val report = repository.runDefaultGuidedPipeline(cleanPrompt)
                 val blocksToAdd = report.suggestedBlocks.ifEmpty { listOfNotNull(report.suggestedBlock) }
-                if (report.generatedSqlDdl.isNotBlank()) {
-                    repository.runSql(report.generatedSqlDdl, SqlDialect.POSTGRESQL)
-                    refreshSqlTables()
-                }
                 if (blocksToAdd.isNotEmpty()) {
                     repository.appendBlocksToProject(project.id, blocksToAdd)
-                    blocksToAdd.mapNotNull { blk ->
-                        blk.boundTable.takeIf { it.isNotBlank() }
-                    }.distinct().forEach { refreshLivePreviewSql(it) }
                     refreshProjectFiles(project.id)
                     postStatus("Added ${blocksToAdd.joinToString(" + ") { "'${it.title}'" }} (Undo ready)")
                 }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                postStatus("Could not complete generation. Check the workspace before retrying.")
             } finally {
                 _runtime.update { it.copy(isGeneratingApp = false) }
             }
@@ -469,6 +488,7 @@ class ForgeViewModel(
     }
 
     fun cancelAiGeneration() {
+        generationJob?.cancel()
         repository.liteRtRuntime.cancelGeneration()
         _runtime.update { it.copy(isGeneratingApp = false) }
         postStatus("Stopped AI generation")
@@ -500,6 +520,8 @@ class ForgeViewModel(
         viewModelScope.launch {
             if (_runtime.value.selectedProjectId == projectId) closeProject()
             repository.deleteProject(projectId)
+            undoStacks.remove(projectId)
+            android.webkit.WebStorage.getInstance().deleteOrigin("https://project-$projectId.invalid")
             postStatus("Deleted local project")
         }
     }
@@ -564,17 +586,32 @@ class ForgeViewModel(
         }
     }
 
-    fun buildAndSignProject(projectId: Long) {
+    fun regenerateProject(projectId: Long) {
         viewModelScope.launch {
-            val fingerprint = repository.buildAndSignProjectPqc(projectId)
+            try {
+                repository.syncProjectFiles(projectId)
+            } catch (_: java.io.IOException) {
+                postStatus("Regeneration stopped. Check free space and review the workspace.")
+                return@launch
+            }
             refreshProjectFiles(projectId)
-            postStatus("Offline Build Signed (Lamport PQC): ${fingerprint.take(16)}...")
+            postStatus("Generated sources. Edited files are preserved. Check proposals/ for alternatives.")
+        }
+    }
+
+    fun restorePreviousFile(projectId: Long, path: String, redo: Boolean = false) {
+        viewModelScope.launch {
+            if (repository.fileManager.restorePrevious(projectId, path, redo)) {
+                refreshProjectFiles(projectId)
+                postStatus("Restored previous version")
+            } else postStatus("No previous version available")
         }
     }
 
     fun selectWorkspaceFile(projectId: Long, relativePath: String) {
         viewModelScope.launch {
             val text = repository.readWorkspaceFile(projectId, relativePath)
+            if (_runtime.value.selectedProjectId != projectId) return@launch
             _runtime.update {
                 it.copy(selectedFilePath = relativePath, selectedFileContent = text)
             }
@@ -583,7 +620,13 @@ class ForgeViewModel(
 
     fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
         viewModelScope.launch {
-            repository.saveWorkspaceFile(projectId, relativePath, content)
+            try {
+                repository.saveWorkspaceFile(projectId, relativePath, content)
+            } catch (_: java.io.IOException) {
+                postStatus("Save failed. Keep this editor open and check free space.")
+                return@launch
+            }
+            if (_runtime.value.selectedProjectId != projectId) return@launch
             val files = repository.listWorkspaceFiles(projectId)
             val isHtml = relativePath == "app/index.html"
             _runtime.update {
@@ -591,6 +634,7 @@ class ForgeViewModel(
                     projectFiles = files,
                     selectedFilePath = relativePath,
                     selectedFileContent = content,
+                    htmlOwnerId = if (isHtml) projectId else it.htmlOwnerId,
                     runnableAppHtml = if (isHtml) content else it.runnableAppHtml,
                     runtimeReloadNonce = if (isHtml) it.runtimeReloadNonce + 1 else it.runtimeReloadNonce
                 )
@@ -604,6 +648,13 @@ class ForgeViewModel(
 
     fun createWorkspaceFile(projectId: Long, relativePath: String, initialContent: String) {
         if (relativePath.isBlank()) return
+        if (relativePath.startsWith("/") || relativePath.contains('\\') ||
+            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." || it.startsWith(".forge-") } ||
+            relativePath.startsWith("proposals/") ||
+            _runtime.value.projectFiles.any { it.relativePath == relativePath.trim() }) {
+            postStatus("Use an unused relative path outside proposals/.")
+            return
+        }
         saveWorkspaceFile(projectId, relativePath.trim(), initialContent)
     }
 
@@ -627,7 +678,12 @@ class ForgeViewModel(
 
     fun exportProjectZip(projectId: Long, uri: Uri) {
         viewModelScope.launch {
-            val ok = repository.exportProjectZipToUri(projectId, uri)
+            val ok = try {
+                repository.exportProjectZipToUri(projectId, uri)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                false
+            }
             postStatus(
                 if (ok) "Exported full project .zip archive (HTML5 app + Flutter + SQL)!"
                 else "ZIP export failed — check destination permissions."
@@ -662,14 +718,13 @@ class ForgeViewModel(
                     else text.take(1600) + if (text.length > 1600) "\n... (${text.length} chars total)" else ""
                 }
                 lower == "tables" -> {
-                    val tables = repository.listSqlTables()
+                    val tables = repository.previewEngine(projectId).listTables()
                     if (tables.isEmpty()) "(no user tables)"
                     else tables.joinToString("\n") { "• ${it.name} (${it.rowCount} rows)" }
                 }
                 lower.startsWith("sql ") -> {
                     val q = cmd.substring(4).trim()
-                    val res = repository.runSql(q, _runtime.value.selectedSqlDialect)
-                    refreshSqlTables()
+                    val res = repository.previewEngine(projectId).executeSql(q, _runtime.value.selectedSqlDialect)
                     if (res.isError) "SQL Error: ${res.affectedMessage}"
                     else if (res.rows.isEmpty()) res.affectedMessage
                     else buildString {
@@ -709,6 +764,8 @@ class ForgeViewModel(
         viewModelScope.launch {
             val ok = repository.liteRtRuntime.downloadCatalogModel(spec)
             if (ok) {
+                repository.markCatalogModelInstalled(spec.id, spec.fileName,
+                    (spec.expectedBytes / 1048576L).toInt(), spec.sha256Hex)
                 postStatus("Downloaded ${spec.displayName} — tap Load to run offline!")
             }
         }
@@ -734,23 +791,18 @@ class ForgeViewModel(
     }
 
     fun deleteLiteRtModel(fileName: String) {
-        repository.liteRtRuntime.deleteDownloadedModel(fileName)
         viewModelScope.launch {
-            localModels.value
-                .firstOrNull { it.localPath.substringAfterLast('/') == fileName }
-                ?.let { repository.markCatalogModelUninstalled(it) }
+            if (!repository.liteRtRuntime.deleteDownloadedModel(fileName)) {
+                postStatus("Model file could not be removed")
+                return@launch
+            }
+            repository.forgetRemovedFile(fileName)
+            postStatus("Deleted local model file $fileName")
         }
-        postStatus("Deleted local model file $fileName")
     }
 
-    fun importLiteRtModelFile(uri: Uri, displayName: String) {
-        viewModelScope.launch {
-            val file = repository.liteRtRuntime.importLocalLiteRtFile(uri, displayName)
-            if (file != null) {
-                postStatus("Imported ${file.name} — tap Load to activate on-device!")
-            }
-        }
-    }
+    fun importLiteRtModelFile(uri: Uri, displayName: String) =
+        importLocalModelUri(uri, displayName, "CODER")
 
     // --- Optional BYOK Cloud Settings (Encrypted in AndroidKeyStore Vault) ---
 
@@ -765,6 +817,7 @@ class ForgeViewModel(
             val hasKey = repository.hasByokApiKey(provider)
             _byokConfig.update {
                 it.copy(
+                    enabled = false,
                     provider = provider,
                     modelId = provider.defaultModel,
                     hasStoredKey = hasKey
@@ -774,10 +827,18 @@ class ForgeViewModel(
     }
 
     fun updateByokModelId(modelId: String) {
-        _byokConfig.update { it.copy(modelId = modelId) }
+        _byokConfig.update { it.copy(modelId = modelId, enabled = false) }
     }
 
     fun toggleByokEnabled(enabled: Boolean) {
+        if (enabled && _runtime.value.useTwoLocalModels) {
+            postStatus("Turn off two-model local builds before enabling cloud generation.")
+            return
+        }
+        if (enabled && !_byokConfig.value.hasStoredKey) {
+            postStatus("Save the key first, then enable cloud generation.")
+            return
+        }
         _byokConfig.update { it.copy(enabled = enabled) }
         postStatus(
             if (enabled) "Optional BYOK enabled (${_byokConfig.value.provider.displayName}) when no local LiteRT-LM model is loaded"
@@ -789,7 +850,7 @@ class ForgeViewModel(
         viewModelScope.launch {
             repository.saveByokApiKey(provider, rawKey)
             val hasKey = repository.hasByokApiKey(provider)
-            _byokConfig.update { it.copy(hasStoredKey = hasKey, enabled = hasKey) }
+            _byokConfig.update { if (it.provider == provider) it.copy(hasStoredKey = hasKey, enabled = false) else it }
             postStatus(
                 if (hasKey) "Encrypted ${provider.displayName} key in AndroidKeyStore Vault"
                 else "Cleared ${provider.displayName} key"
@@ -808,11 +869,13 @@ class ForgeViewModel(
         } ?: files.firstOrNull()?.relativePath.orEmpty()
         val content = if (path.isNotEmpty()) repository.readWorkspaceFile(projectId, path) else ""
         val html = repository.readRunnableAppHtml(projectId)
+        if (_runtime.value.selectedProjectId != projectId || _runtime.value.launchedAppProjectId != null) return
         _runtime.update {
             it.copy(
                 projectFiles = files,
                 selectedFilePath = path,
                 selectedFileContent = content,
+                htmlOwnerId = projectId,
                 runnableAppHtml = html,
                 runtimeReloadNonce = it.runtimeReloadNonce + 1
             )
@@ -854,7 +917,7 @@ class ForgeViewModel(
     fun switchActiveModel(model: LocalModelEntity) {
         viewModelScope.launch {
             repository.switchActiveModel(model)
-            postStatus("Switched ${model.role} runtime to ${model.name}")
+            postStatus("Selected ${model.name} for ${model.role} builds")
         }
     }
 
@@ -868,7 +931,10 @@ class ForgeViewModel(
             if (model.isInstalled) {
                 val fileName = model.localPath.substringAfterLast('/')
                 if (fileName.endsWith(".litertlm", ignoreCase = true)) {
-                    repository.liteRtRuntime.deleteDownloadedModel(fileName)
+                    if (!repository.liteRtRuntime.deleteDownloadedModel(fileName)) {
+                        postStatus("Model file could not be removed")
+                        return@launch
+                    }
                 }
                 repository.markCatalogModelUninstalled(model)
                 postStatus("Removed ${model.name} from this device")
@@ -951,11 +1017,6 @@ class ForgeViewModel(
         if (blocksToAdd.isEmpty()) return
 
         viewModelScope.launch {
-            if (report.generatedSqlDdl.isNotBlank()) {
-                repository.runSql(report.generatedSqlDdl, SqlDialect.POSTGRESQL)
-                refreshSqlTables()
-            }
-
             val existing = projects.value.firstOrNull { it.id == _runtime.value.selectedProjectId }
                 ?: projects.value.firstOrNull()
             if (existing != null) {
@@ -971,7 +1032,7 @@ class ForgeViewModel(
                 val id = repository.createProject(
                     name = primary.title,
                     description = primary.subtitle,
-                    targetStack = "Flutter + Built-in PostgreSQL & SQLite + Local AI"
+                    targetStack = "Flutter + SQLite with PostgreSQL syntax support + Local AI"
                 )
                 repository.appendBlocksToProject(id, blocksToAdd)
                 _runtime.update { it.copy(lastAppliedProjectId = id) }
@@ -1044,7 +1105,13 @@ class ForgeViewModel(
 
     fun importDocumentViaSaf(uri: Uri, fileName: String, collection: String) {
         viewModelScope.launch {
-            val text = repository.fileManager.readTextFromSafUri(uri)
+            val text = try {
+                repository.fileManager.readTextFromSafUri(uri)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                postStatus(error.message ?: "Unable to import document")
+                return@launch
+            }
             if (text.isBlank()) {
                 postStatus("Selected file was empty or unreadable.")
                 return@launch

@@ -21,9 +21,19 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
+        val repository = try {
+            appContainer.repository
+        } catch (_: IllegalStateException) {
+            setContent {
+                androidx.compose.material3.Text(
+                    "Storage unavailable. Your files have been preserved. Unlock this device and reopen the app. If this is a restored device, use the original device to export your projects."
+                )
+            }
+            return
+        }
         setContent {
             val forgeViewModel: ForgeViewModel = viewModel(
-                factory = ForgeViewModel.factory(appContainer.repository)
+                factory = ForgeViewModel.factory(repository)
             )
             ForgeLocalApp(viewModel = forgeViewModel)
         }

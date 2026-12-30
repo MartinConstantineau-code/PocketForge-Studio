@@ -1,6 +1,6 @@
 # ForgeLocal Architecture Guide
 
-ForgeLocal follows **Clean Architecture + MVVM** with manual constructor injection (`AppContainer`), keeping every engine decoupled, testable on the JVM, and strictly offline.
+ForgeLocal follows **Clean Architecture + MVVM** with manual constructor injection (`AppContainer`), keeping every engine decoupled, testable on the JVM, and local by default.
 
 ---
 
@@ -44,8 +44,8 @@ app/src/main/java/com/example/
     │   └── ForgeViewModel.kt        # Reactive StateFlows (Studio, AI, Data, Vault, ExperienceMode)
     └── screens/
         ├── StudioScreen.kt          # Calm project hub & guided quick-start templates
-        ├── StudioWorkspaceEditor.kt # No-code canvas, live runner, Flutter/SQL editor, PQC build
-        ├── ModelsAgentsScreen.kt    # Multi-model hub, custom pipelines, LoRA fine-tune lab
+        ├── StudioWorkspaceEditor.kt # No-code canvas, live runner, Flutter/SQL editor, source export
+        ├── ModelsAgentsScreen.kt    # Multi-model hub, custom pipelines, style lab
         ├── DataRagScreen.kt         # PostgreSQL/SQLite workbench & Vector RAG search
         └── SecurityVaultScreen.kt   # AES Vault, Post-Quantum Lab, Zero-Knowledge Lab
 ```
@@ -58,7 +58,7 @@ app/src/main/java/com/example/
    - Room DAOs emit `Flow<List<...>>` -> `ForgeRepository` -> `ForgeViewModel` exposes `StateFlow` -> Composables collect with `collectAsStateWithLifecycle()`.
 2. **Thread Safety**:
    - All Room queries, SQLite/PostgreSQL sandbox executions, filesystem writes, and SAF stream I/O execute on `Dispatchers.IO`.
-   - CPU-bound cryptographic operations (Ring-LWE lattice polynomial convolution, 1536-bit `BigInteger.modPow` Schnorr proofs, LoRA training epochs) run on `Dispatchers.Default`.
+   - CPU-bound cryptographic operations (Ring-LWE lattice polynomial convolution, 1536-bit `BigInteger.modPow` Schnorr proofs, style tuning) run on `Dispatchers.Default`.
 3. **Minimal-Permission Privacy**:
    - Only `INTERNET` is requested, used solely for user-initiated model downloads and optional BYOK cloud generation. No storage permissions: all file import/export uses the zero-permission Storage Access Framework.
-   - Generated apps run inside a sandboxed WebView with network loads, file access, and content access blocked; projects also export as clean Flutter/Dart + SQL source code.
+   - Generated apps run inside a sandboxed WebView with network loads, file access, and content access blocked; each project has its own database and browser origin. The bridge has no access to studio notes. See [upgrade notes](REMEDIATION.md) for legacy data and Flutter export limits.

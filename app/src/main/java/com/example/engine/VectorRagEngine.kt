@@ -55,7 +55,8 @@ class VectorRagEngine {
 
     fun embed(text: String): FloatArray {
         val vector = FloatArray(DIMENSIONS)
-        val normalized = text.lowercase().replace(Regex("[^a-z0-9\\s_-]"), " ")
+        val normalized = java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFC)
+            .replace(Regex("""[^\p{L}\p{M}\p{N}\s_-]"""), " ")
         val tokens = normalized.split(Regex("\\s+")).filter { it.length >= 2 }
         if (tokens.isEmpty()) return vector
 
@@ -111,21 +112,25 @@ class VectorRagEngine {
     ): List<RagSearchHit> {
         if (query.isBlank() || chunks.isEmpty()) return emptyList()
         val queryVec = embed(query)
-        return chunks
-            .map { chunk ->
-                val vec = deserializeVector(chunk.embeddingCsv)
-                val sim = cosineSimilarity(queryVec, vec)
-                RagSearchHit(
-                    chunkId = chunk.id,
-                    documentId = chunk.documentId,
-                    documentTitle = chunk.documentTitle,
-                    collection = chunk.collection,
-                    text = chunk.text,
-                    score = sim.coerceAtLeast(0f)
-                )
+        if (topK <= 0) return emptyList()
+        val best = java.util.PriorityQueue<RagSearchHit>(compareBy { it.score })
+        for (chunk in chunks) {
+            val vec = deserializeVector(chunk.embeddingCsv)
+            val sim = cosineSimilarity(queryVec, vec)
+            val hit = RagSearchHit(
+                chunkId = chunk.id,
+                documentId = chunk.documentId,
+                documentTitle = chunk.documentTitle,
+                collection = chunk.collection,
+                text = chunk.text,
+                score = sim.coerceAtLeast(0f)
+            )
+            if (best.size < topK || hit.score > best.peek()!!.score) {
+                if (best.size == topK) best.remove()
+                best.add(hit)
             }
-            .sortedByDescending { it.score }
-            .take(topK)
+        }
+        return best.sortedByDescending { it.score }
     }
 
     private fun accumulateFeature(vec: FloatArray, feature: String, weight: Float) {

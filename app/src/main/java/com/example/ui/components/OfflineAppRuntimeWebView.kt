@@ -48,6 +48,7 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Executes strictly on WebView's background bridge thread with parameterized local SQLite & RAG calls.
  */
 class OfflineAppJsBridge(
+    val projectId: Long,
     private val onListRecords: (tableName: String) -> String,
     private val onAddRecord: (tableName: String, title: String, tag: String, status: String) -> Long,
     private val onToggleStatus: (tableName: String, id: Long) -> String,
@@ -94,94 +95,96 @@ fun OfflineAppRuntimeWebView(
     allowParentScrollIntercept: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val injectedHtml = remember(htmlContent, darkTheme) {
-        if (darkTheme && htmlContent.contains("<body>")) {
-            htmlContent.replaceFirst("<body>", "<body class=\"dark\">")
-        } else {
-            htmlContent
-        }
-    }
-
-    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewHolder[0]?.let { wv ->
-                wv.removeJavascriptInterface("ForgeLocal")
-                wv.stopLoading()
-                wv.destroy()
+    androidx.compose.runtime.key(bridge.projectId) {
+        val injectedHtml = remember(htmlContent, darkTheme) {
+            if (darkTheme && htmlContent.contains("<body>")) {
+                htmlContent.replaceFirst("<body>", "<body class=\"dark\">")
+            } else {
+                htmlContent
             }
-            webViewHolder[0] = null
         }
-    }
 
-    AndroidView(
-        modifier = modifier.testTag("offline_app_runtime_webview"),
-        factory = { context ->
-            WebView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                settings.apply {
-                    javaScriptEnabled = true // Strictly local offline HTML with network loads blocked
-                    domStorageEnabled = true
-                    blockNetworkLoads = true
-                    blockNetworkImage = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    builtInZoomControls = false
-                    displayZoomControls = false
+        val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                webViewHolder[0]?.let { wv ->
+                    wv.removeJavascriptInterface("ForgeLocal")
+                    wv.stopLoading()
+                    wv.destroy()
                 }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        // Block all external navigations inside offline generated apps
-                        return true
+                webViewHolder[0] = null
+            }
+        }
+
+        AndroidView(
+            modifier = modifier.testTag("offline_app_runtime_webview"),
+            factory = { context ->
+                WebView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    settings.apply {
+                        javaScriptEnabled = true // Strictly local offline HTML with network loads blocked
+                        domStorageEnabled = true
+                        blockNetworkLoads = true
+                        blockNetworkImage = true
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = false
+                        builtInZoomControls = false
+                        displayZoomControls = false
                     }
-                }
-                addJavascriptInterface(bridge, "ForgeLocal")
-                if (allowParentScrollIntercept) {
-                    setOnTouchListener { v, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                                v.parent?.requestDisallowInterceptTouchEvent(true)
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            // Block all external navigations inside offline generated apps
+                            return true
                         }
-                        false
                     }
+                    addJavascriptInterface(bridge, "ForgeLocal")
+                    if (allowParentScrollIntercept) {
+                        setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                            false
+                        }
+                    }
+                    tag = reloadKey
+                    loadDataWithBaseURL(
+                        "https://project-${bridge.projectId}.invalid/",
+                        injectedHtml,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                    webViewHolder[0] = this
                 }
-                tag = reloadKey
-                loadDataWithBaseURL(
-                    "https://forgelocal.offline/",
-                    injectedHtml,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-                webViewHolder[0] = this
+            },
+            update = { webView ->
+                if (webView.tag != reloadKey) {
+                    webView.tag = reloadKey
+                    webView.loadDataWithBaseURL(
+                        "https://project-${bridge.projectId}.invalid/",
+                        injectedHtml,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                }
             }
-        },
-        update = { webView ->
-            if (webView.tag != reloadKey) {
-                webView.tag = reloadKey
-                webView.loadDataWithBaseURL(
-                    "https://forgelocal.offline/",
-                    injectedHtml,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-            }
-        }
-    )
+        )
+    }
 }
 
 /**

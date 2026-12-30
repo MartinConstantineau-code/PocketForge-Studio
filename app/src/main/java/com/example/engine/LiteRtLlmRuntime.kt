@@ -1,7 +1,6 @@
 package com.example.engine
 
 import android.content.Context
-import android.net.Uri
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -114,6 +113,7 @@ Rules:
     private val engineDispatcher = singleThreadExecutor.asCoroutineDispatcher()
     private val engineScope = CoroutineScope(SupervisorJob() + engineDispatcher)
     private val mutex = Mutex()
+    private val downloadLock = Mutex()
 
     private var engine: Engine? = null
     private var activeModelPath: String? = null
@@ -152,8 +152,16 @@ Rules:
     /**
      * Streams a `.litertlm` file from Hugging Face `litert-community` into `filesDir/litert_models/`.
      */
-    suspend fun downloadCatalogModel(spec: LiteRtModelSpec): Boolean = withContext(Dispatchers.IO) {
-        if (_state.value.downloadingModelId != null) return@withContext false
+    suspend fun downloadCatalogModel(spec: LiteRtModelSpec): Boolean {
+        if (!downloadLock.tryLock()) return false
+        return try {
+            downloadVerified(spec)
+        } finally {
+            downloadLock.unlock()
+        }
+    }
+
+    private suspend fun downloadVerified(spec: LiteRtModelSpec): Boolean = withContext(Dispatchers.IO) {
         downloadCancelled = false
         val targetFile = getModelFile(spec.fileName)
         val partFile = File(modelsDir, "${spec.fileName}.part")
@@ -226,11 +234,7 @@ Rules:
                         )
                     }
                 }
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
-                    partFile.delete()
-                }
+                check(partFile.renameTo(targetFile)) { "Cannot install verified model" }
             }
             _state.update {
                 it.copy(
@@ -270,36 +274,16 @@ Rules:
     }
 
     /**
-     * Imports a user-selected `.litertlm` file from device storage into `filesDir/litert_models/`.
+     * Releases the runtime before removing an installed model.
      */
-    suspend fun importLocalLiteRtFile(uri: Uri, displayName: String): File? = withContext(Dispatchers.IO) {
-        val cleanName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .let { if (it.endsWith(".litertlm", ignoreCase = true)) it else "$it.litertlm" }
-        val target = getModelFile(cleanName)
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                }
-            } ?: return@withContext null
+    suspend fun deleteDownloadedModel(fileName: String): Boolean = withContext(engineDispatcher) {
+        mutex.withLock {
+            require(fileName == File(fileName).name && fileName.endsWith(".litertlm", true))
+            val file = getModelFile(fileName)
+            if (activeModelPath == file.absolutePath) releaseInternal()
+            val removed = !file.exists() || file.delete()
             refreshDownloadedModels()
-            target
-        } catch (e: Exception) {
-            _state.update { it.copy(lastError = "Import failed: ${e.message}") }
-            null
-        }
-    }
-
-    fun deleteDownloadedModel(fileName: String) {
-        engineScope.launch {
-            mutex.withLock {
-                val file = getModelFile(fileName)
-                if (activeModelPath == file.absolutePath) {
-                    releaseInternal()
-                }
-                if (file.exists()) file.delete()
-                _state.update { it.copy(downloadedFiles = scanDownloadedFiles()) }
-            }
+            removed
         }
     }
 
@@ -389,9 +373,13 @@ Rules:
         prompt: String,
         appName: String,
         tableName: String,
-        existingHtml: String? = null
+        existingHtml: String? = null,
+        expectedModelId: String? = null
     ): String? = withContext(engineDispatcher) {
         mutex.withLock {
+            if (expectedModelId != null && _state.value.loadedModelId != expectedModelId) {
+                return@withContext null
+            }
             val activeEngine = engine ?: return@withContext null
             _state.update { it.copy(isGenerating = true, streamingPreview = "", lastError = null) }
             var conv: Conversation? = null
@@ -471,13 +459,13 @@ fun buildCodeGenPrompt(
     Remember: single self-contained <!DOCTYPE html>...</html> with inline CSS & JS, zero external links, responsive mobile layout, and working interactive features.
     """.trimIndent()
 } else {
-    val trimmedExisting = if (existingHtml.length > 9000) existingHtml.take(9000) else existingHtml
+    require(existingHtml.length <= 9000) { "Document exceeds safe rewrite limit" }
     """
     Update the existing offline mobile app "$appName" with this user change request:
     $userPrompt
 
     Existing HTML (update and return the COMPLETE updated <!DOCTYPE html>...</html> file):
-    $trimmedExisting
+    $existingHtml
     """.trimIndent()
 }
 
@@ -499,7 +487,7 @@ fun extractStandaloneHtml(rawOutput: String): String? {
     val extracted = if (docEnd > docStart) {
         candidate.substring(docStart, docEnd + 7)
     } else {
-        candidate.substring(docStart) + "\n</body></html>"
+        return null
     }
     // Reject trivial stubs that lack real markup
     return if (extracted.length >= 180 && extracted.contains("<body", ignoreCase = true)) {

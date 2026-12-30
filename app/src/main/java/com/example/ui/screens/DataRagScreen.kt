@@ -151,7 +151,7 @@ private fun GuidedDataAndNotesView(
 
         item {
             CalmHelperStrip(
-                title = "Built-in PostgreSQL & SQLite run quietly for you",
+                title = "SQLite with PostgreSQL syntax support",
                 message = "Tap any collection below to view or add items without writing SQL. Everything stays encrypted locally."
             )
         }
@@ -454,7 +454,7 @@ private fun SqlDialectWorkbenchTab(
     ) {
         item {
             SectionHeader(
-                title = "Built-In PostgreSQL & SQLite",
+                title = "SQLite with PostgreSQL syntax support",
                 subtitle = "Switch dialects freely • encrypted on-device persistence",
                 icon = Icons.Filled.Storage
             )

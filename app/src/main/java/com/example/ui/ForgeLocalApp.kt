@@ -157,7 +157,7 @@ fun ForgeLocalApp(viewModel: ForgeViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val fileName = resolveDisplayName(context, uri) ?: "local_model.gguf"
+            val fileName = resolveDisplayName(context, uri) ?: "custom_model.litertlm"
             viewModel.importLocalModelUri(uri, fileName, pendingImportModelRole)
         }
     }
@@ -190,9 +190,10 @@ fun ForgeLocalApp(viewModel: ForgeViewModel) {
         val launchedProject = remember(projects, runtime.launchedAppProjectId) {
             projects.firstOrNull { it.id == runtime.launchedAppProjectId }
         }
-        val appBridge = remember(viewModel) { viewModel.createOfflineAppBridge() }
 
-        if (launchedProject != null && runtime.runnableAppHtml.isNotBlank()) {
+
+        if (launchedProject != null && runtime.htmlOwnerId == launchedProject.id && runtime.runnableAppHtml.isNotBlank()) {
+            val appBridge = remember(viewModel, launchedProject.id) { viewModel.createOfflineAppBridge(launchedProject.id) }
             FullScreenGeneratedAppOverlay(
                 appName = launchedProject.name,
                 htmlContent = runtime.runnableAppHtml,

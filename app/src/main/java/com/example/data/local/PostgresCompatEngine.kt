@@ -59,7 +59,18 @@ class PostgresCompatEngine {
         }
 
         val rules = mutableListOf<String>()
-        var sql = trimmed
+        // Hide quoted data and comments before translating syntax. Restore in one pass.
+        var prefix = "__forge_literal_"
+        while (trimmed.contains(prefix)) prefix += "_"
+        val saved = mutableListOf<String>()
+        val quoted = Regex("""'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\r\n]*|/\*[\s\S]*?\*/""")
+        var sql = quoted.replace(trimmed) {
+            saved.add(it.value)
+            "${prefix}${saved.lastIndex}__"
+        }
+        fun restore(value: String) = Regex("${prefix}([0-9]+)__").replace(value) {
+            saved[it.groupValues[1].toInt()]
+        }
 
         // 3. Detect INSERT ... RETURNING * (or RETURNING cols)
         var returningTable: String? = null
@@ -135,8 +146,8 @@ class PostgresCompatEngine {
 
         return PostgresTranspileOutcome.ExecutableSql(
             originalSql = trimmed,
-            executableSql = sql,
-            returningTable = returningTable,
+            executableSql = restore(sql),
+            returningTable = returningTable?.let { restore(it).trim('"') },
             appliedRules = rules.distinct()
         )
     }

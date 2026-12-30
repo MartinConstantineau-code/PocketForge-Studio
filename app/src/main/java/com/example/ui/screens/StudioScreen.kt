@@ -261,7 +261,7 @@ fun StudioScreen(
     pendingDeleteProject?.let { project ->
         com.example.ui.components.ConfirmDeleteDialog(
             title = "Delete this app project?",
-            message = "'${project.name}' and all of its generated files will be permanently removed from this device. Entries already saved in its tables are not deleted.",
+            message = "'${project.name}' and all of its generated files will be permanently removed from this device. Private preview tables and file history will also be deleted. Legacy shared tables remain in Data.",
             onConfirm = { viewModel.deleteProject(project.id) },
             onDismiss = { pendingDeleteProject = null }
         )
@@ -360,7 +360,7 @@ private fun CalmHeroCard(
                         text = if (isGuided) {
                             "Create apps right on your phone. Private, offline, and auto-saved."
                         } else {
-                            "Flutter cross-platform codegen • Built-in PostgreSQL & SQLite • Multi-Model AI • PQC/ZKP"
+                            "Flutter cross-platform codegen • SQLite with PostgreSQL syntax support • Optional local AI • Crypto demos"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFE7ECE9)
@@ -731,7 +731,7 @@ private fun ProjectOverviewCard(
                     icon = Icons.Filled.Storage
                 )
                 StatusPill(
-                    text = if (project.pqcSignedFingerprint.isNotBlank()) "PQC Signed" else "Draft",
+                    text = "Source project",
                     color = MaterialTheme.colorScheme.tertiary,
                     icon = Icons.Filled.Security
                 )
@@ -816,9 +816,9 @@ private fun CreateProjectDialog(
     var description by remember { mutableStateOf("") }
     var startBlank by remember { mutableStateOf(false) }
     val stacks = listOf(
-        "Flutter + Built-in PostgreSQL & SQLite + Local RAG",
-        "Flutter + Local Multi-Agent + PQC Vault",
-        "Full-Stack Offline CRUD + Zero-Knowledge Auth"
+        "Flutter + SQLite with PostgreSQL syntax support + Local RAG",
+        "Flutter + local planning + encrypted studio vault",
+        "Offline CRUD with local storage"
     )
     var selectedStack by remember { mutableStateOf(stacks.first()) }
 
