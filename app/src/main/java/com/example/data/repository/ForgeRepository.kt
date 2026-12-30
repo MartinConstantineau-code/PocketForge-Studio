@@ -964,7 +964,13 @@ class ForgeRepository(
     class InjectedRestoreFault(point: String) : Exception("injected fault at $point")
 
     private fun maybeInjectFault(point: String) {
-        if (restoreFaultInjection == point) throw InjectedRestoreFault(point)
+        val active = restoreFaultInjection
+        // "during_rollback" first forces a rollback-triggering failure at the database
+        // restoration stage, then sabotages the rollback itself — the realistic shape
+        // of a rollback-path interruption.
+        if (active == point || (active == "during_rollback" && point == "midway_database_restoration")) {
+            throw InjectedRestoreFault(point)
+        }
     }
 
     suspend fun projectCountForTesting(): Int = db.projectDao().count()

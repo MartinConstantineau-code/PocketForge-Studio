@@ -325,6 +325,12 @@ class Phase41RegressionInstrumentedTest {
             val editedPath = vm.runtime.value.selectedFilePath
             kotlinx.coroutines.delay(100)
             vm.closeProject()
+            // The flush is ordered before detachment: once the editor owner clears,
+            // the draft write has completed. Wait for that signal deterministically.
+            spins = 0
+            while (vm.runtime.value.editorOwnerProjectId != null && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
             val draft = repo.loadEditorDraft(pid, editedPath)
             assertNotNull("draft must survive rapid close inside the debounce window", draft)
             assertEquals("typed-100ms-before-close", draft!!.content)
@@ -704,8 +710,17 @@ class Phase41EndToEndInstrumentedTest {
         val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
         try {
             // Pre-completion crash: no marker, backup exists, live db missing.
+            // The backup must be a REAL plaintext SQLite database — recovery restores it
+            // and migration reprocesses it.
             dbFile.parentFile?.mkdirs()
-            backup.writeBytes("SQLite format 3\u0000".toByteArray() + ByteArray(100))
+            val tmpDb = java.io.File(dbFile.parentFile, "tmp_seed.db")
+            tmpDb.delete()
+            val seed = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(tmpDb.absolutePath, null)
+            seed.execSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+            seed.execSQL("INSERT INTO t (v) VALUES ('x')")
+            seed.close()
+            tmpDb.copyTo(backup, overwrite = true)
+            tmpDb.delete()
             marker.delete()
             dbFile.delete()
             com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(
