@@ -154,6 +154,48 @@ class ExampleInstrumentedTest {
   }
 
   @Test
+  fun preEncryptionDatabaseMigratesWithDataIntact() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val dbName = "migration_test_legacy.db"
+    val dbFile = context.getDatabasePath(dbName)
+    dbFile.delete()
+    java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").delete()
+    // Build a legacy plaintext database directly (SQLite with no encryption)
+    val plain = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+    plain.execSQL("CREATE TABLE app_projects (id INTEGER PRIMARY KEY, name TEXT)")
+    plain.execSQL("INSERT INTO app_projects (id, name) VALUES (1, 'legacy project')")
+    plain.close()
+    org.junit.Assert.assertTrue(
+      com.example.data.local.LegacyDatabaseMigration.isPlaintextSqlite(dbFile)
+    )
+    val passphrase = ByteArray(32) { it.toByte() }
+    val report = com.example.data.local.LegacyDatabaseMigration
+      .migrateIfNeeded(context, passphrase, dbName)
+    org.junit.Assert.assertTrue(report.migrated)
+    org.junit.Assert.assertEquals(1L, report.rowsCopied)
+    // original preserved as backup
+    org.junit.Assert.assertTrue(java.io.File(report.backupPath!!).isFile)
+    // encrypted replacement opens only with the key and contains the row
+    org.junit.Assert.assertFalse(
+      com.example.data.local.LegacyDatabaseMigration.isPlaintextSqlite(dbFile)
+    )
+    val encrypted = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+      dbFile.absolutePath, passphrase, null,
+      net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY, null, null
+    )
+    encrypted.rawQuery("SELECT name FROM app_projects WHERE id = 1", null).use { c ->
+      org.junit.Assert.assertTrue(c.moveToFirst())
+      org.junit.Assert.assertEquals("legacy project", c.getString(0))
+    }
+    encrypted.close()
+    // re-running is a no-op (idempotent), never re-migrates or destroys
+    val second = com.example.data.local.LegacyDatabaseMigration
+      .migrateIfNeeded(context, passphrase, dbName)
+    org.junit.Assert.assertFalse(second.migrated)
+    dbFile.delete()
+  }
+
+  @Test
   fun useAppContext() {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext

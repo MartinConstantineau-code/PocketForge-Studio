@@ -1,44 +1,33 @@
 # Backup and recovery
 
-## Encrypted portable backup
+## What a portable backup is
 
-Studio tab → "Encrypted backup" → Back up. All active projects (structure, blueprints
-and files) are written into a single passphrase-encrypted file (`.pfbk`).
+A single passphrase-protected file (`.pfbk`) containing project structure — blueprint,
+files, metadata — and optionally application records (complete mode). Encryption is
+AES-256-GCM with a key derived from your passphrase. Wrong passphrases and corruption
+fail loudly; no partial data is ever produced.
 
-Container format:
+## What is deliberately NOT included
 
-```
-magic "PFBK1" | saltLen(1) | salt(16) | nonceLen(1) | nonce(12) | AES-256-GCM(zip)
-```
+- Vault secrets, API keys and provider credentials — never exported.
+- AI model files (multi-GB; re-downloadable).
+- Records typed into apps are only included in complete mode, never in the default
+  structure-only backup.
 
-- Key derivation: PBKDF2-HMAC-SHA256, 120,000 iterations, random 16-byte salt.
-- Encryption: AES-256-GCM, random 12-byte nonce. Wrong passphrases and any corruption
-  fail loudly (AEAD tag check) — never partial, never silent.
-- The zip contains a `manifest.json` with per-file SHA-256 checksums, validated at
-  restore time.
-- Nothing inside the container is plaintext. The passphrase is never stored anywhere;
-  forgetting it makes the backup unrecoverable.
+## Restore guarantees
 
-## What is and is not included
+- You preview exactly what a backup contains before committing.
+- The restored project reproduces the backed-up blueprint, files and (in complete
+  mode) records — verified by re-reading after writing.
+- Any checksum mismatch or missing file refuses the whole import.
+- Any failure mid-restore rolls back completely: no partially restored project ever
+  appears as a successful import.
+- Restoring never overwrites existing projects; duplicates get distinct names.
 
-Included: project structure, blueprints, generated and user-authored project files.
+## Database migration (pre-encryption installs)
 
-Excluded by design: vault secrets, BYOK keys, AI model files, user data records
-(the contents of app tables), editor drafts, file history. A backup is portable
-structure, not a clone of private data.
-
-## Restore behavior
-
-- Every entry is imported as a **new** project. Existing projects are never overwritten.
-- Entries with checksum mismatches are skipped and reported.
-- A wrong passphrase produces a clear error, not an empty import.
-
-## Other recovery mechanisms
-
-| What | How |
-| --- | --- |
-| Undo a file save | Editor → "Restore previous saved version" (per-file history, 20 revisions) |
-| Undo a regeneration | Files & Build tab → "Undo last regeneration" (snapshot rollback) |
-| Undo an AI edit | One-Tap Undo after any AI refinement |
-| Interrupted regeneration | Recovered automatically at next app start via the journal |
-| Crashed editor with unsaved work | Draft is recovered automatically with a visible indicator |
+Installations from before database encryption are migrated automatically and
+recoverably on first launch: the plaintext original is preserved as a backup file,
+the encrypted replacement is validated table-by-table before activation, and an
+interrupted migration resumes safely on the next launch. If the migration cannot
+complete, the original database is untouched and the error says exactly where it is.

@@ -121,7 +121,11 @@ class UserSqlEngine(
     }
 
     private val passphrase: ByteArray? = if (sqlcipherAvailable) {
-        DatabasePassphraseProvider.getOrCreatePassphrase(context)
+        DatabasePassphraseProvider.getOrCreatePassphrase(context).also { raw ->
+            // Pre-encryption installations: migrate this sandbox/preview database
+            // recoverably before any helper opens it.
+            LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, raw, databaseName)
+        }
     } else {
         null
     }

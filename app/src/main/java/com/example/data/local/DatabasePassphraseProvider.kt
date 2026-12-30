@@ -36,9 +36,19 @@ object DatabasePassphraseProvider {
                 )
             }
         }
-        check(storedCipher == null && storedIv == null &&
-            !context.getDatabasePath("forgelocal_encrypted_studio.db").exists()) {
-            "Missing key metadata. Existing data preserved."
+        if (storedCipher != null || storedIv != null) {
+            throw IllegalStateException("Incomplete key metadata. Existing data preserved.")
+        }
+        // A pre-existing database is legitimate exactly when it is a pre-encryption
+        // plaintext database: the recoverable migration in LegacyDatabaseMigration will
+        // convert it before first use. An encrypted database without key metadata is
+        // unrecoverable and must fail loudly rather than be replaced.
+        val dbFile = context.getDatabasePath("forgelocal_encrypted_studio.db")
+        if (dbFile.exists() && !LegacyDatabaseMigration.isPlaintextSqlite(dbFile)) {
+            throw IllegalStateException(
+                "The database exists in encrypted form but its key metadata is missing. " +
+                    "Existing data preserved; no replacement was made."
+            )
         }
         val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val encrypted = crypto.encrypt(Base64.encodeToString(raw, Base64.NO_WRAP))

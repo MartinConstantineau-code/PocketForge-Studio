@@ -43,3 +43,20 @@ The rules this codebase follows, and where each is enforced.
 ## Known limits
 
 See KNOWN_LIMITATIONS.md for the honest list.
+
+## Phase 4 additions
+
+- **Editor session isolation**: drafts and saves are bound to (project, path) with
+  session tokens; cross-project overwrite is structurally impossible.
+- **Backup restoration integrity**: blueprints restored byte-for-byte, validation gate
+  on checksums, post-write verification, full rollback on failure.
+- **Persistence failure states**: a failed or malformed read never authorizes overwrite
+  of stored records in generated applications.
+- **Migration safety**: pre-encryption plaintext databases migrate recoverably with the
+  original preserved; an encrypted database with lost keys fails loudly rather than
+  being replaced by an empty one.
+- **Retry dedupe**: stable operation ids; retried operations never duplicate or
+  double-apply.
+- **Deletion lifecycle**: writes blocked for pending-deletion projects; interrupted
+  deletions resume at startup.
+

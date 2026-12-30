@@ -335,9 +335,9 @@ object IncrementalAiEditor {
         val bodyClose = lower.lastIndexOf("</body>")
         if (doctype < 0 || htmlOpen < 0 || htmlClose < 0 || bodyOpen < 0 || bodyClose < 0) return false
         if (!(doctype < htmlOpen && htmlOpen < bodyOpen && bodyOpen < bodyClose && bodyClose < htmlClose)) return false
-        if (Regex("<html[\s>]").findAll(lower).count() != 1) return false
+        if (Regex("<html[\\s>]").findAll(lower).count() != 1) return false
         if (Regex("</html>").findAll(lower).count() != 1) return false
-        if (Regex("<body[\s>]").findAll(lower).count() != 1) return false
+        if (Regex("<body[\\s>]").findAll(lower).count() != 1) return false
         return true
     }
 
@@ -351,8 +351,8 @@ object IncrementalAiEditor {
         val tail = lower.substringAfterLast("</html>").trim()
         if (tail.isNotEmpty()) return true
         fun count(re: Regex) = re.findAll(lower).count()
-        if (count(Regex("<script[\s>]")) != count(Regex("</script>"))) return true
-        if (count(Regex("<style[\s>]")) != count(Regex("</style>"))) return true
+        if (count(Regex("<script[\\s>]")) != count(Regex("</script>"))) return true
+        if (count(Regex("<style[\\s>]")) != count(Regex("</style>"))) return true
         return false
     }
 
