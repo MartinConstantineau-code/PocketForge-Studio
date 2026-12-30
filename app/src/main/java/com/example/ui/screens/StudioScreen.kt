@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -92,6 +93,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
 import com.example.ui.components.rememberVoicePromptTrigger
 import com.example.ui.viewmodel.ExperienceMode
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.ui.viewmodel.ForgeViewModel
 import com.example.ui.viewmodel.WorkspaceRuntimeState
 
@@ -124,6 +127,22 @@ fun StudioScreen(
 
     var pendingDeleteProject by remember { mutableStateOf<com.example.data.local.AppProjectEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var backupMode by remember { mutableStateOf<String?>(null) } // "export" or "restore"
+    var pendingBackupPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    val backupCreateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val pw = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri != null && pw != null) viewModel.exportEncryptedBackup(pw, uri)
+    }
+    val backupOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pw = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri != null && pw != null) viewModel.restoreEncryptedBackup(pw, uri)
+    }
     val installedModelCount = remember(models) { models.count { it.isInstalled } }
     val liteRtState by viewModel.liteRtState.collectAsStateWithLifecycle()
     val byokConfig by viewModel.byokConfig.collectAsStateWithLifecycle()
@@ -176,6 +195,27 @@ fun StudioScreen(
                     viewModel.generateAppFromPrompt(prompt = "$title: $desc", explicitName = title)
                 }
             )
+        }
+
+        item {
+            StudioCard {
+                Text("Encrypted backup", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Save all your apps into one passphrase-encrypted file you can move between devices. Secrets, AI models and app records stay on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { backupMode = "export" },
+                        modifier = Modifier.testTag("backup_export_button")
+                    ) { Text("Back up") }
+                    OutlinedButton(
+                        onClick = { backupMode = "restore" },
+                        modifier = Modifier.testTag("backup_restore_button")
+                    ) { Text("Restore") }
+                }
+            }
         }
 
         item {
@@ -265,6 +305,55 @@ fun StudioScreen(
             onConfirm = { viewModel.deleteProject(project.id) },
             onDismiss = { pendingDeleteProject = null }
         )
+
+    if (backupMode != null) {
+        var passphrase by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { backupMode = null },
+            title = { Text(if (backupMode == "export") "Choose a backup passphrase" else "Enter the backup passphrase") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (backupMode == "export") {
+                        Text("This passphrase encrypts the backup. It is never stored — if you forget it, the backup cannot be opened.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Passphrase") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.testTag("backup_passphrase_input")
+                    )
+                    if (backupMode == "export") {
+                        OutlinedTextField(
+                            value = confirm,
+                            onValueChange = { confirm = it },
+                            label = { Text("Repeat passphrase") },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphrase.length >= 8 && (backupMode != "export" || passphrase == confirm),
+                    onClick = {
+                        pendingBackupPassphrase = passphrase.toCharArray()
+                        if (backupMode == "export") {
+                            backupCreateLauncher.launch("pocketforge-backup.pfbk")
+                        } else {
+                            backupOpenLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        }
+                        backupMode = null
+                    },
+                    modifier = Modifier.testTag("backup_passphrase_confirm")
+                ) { Text(if (backupMode == "export") "Encrypt and save" else "Decrypt and restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupMode = null }) { Text("Cancel") }
+            }
+        )
+    }
     }
 
     if (showCreateDialog) {

@@ -907,6 +907,33 @@ class ForgeViewModel(
         }
     }
 
+    fun exportEncryptedBackup(passphrase: CharArray, uri: Uri) {
+        viewModelScope.launch {
+            val ok = repository.exportEncryptedBackup(passphrase, uri)
+            passphrase.fill('\u0000')
+            postStatus(
+                if (ok) "Encrypted backup saved. Keep your passphrase safe — it is never stored."
+                else "Backup failed — check destination permissions and that projects exist."
+            )
+        }
+    }
+
+    fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri) {
+        viewModelScope.launch {
+            val report = repository.restoreEncryptedBackup(passphrase, uri)
+            passphrase.fill('\u0000')
+            postStatus(
+                when {
+                    report.errors.isNotEmpty() && report.restoredProjects == 0 ->
+                        "Restore failed: ${report.errors.first()}"
+                    report.errors.isNotEmpty() ->
+                        "Restored ${report.restoredProjects} app(s); some entries were skipped: ${report.errors.first()}"
+                    else -> "Restored ${report.restoredProjects} app(s) from the encrypted backup."
+                }
+            )
+        }
+    }
+
     fun runWorkspaceConsoleCommand(projectId: Long, rawCommand: String) {
         val cmd = rawCommand.trim()
         if (cmd.isBlank()) return
