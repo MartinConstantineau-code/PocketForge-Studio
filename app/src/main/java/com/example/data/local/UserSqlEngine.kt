@@ -1071,6 +1071,7 @@ class UserSqlEngine(
         json.beginArray()
         while (json.hasNext()) {
             json.beginArray()
+            stmt.clearBindings()
             var idx = 1
             while (json.hasNext()) {
                 when (json.peek()) {
