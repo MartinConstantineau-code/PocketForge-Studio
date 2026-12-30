@@ -940,6 +940,11 @@ class ForgeRepository(
      * rollback: remove the row, workspace, preview database and journal entry.
      * Returns the names of the interrupted projects that were cleaned up.
      */
+    /** Test hook: place a project row into a given restoration lifecycle state. */
+    suspend fun setRestoreStateForTesting(projectId: Long, state: String) {
+        db.projectDao().updateRestoreState(projectId, state)
+    }
+
     suspend fun resumeInterruptedRestores(): List<String> = withContext(Dispatchers.IO) {
         val resumedNames = mutableListOf<String>()
         val journalCorrupt = restoreJournal.isCorrupt()
