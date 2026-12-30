@@ -913,7 +913,7 @@ private fun FlutterCodeEditorTab(
                     )
                     if (hasUnsaved) {
                         StatusPill(
-                            text = if (runtime.editorDraftRecovered) "Draft recovered" else "Unsaved draft",
+                            text = stringResource(if (runtime.editorDraftRecovered) R.string.editor_draft_recovered else R.string.editor_unsaved_draft),
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
@@ -924,11 +924,11 @@ private fun FlutterCodeEditorTab(
                         Button(
                             onClick = { viewModel.acceptProposal(projectId, runtime.selectedFilePath) },
                             modifier = Modifier.testTag("accept_proposal_button")
-                        ) { Text("Accept") }
+                        ) { Text(stringResource(R.string.proposal_accept)) }
                         OutlinedButton(
                             onClick = { viewModel.rejectProposal(projectId, runtime.selectedFilePath) },
                             modifier = Modifier.testTag("reject_proposal_button")
-                        ) { Text("Reject") }
+                        ) { Text(stringResource(R.string.proposal_reject)) }
                     }
                 } else {
                     Button(
@@ -939,7 +939,7 @@ private fun FlutterCodeEditorTab(
                     ) {
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save File")
+                        Text(stringResource(R.string.editor_save_file))
                     }
                 }
             }
@@ -948,14 +948,14 @@ private fun FlutterCodeEditorTab(
         item {
             if (runtime.editorDraftConflicted) {
                 Text(
-                    "The saved file changed since this draft was started. Saving will overwrite those changes; discarding keeps them.",
+                    stringResource(R.string.editor_conflict_warning),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
             if (runtime.editorDraftRecovered) {
                 Text(
-                    "Recovered unsaved edits from a previous session.",
+                    stringResource(R.string.editor_recovered_notice),
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -963,26 +963,26 @@ private fun FlutterCodeEditorTab(
                 OutlinedButton(
                     enabled = hasUnsaved,
                     onClick = { viewModel.discardEditorDraft(projectId) }
-                ) { Text("Discard edits") }
+                ) { Text(stringResource(R.string.editor_discard_edits)) }
                 OutlinedButton(
                     enabled = runtime.editorCanUndo,
                     onClick = { viewModel.undoEditorChange(projectId) },
                     modifier = Modifier.testTag("editor_undo_button")
-                ) { Text("Undo") }
+                ) { Text(stringResource(R.string.editor_undo)) }
                 OutlinedButton(
                     enabled = runtime.editorCanRedo,
                     onClick = { viewModel.redoEditorChange(projectId) },
                     modifier = Modifier.testTag("editor_redo_button")
-                ) { Text("Redo") }
+                ) { Text(stringResource(R.string.editor_redo)) }
             }
             OutlinedButton(
                 enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
                 onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath) }
-            ) { Text("Restore previous saved version") }
+            ) { Text(stringResource(R.string.editor_restore_previous)) }
             OutlinedButton(
                 enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
                 onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath, redo = true) }
-            ) { Text("Redo restore") }
+            ) { Text(stringResource(R.string.editor_redo_restore)) }
             OutlinedTextField(
                 value = editorText,
                 readOnly = runtime.selectedFilePath.startsWith("proposals/"),
@@ -1024,10 +1024,10 @@ private fun FilesAndBuildTab(
                 OutlinedButton(
                     onClick = { viewModel.rollbackRegeneration(project.id) },
                     modifier = Modifier.testTag("rollback_regeneration_button")
-                ) { Text("Undo last regeneration") }
+                ) { Text(stringResource(R.string.regen_undo_button)) }
                 if (runtime.appRuntimeOutdated) {
                     Text(
-                        "This app's save layer predates the reliability fix: failed saves can be reported as successful. Tap Regenerate once to upgrade it — your hand-edits are preserved as proposals.",
+                        stringResource(R.string.regen_upgrade_notice),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )

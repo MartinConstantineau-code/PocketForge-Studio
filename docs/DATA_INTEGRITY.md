@@ -1,0 +1,45 @@
+# Data integrity
+
+The rules this codebase follows, and where each is enforced.
+
+## Never silently discard user data
+
+- Generated apps report save success only after the database confirms the write
+  (`SqlOpResult` contract, `addRecordV2` bridge methods, `forge_persistence.js`).
+  Failures show a retryable error banner; form input is cleared only on confirmed
+  success.
+- Editor drafts are written atomically (tmp + rename) and survive process death.
+- Rejected regeneration proposals are archived in file history, not deleted.
+- Unsupported functionality in exports is always disclosed in
+  `forge/compatibility_report.md` and surfaced in the UI.
+
+## Never report success before confirming it
+
+- `deleteProject` verifies the absence of the preview database file, workspace tree,
+  history, generation state, snapshots, staging and drafts before removing the project
+  row. Failure leaves the project in `deletion_incomplete` with the exact unverified
+  steps; the UI says so and offers retry.
+- Backup restore validates the manifest checksums and AEAD tag before importing
+  anything; wrong passphrases and corruption are loud errors.
+
+## Regeneration integrity
+
+- Regeneration is staged: the complete resulting tree is built in a staging area and
+  activated through a journaled two-rename swap. An interruption mid-swap is recovered
+  at startup (original tree restored or activation completed).
+- The pre-regeneration tree is kept as a snapshot (last 3). Undo restores it.
+- Ownership classification (`generator_owned` / `user_authored` / `pending_alternative`)
+  is recorded in a versioned manifest outside the editable tree. User-modified generated
+  files are never overwritten: new output becomes a proposal.
+
+## Editor integrity
+
+- Per project+file drafts, debounced 800 ms autosave, atomic writes, retention pruning
+  (30 days / 40 files per project).
+- Conflict detection: a draft records the hash of the file it was based on; if the
+  committed file changed since, the editor warns before overwriting.
+- Undo/redo is bounded and grouped by typing pauses.
+
+## Known limits
+
+See KNOWN_LIMITATIONS.md for the honest list.

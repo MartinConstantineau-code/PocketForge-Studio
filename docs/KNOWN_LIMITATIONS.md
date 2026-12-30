@@ -1,0 +1,29 @@
+# Known limitations
+
+Honest list, as of the Phase 3 hardening.
+
+1. **No migration from the pre-encryption database.** The first install after the
+   SQLCipher change starts fresh. Pre-release only.
+2. **Generated Flutter native sources are scaffolding.** The exported `lib/main.dart`
+   compiles (CI-verified) and renders the UI blocks, but data persistence wiring
+   (sqflite) is the developer's step. The HTML runner is the faithful export.
+3. **Incremental AI editing depends on model discipline.** Small on-device models may
+   ignore the patch format; invalid output is rejected safely (source untouched), but
+   large-document edits may simply fail more often with weaker models. Undo always works.
+4. **Section splitting is heuristic HTML scanning**, not a full parser. Valid generated
+   documents section correctly (tested to 100k chars); pathological hand-written HTML
+   falls back to whole-document editing.
+5. **PostgreSQL mode is a compatibility layer** over SQLite for learning/simple DDL,
+   not a real PostgreSQL server. See POSTGRES_AND_SQL_DIALECTS.md.
+6. **PQC/ZKP features are educational experiments** with non-standard parameters —
+   not real post-quantum protection. Labeled "(Lab)".
+7. **LoRA tuning is a word-weight experiment**, not neural fine-tuning.
+8. **Backups exclude records.** Restoring a backup recreates app structure, not the
+   data users typed into apps. Documented in BACKUP_AND_RECOVERY.md.
+9. **Rollback keeps 3 snapshots** per project; deeper history is per-file only.
+10. **In the small embedded preview**, dense generated apps can overlap their bottom
+    navigation; the full-screen layout is fine. Cosmetic.
+11. **Accessibility and French localization are partial** — the infrastructure and key
+    flows are covered, but not yet every string in the app.
+12. **No release signing config in the repo** — release builds need the founder's
+    local keystore. Debug builds are reproducible.
