@@ -81,7 +81,7 @@ fun SecurityVaultScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("AES Vault", "Post-Quantum", "Zero-Knowledge")
+    val tabs = listOf("AES Vault", "Post-Quantum (Lab)", "Zero-Knowledge (Lab)")
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(
@@ -118,6 +118,7 @@ private fun GuidedPrivacyShieldView(
     viewModel: ForgeViewModel
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var pendingDeleteSecret by remember { mutableStateOf<VaultSecretEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -134,18 +135,18 @@ private fun GuidedPrivacyShieldView(
 
         item {
             CalmHelperStrip(
-                title = "You are completely offline and protected",
-                message = "No cloud servers, no tracking, and no setup required. Hardware encryption, future-proof post-quantum locks, and private zero-knowledge checks run quietly for you."
+                title = "Your data stays on this device",
+                message = "No cloud account or setup is required. Your projects and notes are stored in an encrypted database on this phone, and the app only uses the internet when you choose to download a model or add your own cloud key."
             )
         }
 
         item {
             StudioCard(accentColor = MaterialTheme.colorScheme.primary) {
                 Text("Automatic Protections Active", style = MaterialTheme.typography.titleMedium)
-                ProtectionRow("100% Offline Storage", "Your apps and notes never leave this device")
-                ProtectionRow("Hardware AES-256 Lock", "Protected by your phone's secure keystore")
-                ProtectionRow("Future-Proof Quantum Lock", "Post-quantum hybrid encryption ready")
-                ProtectionRow("Zero-Knowledge Privacy", "Verify ownership without ever sharing secrets")
+                ProtectionRow("Encrypted Local Database", "Projects, notes, and secrets are stored in a SQLCipher-encrypted database on this device")
+                ProtectionRow("AES-256 Keystore Lock", "Vault secrets are additionally encrypted with your phone's secure keystore")
+                ProtectionRow("Offline-First by Default", "Internet is only used when you download a model or enable your own cloud key")
+                ProtectionRow("Research Crypto Lab", "Post-quantum and zero-knowledge experiments are learning demos, not certified protection")
                 Button(
                     onClick = { viewModel.runGuidedPrivacyCheck() },
                     shape = RoundedCornerShape(16.dp),
@@ -230,7 +231,7 @@ private fun GuidedPrivacyShieldView(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        IconButton(onClick = { viewModel.deleteSecret(secret.id) }) {
+                        IconButton(onClick = { pendingDeleteSecret = secret }) {
                             Icon(
                                 imageVector = Icons.Filled.Delete,
                                 contentDescription = "Delete ${secret.label}",
@@ -253,6 +254,15 @@ private fun GuidedPrivacyShieldView(
                 Text("Open Technical Mode", style = MaterialTheme.typography.labelLarge)
             }
         }
+    }
+
+    pendingDeleteSecret?.let { secret ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this locked note?",
+            message = "'${secret.label}' will be permanently removed from your encrypted vault. This cannot be undone.",
+            onConfirm = { viewModel.deleteSecret(secret.id) },
+            onDismiss = { pendingDeleteSecret = null }
+        )
     }
 
     if (showAddDialog) {
@@ -292,6 +302,7 @@ private fun EncryptedVaultTab(
     viewModel: ForgeViewModel
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var pendingDeleteSecret by remember { mutableStateOf<VaultSecretEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -366,7 +377,7 @@ private fun EncryptedVaultTab(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        IconButton(onClick = { viewModel.deleteSecret(secret.id) }) {
+                        IconButton(onClick = { pendingDeleteSecret = secret }) {
                             Icon(
                                 imageVector = Icons.Filled.Delete,
                                 contentDescription = "Delete secret ${secret.label}",
@@ -381,6 +392,15 @@ private fun EncryptedVaultTab(
                 )
             }
         }
+    }
+
+    pendingDeleteSecret?.let { secret ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this locked note?",
+            message = "'${secret.label}' will be permanently removed from your encrypted vault. This cannot be undone.",
+            onConfirm = { viewModel.deleteSecret(secret.id) },
+            onDismiss = { pendingDeleteSecret = null }
+        )
     }
 
     if (showAddDialog) {

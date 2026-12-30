@@ -1,6 +1,6 @@
-# Built-In PostgreSQL Compatibility & Local SQL Engine
+# PostgreSQL-Inspired Compatibility & Local SQL Engine
 
-ForgeLocal supports **both built-in PostgreSQL syntax and native SQLite** 100% offline on your Android device, plus `pgvector`-style semantic retrieval.
+ForgeLocal lets you write **PostgreSQL-flavored SQL and native SQLite** offline on your Android device. The `PostgresCompatEngine` is a compatibility layer that translates PostgreSQL syntax onto local SQLite — it is not a real PostgreSQL server and does not implement the full PostgreSQL feature set.
 
 ---
 

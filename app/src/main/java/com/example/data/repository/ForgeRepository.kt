@@ -71,14 +71,14 @@ class ForgeRepository(
         if (db.projectDao().count() == 0) {
             val starterBlueprint = AppBlueprint(
                 appTitle = "FieldOps Offline",
-                subtitle = "Zero-cloud Flutter + SQLite + Local RAG mobile app",
+                subtitle = "Offline-first Flutter + SQLite + local RAG mobile app",
                 blocks = listOf(
                     UiBlock("blk_hero", UiBlockType.HERO, "FieldOps Offline", "Autonomous full-stack app running locally with Flutter export"),
                     UiBlock("blk_kpi", UiBlockType.METRIC_ROW, "Local Node Telemetry", "SQLite 100% Local • AES-256-GCM • PQC Ready"),
                     UiBlock("blk_form", UiBlockType.SQL_FORM, "Log Field Task", "Persists directly into local SQLite `tasks` table", boundTable = "tasks"),
                     UiBlock("blk_list", UiBlockType.SQL_LIST, "Active Local Tasks", "Live reactive query from sandboxed SQLite", boundTable = "tasks"),
                     UiBlock("blk_rag", UiBlockType.LOCAL_AI_PANEL, "On-Device RAG Copilot", "Queries local vector chunks offline", boundCollection = "architecture"),
-                    UiBlock("blk_sec", UiBlockType.PQC_ZKP_BADGE, "Post-Quantum & ZKP Seal", "Ring-LWE KEM + Schnorr NIZKP verification")
+                    UiBlock("blk_sec", UiBlockType.PQC_ZKP_BADGE, "Privacy & Encryption", "SQLCipher-encrypted local storage with AES-256 keystore vault")
                 )
             )
             val id = db.projectDao().insert(
@@ -87,9 +87,9 @@ class ForgeRepository(
                     description = "Full-stack offline task & knowledge app with Flutter cross-platform codegen, local SQLite, RAG search, and PQC signing.",
                     targetStack = "Flutter (Android/iOS/Desktop) + SQLite + Local RAG",
                     blueprintJson = BlueprintCodec.toJson(starterBlueprint),
-                    primaryModelId = "model_gemma3_2b",
-                    coderModelId = "model_qwen25_coder_3b",
-                    embedModelId = "model_bge_small_v15",
+                    primaryModelId = "litert_gemma4_e2b",
+                    coderModelId = "litert_qwen3_0_6b",
+                    embedModelId = "",
                     ragCollection = "architecture",
                     pqcSignedFingerprint = pqcEngine.signArtifactHashBased(starterBlueprint.appTitle).publicKeyFingerprint,
                     zkpEnabled = true
@@ -101,7 +101,7 @@ class ForgeRepository(
             ingestDocument(
                 title = "ForgeLocal Offline Architecture Spec",
                 collection = "architecture",
-                content = "ForgeLocal executes entirely on-device with zero cloud reliance. Persistent state uses local SQLite via Room and a dedicated user SQL sandbox. Cross-platform delivery generates modular Flutter Dart packages alongside SQL schemas. All local secrets use hardware-backed Android Keystore AES-256-GCM combined with Ring-LWE post-quantum key encapsulation and Schnorr zero-knowledge proofs."
+                content = "ForgeLocal is offline-first: all core features run on-device with no cloud account. Persistent state uses a SQLCipher-encrypted local database and a dedicated user SQL sandbox. Cross-platform delivery generates modular Flutter Dart packages alongside SQL schemas. Vault secrets are additionally encrypted with the Android Keystore AES-256-GCM key. The post-quantum and zero-knowledge modules are experimental learning demos."
             )
             ingestDocument(
                 title = "Multi-Model Routing Best Practices",
@@ -189,9 +189,9 @@ class ForgeRepository(
                 blocks = starterBlocks
             )
             val models = db.localModelDao().getAllSnapshot()
-            val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "model_gemma3_2b"
-            val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "model_qwen25_coder_3b"
-            val embedId = models.firstOrNull { it.role == "EMBEDDING" && it.isActiveForRole }?.id ?: "model_bge_small_v15"
+            val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "litert_gemma4_e2b"
+            val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "litert_qwen3_0_6b"
+            val embedId = models.firstOrNull { it.role == "EMBEDDING" && it.isActiveForRole }?.id ?: ""
 
             val newId = db.projectDao().insert(
                 AppProjectEntity(
@@ -291,7 +291,7 @@ class ForgeRepository(
                 id = "blk_sec",
                 type = UiBlockType.PQC_ZKP_BADGE,
                 title = "Private & Encrypted",
-                subtitle = "Hardware AES-256-GCM + Post-Quantum"
+                subtitle = "SQLCipher-encrypted storage + AES-256 keystore vault"
             )
         )
     }
@@ -333,9 +333,9 @@ class ForgeRepository(
             sqlEngine.executeSql(plan.sqlDdl, SqlDialect.POSTGRESQL)
         }
 
-        val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "model_gemma3_2b"
-        val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "model_qwen25_coder_3b"
-        val embedId = models.firstOrNull { it.role == "EMBEDDING" && it.isActiveForRole }?.id ?: "model_bge_small_v15"
+        val archId = models.firstOrNull { it.role == "ARCHITECT" && it.isActiveForRole }?.id ?: "litert_gemma4_e2b"
+        val coderId = models.firstOrNull { it.role == "CODER" && it.isActiveForRole }?.id ?: "litert_qwen3_0_6b"
+        val embedId = models.firstOrNull { it.role == "EMBEDDING" && it.isActiveForRole }?.id ?: ""
 
         val newId = db.projectDao().insert(
             AppProjectEntity(
@@ -557,45 +557,22 @@ class ForgeRepository(
         db.localModelDao().setActiveModel(model.id)
     }
 
-    suspend fun registerLocalModel(
-        name: String,
-        family: String,
-        role: String,
-        format: String,
-        quantization: String,
-        parameterSize: String,
-        fileSizeMb: Int,
-        localPath: String
-    ) = withContext(Dispatchers.IO) {
-        val id = "custom_${System.currentTimeMillis()}"
-        val checksum = cryptoEngine.sha256Hex("$name|$localPath|$fileSizeMb").take(24)
-        db.localModelDao().insert(
-            LocalModelEntity(
-                id = id,
-                name = name,
-                family = family,
-                role = role,
-                format = format,
-                quantization = quantization,
-                parameterSize = parameterSize,
-                fileSizeMb = fileSizeMb,
-                localPath = localPath,
-                sha256 = checksum,
-                isInstalled = true,
-                isActiveForRole = false,
-                engineType = when (format) {
-                    "LITERT" -> "LITERT_NPU"
-                    "ONNX" -> "ONNX_CPU"
-                    else -> "LLAMA_CPP_READY"
-                }
-            )
-        )
-    }
-
+    /**
+     * Imports a user-picked model file. Only `.litertlm`/LiteRT files are accepted because they
+     * are the only format the app's runtime can genuinely execute today — GGUF/ONNX files are
+     * rejected rather than registered as pretend-runnable models.
+     */
     suspend fun importModelFileViaSaf(uri: Uri, displayName: String, role: String): LocalModelEntity =
         withContext(Dispatchers.IO) {
             val artifact = fileManager.importModelFromSafUri(uri, displayName)
             val format = artifact.detectedFormat
+            if (format != "LITERT" && format != "LITERTLM") {
+                java.io.File(artifact.localPath).delete()
+                throw IllegalArgumentException(
+                    "Only .litertlm models can run on this device right now. " +
+                        "GGUF and ONNX files are not supported by the built-in runtime."
+                )
+            }
             val id = "imported_${System.currentTimeMillis()}"
             val entity = LocalModelEntity(
                 id = id,
@@ -610,22 +587,24 @@ class ForgeRepository(
                 sha256 = artifact.sha256Hex.take(24),
                 isInstalled = true,
                 isActiveForRole = false,
-                engineType = when (format) {
-                    "LITERT" -> "LITERT_NPU"
-                    "ONNX" -> "ONNX_CPU"
-                    else -> "LLAMA_CPP_READY"
-                }
+                engineType = "LITERT_LM"
             )
             db.localModelDao().insert(entity)
             entity
         }
 
-    suspend fun toggleCatalogModelInstall(model: LocalModelEntity) = withContext(Dispatchers.IO) {
-        val nextInstalled = !model.isInstalled
-        val path = if (nextInstalled) "local_models/${model.id}.${model.format.lowercase()}" else ""
-        val hash = if (nextInstalled) cryptoEngine.sha256Hex(model.id).take(24) else ""
-        db.localModelDao().updateInstallStatus(model.id, nextInstalled, path, hash)
-        if (!nextInstalled && model.isActiveForRole) {
+    /**
+     * Marks a catalog model installed only after its bytes genuinely exist on device
+     * (verified download or import). The path, size, and checksum come from the real file.
+     */
+    suspend fun markCatalogModelInstalled(modelId: String, localPath: String, sizeMb: Int, sha256Hex: String) =
+        withContext(Dispatchers.IO) {
+            db.localModelDao().updateInstallStatus(modelId, true, localPath, sha256Hex.take(24))
+        }
+
+    suspend fun markCatalogModelUninstalled(model: LocalModelEntity) = withContext(Dispatchers.IO) {
+        db.localModelDao().updateInstallStatus(model.id, false, "", "")
+        if (model.isActiveForRole) {
             // Auto-promote another installed model for this role if available so no role breaks
             val fallback = db.localModelDao().getAllSnapshot()
                 .firstOrNull { it.role == model.role && it.isInstalled && it.id != model.id }
@@ -875,108 +854,46 @@ class ForgeRepository(
 
     fun generateLatticeKeyPair(): LatticeKeyPair = pqcEngine.generateLatticeKeyPair()
 
+    /**
+     * Catalog of models the app can genuinely run today: `.litertlm` files executed by the
+     * LiteRT-LM runtime. Nothing is pre-installed or faked — entries start uninstalled with
+     * no local path or checksum, and only become installed after a verified download or a
+     * real user file import.
+     */
     private fun defaultLocalModels(): List<LocalModelEntity> = listOf(
         LocalModelEntity(
-            id = "model_gemma3_2b",
-            name = "Gemma 3 2B Instruct",
+            id = "litert_gemma4_e2b",
+            name = "Gemma 4 E2B Instruct",
             family = "Gemma",
             role = "ARCHITECT",
-            format = "LITERT",
-            quantization = "INT4_NPU",
-            parameterSize = "2.6B",
-            fileSizeMb = 1480,
-            localPath = "local_models/gemma3_2b_int4.litert",
-            sha256 = "8f4c19a0b3e2d76109e2a4c1",
-            isInstalled = true,
+            format = "LITERTLM",
+            quantization = "INT4",
+            parameterSize = "2B eff.",
+            fileSizeMb = 2366,
+            localPath = "",
+            sha256 = "",
+            isInstalled = false,
             isActiveForRole = true,
-            engineType = "LITERT_NPU",
+            engineType = "LITERT_LM",
             contextLength = 8192,
             threads = 4
         ),
         LocalModelEntity(
-            id = "model_qwen25_coder_3b",
-            name = "Qwen 2.5 Coder 3B",
+            id = "litert_qwen3_0_6b",
+            name = "Qwen3 0.6B (Fast)",
             family = "Qwen",
             role = "CODER",
-            format = "GGUF",
-            quantization = "Q4_K_M",
-            parameterSize = "3.1B",
-            fileSizeMb = 1920,
-            localPath = "local_models/qwen25_coder_3b_q4km.gguf",
-            sha256 = "c19e04fb778132aa90e53d10",
-            isInstalled = true,
+            format = "LITERTLM",
+            quantization = "INT4",
+            parameterSize = "0.6B",
+            fileSizeMb = 585,
+            localPath = "",
+            sha256 = "",
+            isInstalled = false,
             isActiveForRole = true,
-            engineType = "LLAMA_CPP_READY",
-            contextLength = 16384,
-            threads = 6
-        ),
-        LocalModelEntity(
-            id = "model_phi4_mini",
-            name = "Phi-4 Mini Reasoning",
-            family = "Phi",
-            role = "ARCHITECT",
-            format = "GGUF",
-            quantization = "Q4_K_M",
-            parameterSize = "3.8B",
-            fileSizeMb = 2240,
-            localPath = "",
-            sha256 = "",
-            isInstalled = false,
-            isActiveForRole = false,
-            engineType = "LLAMA_CPP_READY",
-            contextLength = 16384,
-            threads = 4
-        ),
-        LocalModelEntity(
-            id = "model_deepseek_r1_15b",
-            name = "DeepSeek-R1 Distill 1.5B",
-            family = "DeepSeek",
-            role = "CODER",
-            format = "GGUF",
-            quantization = "Q4_K_M",
-            parameterSize = "1.5B",
-            fileSizeMb = 980,
-            localPath = "",
-            sha256 = "",
-            isInstalled = false,
-            isActiveForRole = false,
-            engineType = "LLAMA_CPP_READY",
+            engineType = "LITERT_LM",
             contextLength = 8192,
             threads = 4
-        ),
-        LocalModelEntity(
-            id = "model_bge_small_v15",
-            name = "BGE-Small Vector v1.5",
-            family = "BGE",
-            role = "EMBEDDING",
-            format = "ONNX",
-            quantization = "INT8",
-            parameterSize = "33M",
-            fileSizeMb = 34,
-            localPath = "local_models/bge_small_int8.onnx",
-            sha256 = "5e2a901bc44d01e88b21a70c",
-            isInstalled = true,
-            isActiveForRole = true,
-            engineType = "ONNX_CPU",
-            contextLength = 512,
-            threads = 2
-        ),
-        LocalModelEntity(
-            id = "model_mobilenet_ml_engine",
-            name = "In-Service ML Intent & Vision",
-            family = "LiteRT ML",
-            role = "VISION_ML",
-            format = "LITERT",
-            quantization = "INT8",
-            parameterSize = "14M",
-            fileSizeMb = 18,
-            localPath = "local_models/inservice_ml_router.tflite",
-            sha256 = "2d77f809ac1355e0140a99ef",
-            isInstalled = true,
-            isActiveForRole = true,
-            engineType = "LITERT_NPU",
-            contextLength = 1024,
-            threads = 2
         )
     )
 }

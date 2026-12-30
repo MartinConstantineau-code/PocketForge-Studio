@@ -34,7 +34,7 @@ data class SqlTableInfo(
  * Dedicated local multi-dialect SQL workbench engine for user-created full-stack apps.
  *
  * Supports:
- * - **PostgreSQL 16 (Built-in Compat)**: `SERIAL`, `JSONB`, `UUID`, `TIMESTAMPTZ`, `ILIKE`,
+ * - **PostgreSQL-inspired compatibility layer (runs on SQLite)**: `SERIAL`, `JSONB`, `UUID`, `TIMESTAMPTZ`, `ILIKE`,
  *   `NOW()`, `RETURNING *`, `CREATE EXTENSION vector`, and `psql` meta-commands (`\dt`, `\d`, `\l`, `\dx`).
  * - **SQLite 3 (Native)**: Direct local SQLite execution.
  * - **PostgreSQL + pgvector**: Hybrid relational + vector extension support.
@@ -294,7 +294,7 @@ class UserSqlEngine(
                 SqlQueryResult(
                     sql = meta.command,
                     columns = listOf("Database", "Owner", "Encoding", "Engine"),
-                    rows = listOf(listOf("forgelocal_offline", "local_user", "UTF8", "PostgreSQL 16 Compat (On-Device)")),
+                    rows = listOf(listOf("forgelocal_offline", "local_user", "UTF8", "PostgreSQL-inspired compat (SQLite on-device)")),
                     affectedMessage = "Connected locally (0 network sockets)",
                     executionMs = elapsedMs,
                     dialectUsed = dialect,

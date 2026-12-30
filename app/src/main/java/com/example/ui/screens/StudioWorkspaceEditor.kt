@@ -934,6 +934,7 @@ private fun FilesAndBuildTab(
     onNewFileClick: () -> Unit,
     onExportBundle: () -> Unit
 ) {
+    var pendingDeletePath by remember { mutableStateOf<String?>(null) }
     var consoleCmd by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -1081,7 +1082,7 @@ private fun FilesAndBuildTab(
                             )
                         }
                     }
-                    IconButton(onClick = { viewModel.deleteWorkspaceFile(project.id, node.relativePath) }) {
+                    IconButton(onClick = { pendingDeletePath = node.relativePath }) {
                         Icon(
                             Icons.Filled.Delete,
                             contentDescription = "Delete ${node.relativePath}",
@@ -1092,6 +1093,14 @@ private fun FilesAndBuildTab(
                 }
             }
         }
+    }
+    pendingDeletePath?.let { path ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this file?",
+            message = "'$path' will be permanently removed from the project workspace.",
+            onConfirm = { viewModel.deleteWorkspaceFile(project.id, path) },
+            onDismiss = { pendingDeletePath = null }
+        )
     }
 }
 

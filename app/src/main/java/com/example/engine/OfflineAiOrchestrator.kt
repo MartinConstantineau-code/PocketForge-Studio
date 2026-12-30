@@ -218,7 +218,7 @@ class OfflineAiOrchestrator(
                     "Synthesized Flutter Material 3 widget `${toClassName(plan.primaryBlock.title)}`$sqlNote targeting Android, iOS & Desktop offline."
                 }
                 else -> {
-                    "Verified zero-cloud compliance: 0 network sockets, AndroidKeyStore AES-256-GCM vault active, Ring-LWE PQC + Schnorr ZKP intact."
+                    "Offline audit complete: generated apps make no network requests, vault secrets are encrypted with the Android Keystore AES-256-GCM key, and the experimental PQC/ZKP demo modules loaded correctly."
                 }
             }
 
@@ -473,7 +473,7 @@ class OfflineAiOrchestrator(
         if (wantsGuideCard) {
             val (noteTitle, noteBody) = when {
                 isAdhd -> "Gentle Focus Tip" to "Pick just ONE small thing from your queue above. Tap 'Gentle', 'Medium', or 'Focus' to match your energy right now."
-                isHr -> "Offline Confidentiality Notice" to "All employee records and notes stay encrypted on this device with hardware AES-256 and zero cloud sync."
+                isHr -> "Offline Confidentiality Notice" to "Employee records and notes are stored in an encrypted database on this device and are not synced anywhere."
                 else -> "Quick Routine Reminder" to "Start small — add one item above and watch your private list update automatically."
             }
             blocks.add(
@@ -493,7 +493,7 @@ class OfflineAiOrchestrator(
                 id = "gen_pqc_${ts + 6}",
                 type = UiBlockType.PQC_ZKP_BADGE,
                 title = "Private & Encrypted",
-                subtitle = "Hardware AES-256-GCM + Post-Quantum",
+                subtitle = "Encrypted on-device storage + AES-256 keystore vault",
                 boundTable = primaryTable
             )
         )
@@ -728,7 +728,7 @@ class OfflineAiOrchestrator(
                         id = "ai_pipe_sec_${stamp + 1}",
                         type = UiBlockType.PQC_ZKP_BADGE,
                         title = "Pipeline Privacy Shield",
-                        subtitle = "Verifies 100% offline isolation and post-quantum protection",
+                        subtitle = "Runs offline self-checks for encryption and isolation",
                         boundTable = table,
                         boundCollection = collection
                     )
@@ -736,7 +736,7 @@ class OfflineAiOrchestrator(
             }
             cryptoScore > 0 && cryptoScore >= maxScore -> {
                 category = "$label Privacy Shield"
-                explanation = "I prepared a Privacy Shield card that shows your data is locked on this device with hardware encryption and future-proof protection."
+                explanation = "I prepared a Privacy Shield card that shows your data is stored encrypted on this device."
                 blocks.add(
                     UiBlock(
                         id = "ai_sec_$stamp",

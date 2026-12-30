@@ -527,3 +527,39 @@ fun LossCurveChart(
         )
     }
 }
+
+/**
+ * Calm confirmation dialog shown before any irreversible destructive action.
+ * Uses reassuring plain language instead of panic copy, per the neurodivergent UX guide.
+ */
+@androidx.compose.runtime.Composable
+fun ConfirmDeleteDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Yes, delete it",
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text(title) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            androidx.compose.material3.Button(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error
+                )
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Keep it") }
+        }
+    )
+}

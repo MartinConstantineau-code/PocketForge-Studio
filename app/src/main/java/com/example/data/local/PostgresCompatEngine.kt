@@ -4,9 +4,9 @@ package com.example.data.local
  * Supported offline SQL database engines/dialects in ForgeLocal.
  */
 enum class SqlDialect(val displayName: String, val badge: String) {
-    POSTGRESQL("PostgreSQL 16 (Built-in)", "PGSQL"),
+    POSTGRESQL("PostgreSQL-inspired (runs on SQLite)", "PGSQL"),
     SQLITE("SQLite 3 (Native)", "SQLITE"),
-    PGVECTOR("PostgreSQL + pgvector", "PGVEC")
+    PGVECTOR("PostgreSQL-inspired + vector column syntax", "PGVEC")
 }
 
 /**
