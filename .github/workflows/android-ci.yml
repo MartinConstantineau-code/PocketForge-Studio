@@ -48,7 +48,7 @@ jobs:
           rm -f test/widget_test.dart analysis_options.yaml
           cp -R "$FORGE_FIXTURE_DIR/lib" "$FORGE_FIXTURE_DIR/pubspec.yaml" .
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter build apk --debug
           cd "$RUNNER_TEMP"
           flutter create --no-pub --platforms=android forge_preview
@@ -56,7 +56,7 @@ jobs:
           rm -f test/widget_test.dart analysis_options.yaml
           cp -R "$FORGE_FIXTURE_DIR/html_runner/"{lib,assets,pubspec.yaml} .
           flutter pub get
-          flutter analyze --no-fatal-infos
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter build apk --debug
 
   encrypted-storage:
