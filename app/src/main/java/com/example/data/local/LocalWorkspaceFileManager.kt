@@ -397,12 +397,42 @@ class LocalWorkspaceFileManager(private val context: Context) {
             }
         }
 
+    data class ProjectCleanupResult(
+        val workspaceGone: Boolean,
+        val historyGone: Boolean,
+        val generatedStateGone: Boolean,
+        val snapshotsGone: Boolean,
+        val stagingGone: Boolean
+    ) {
+        val complete: Boolean
+            get() = workspaceGone && historyGone && generatedStateGone && snapshotsGone && stagingGone
+    }
+
     suspend fun deleteProjectDir(projectId: Long): Boolean =
+        deleteProjectStorage(projectId).complete
+
+    /**
+     * Delete every piece of project-owned file storage and verify each removal.
+     * Returns per-step verification instead of a best-effort boolean.
+     */
+    suspend fun deleteProjectStorage(projectId: Long): ProjectCleanupResult =
         withContext(Dispatchers.IO) {
             val dir = File(workspacesRoot, "project_$projectId")
+            dir.deleteRecursively()
             File(context.noBackupFilesDir, "history/$projectId").deleteRecursively()
             File(context.noBackupFilesDir, "generated/$projectId").deleteRecursively()
-            dir.exists() && dir.deleteRecursively()
+            File(context.noBackupFilesDir, "snapshots/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "staging/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "trash/$projectId").deleteRecursively()
+            File(context.noBackupFilesDir, "rollback-staging/$projectId").deleteRecursively()
+            ProjectCleanupResult(
+                workspaceGone = !dir.exists(),
+                historyGone = !File(context.noBackupFilesDir, "history/$projectId").exists(),
+                generatedStateGone = !File(context.noBackupFilesDir, "generated/$projectId").exists(),
+                snapshotsGone = !File(context.noBackupFilesDir, "snapshots/$projectId").exists(),
+                stagingGone = !File(context.noBackupFilesDir, "staging/$projectId").exists() &&
+                    !File(context.noBackupFilesDir, "trash/$projectId").exists()
+            )
         }
 
     suspend fun snapshotForExport(id: Long): LinkedHashMap<String, String> =

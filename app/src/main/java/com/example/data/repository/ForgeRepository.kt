@@ -415,11 +415,75 @@ class ForgeRepository(
     fun previewEngine(id: Long): UserSqlEngine =
         previews.getOrPut(id) { UserSqlEngine(appContext, projectId = id) }
 
-    suspend fun deleteProject(projectId: Long) = withContext(Dispatchers.IO) {
-        db.projectDao().deleteById(projectId)
+    enum class ProjectDeletionState(val dbValue: String) {
+        ACTIVE("active"),
+        PENDING_DELETION("pending_deletion"),
+        DELETING("deleting"),
+        DELETION_INCOMPLETE("deletion_incomplete"),
+        DELETED("deleted")
+    }
+
+    data class DeletionOutcome(
+        val verified: Boolean,
+        val failedSteps: List<String>
+    )
+
+    /**
+     * Verified deletion lifecycle: pending -> deleting -> (deleted | deletion_incomplete).
+     * The project row is removed only after every cleanup step is verified; otherwise the
+     * row stays with state deletion_incomplete so cleanup can be retried and the user is
+     * never told something was deleted when it was not.
+     */
+    suspend fun deleteProject(projectId: Long): DeletionOutcome = withContext(Dispatchers.IO) {
+        db.projectDao().updateDeletionState(projectId, ProjectDeletionState.PENDING_DELETION.dbValue)
+        db.projectDao().updateDeletionState(projectId, ProjectDeletionState.DELETING.dbValue)
+        val failed = mutableListOf<String>()
+
         synchronized(this@ForgeRepository) { previews.remove(projectId)?.close() }
         appContext.deleteDatabase("preview_$projectId.db")
-        fileManager.deleteProjectDir(projectId)
+        if (appContext.getDatabasePath("preview_$projectId.db").exists()) {
+            failed.add("preview database")
+        }
+
+        val cleanup = fileManager.deleteProjectStorage(projectId)
+        if (!cleanup.workspaceGone) failed.add("workspace files")
+        if (!cleanup.historyGone) failed.add("file history")
+        if (!cleanup.generatedStateGone) failed.add("generation state")
+        if (!cleanup.snapshotsGone) failed.add("snapshots")
+        if (!cleanup.stagingGone) failed.add("staging areas")
+
+        draftStore.clearProject(projectId)
+        val draftsGone = draftStore.listDrafts(projectId).isEmpty()
+        if (!draftsGone) failed.add("editor drafts")
+
+        if (failed.isEmpty()) {
+            db.projectDao().deleteById(projectId)
+            if (db.projectDao().getById(projectId) != null) {
+                failed.add("project record")
+            }
+        }
+
+        if (failed.isEmpty()) {
+            writeDeletionAudit(projectId)
+            DeletionOutcome(verified = true, failedSteps = emptyList())
+        } else {
+            db.projectDao().updateDeletionState(
+                projectId,
+                ProjectDeletionState.DELETION_INCOMPLETE.dbValue,
+                "Unverified cleanup: ${failed.joinToString()}"
+            )
+            DeletionOutcome(verified = false, failedSteps = failed)
+        }
+    }
+
+    private fun writeDeletionAudit(projectId: Long) {
+        try {
+            val dir = java.io.File(appContext.noBackupFilesDir, "deletion_audit").apply { mkdirs() }
+            java.io.File(dir, "$projectId-${System.currentTimeMillis()}.txt")
+                .writeText("projectId=$projectId deletedAt=${System.currentTimeMillis()} verified=true")
+        } catch (_: Exception) {
+            // Audit is best-effort; deletion itself is already verified.
+        }
     }
 
     suspend fun syncProjectFiles(projectId: Long): Map<String, String> = withContext(Dispatchers.IO) {

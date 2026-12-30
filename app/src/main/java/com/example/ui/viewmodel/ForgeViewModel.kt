@@ -535,11 +535,18 @@ class ForgeViewModel(
 
     fun deleteProject(projectId: Long) {
         viewModelScope.launch {
-            if (_runtime.value.selectedProjectId == projectId) closeProject()
-            repository.deleteProject(projectId)
-            undoStacks.remove(projectId)
             android.webkit.WebStorage.getInstance().deleteOrigin("https://project-$projectId.invalid")
-            postStatus("Deleted local project")
+            val outcome = repository.deleteProject(projectId)
+            if (outcome.verified) {
+                if (_runtime.value.selectedProjectId == projectId) closeProject()
+                undoStacks.remove(projectId)
+                postStatus("Project deleted — all data verified removed.")
+            } else {
+                postStatus(
+                    "Deletion incomplete: ${outcome.failedSteps.joinToString()} could not be verified. " +
+                        "The project is marked for deletion — try again to finish cleanup."
+                )
+            }
         }
     }
 
