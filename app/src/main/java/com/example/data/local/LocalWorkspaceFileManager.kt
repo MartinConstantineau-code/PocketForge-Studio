@@ -120,6 +120,26 @@ class LocalWorkspaceFileManager(private val context: Context) {
         atomicWrite(File(state, digest("proposals/$relPath")), digest(content))
     }
 
+    /**
+     * Dedicated restoration channel for internal proposal files (P1-12). A proposal
+     * restored as a plain workspace file would lose its provenance and corrupt the
+     * ownership model; this recreates BOTH the candidate file and its provenance
+     * stamp atomically, so a restored proposal is indistinguishable from one the
+     * regeneration pipeline produced — reviewable, archivable, never mistaken for
+     * user-authored content.
+     */
+    suspend fun restoreProposalFile(projectId: Long, originalPath: String, content: String) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                atomicWrite(candidate, content)
+                stampProposal(state, clean, content)
+            }
+        }
+
     suspend fun writeProjectFiles(projectId: Long, files: Map<String, String>) =
         withContext(Dispatchers.IO) {
             writes.withLock {

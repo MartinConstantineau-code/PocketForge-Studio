@@ -41,7 +41,14 @@ class PortableBackupManager(private val context: Context) {
         val blueprintJson: String,
         val targetStack: String,
         val files: Map<String, String>,
-        val records: Map<String, String> = emptyMap()
+        // v2: exact backup-format JSON (schema + every row with original ids/types).
+        val recordsJson: String? = null,
+        // v2: [{"table","rowCount"}] inventory used for post-restore verification.
+        val recordInventoryJson: String? = null,
+        // v1 legacy backups: per-table rows-only JSON without schema. Never assumed
+        // to be complete — restoration reports their limits honestly.
+        val legacyRecords: Map<String, String> = emptyMap(),
+        val isLegacyFormat: Boolean = false
     )
 
     data class RestoreReport(
@@ -97,7 +104,13 @@ class PortableBackupManager(private val context: Context) {
         val zipBytes = ByteArrayOutputStream()
         ZipOutputStream(zipBytes).use { zip ->
             val manifest = JSONObject()
-            manifest.put("backupVersion", 1)
+            manifest.put("backupVersion", 2)
+            manifest.put("capabilities", org.json.JSONArray().apply {
+                put("exact_rows")
+                put("schema_preservation")
+                put("original_ids")
+                put("typed_values")
+            })
             manifest.put("createdAt", System.currentTimeMillis())
             manifest.put("projectCount", entries.size)
             val entriesArr = JSONArray()
@@ -123,15 +136,20 @@ class PortableBackupManager(private val context: Context) {
                         put("sha256", sha256(data))
                     })
                 }
-                entry.records.forEach { (table, json) ->
-                    val data = json.toByteArray()
-                    zip.putNextEntry(ZipEntry("$base/records/$table.json"))
+                entry.recordsJson?.let { recordsJson ->
+                    val data = recordsJson.toByteArray()
+                    zip.putNextEntry(ZipEntry("$base/records.json"))
                     zip.write(data)
                     zip.closeEntry()
                     filesArr.put(JSONObject().apply {
-                        put("path", "records/$table.json")
+                        put("path", "records.json")
                         put("sha256", sha256(data))
                     })
+                }
+                entry.recordInventoryJson?.let { inv ->
+                    zip.putNextEntry(ZipEntry("$base/record_inventory.json"))
+                    zip.write(inv.toByteArray())
+                    zip.closeEntry()
                 }
                 entriesArr.put(JSONObject().apply {
                     put("name", entry.name)
@@ -163,7 +181,8 @@ class PortableBackupManager(private val context: Context) {
         val manifestText = files["manifest.json"]?.toString(Charsets.UTF_8)
             ?: throw IllegalArgumentException("Backup has no manifest")
         val manifest = JSONObject(manifestText)
-        require(manifest.optInt("backupVersion") == 1) { "Unsupported backup version" }
+        val backupVersion = manifest.optInt("backupVersion")
+        require(backupVersion == 1 || backupVersion == 2) { "Unsupported backup version $backupVersion" }
 
         val checksumErrors = mutableListOf<String>()
         val checksums = mutableMapOf<Pair<Int, String>, String>()
@@ -193,6 +212,17 @@ class PortableBackupManager(private val context: Context) {
                     projectFiles[rel] = data.toString(Charsets.UTF_8)
                 }
             }
+            // v2: single exact records.json; v1 legacy: per-table records/<table>.json
+            var recordsJson: String? = null
+            files["project_$index/records.json"]?.let { data ->
+                val expected = checksums[index to "records.json"]
+                if (expected != null && sha256(data) != expected) {
+                    checksumErrors.add("records.json (checksum mismatch)")
+                } else {
+                    recordsJson = data.toString(Charsets.UTF_8)
+                }
+            }
+            val inventoryJson = files["project_$index/record_inventory.json"]?.toString(Charsets.UTF_8)
             val recordPrefix = "project_$index/records/"
             val projectRecords = mutableMapOf<String, String>()
             files.filterKeys { it.startsWith(recordPrefix) }.forEach { (key, data) ->
@@ -207,10 +237,11 @@ class PortableBackupManager(private val context: Context) {
             // Missing-file detection: everything declared in the manifest must be present.
             checksums.filter { it.key.first == index }.forEach { (key, _) ->
                 val path = key.second
-                val present = if (path.startsWith("records/")) {
-                    projectRecords.containsKey(path.removePrefix("records/").removeSuffix(".json"))
-                } else {
-                    projectFiles.containsKey(path)
+                val present = when {
+                    path == "records.json" -> recordsJson != null
+                    path.startsWith("records/") ->
+                        projectRecords.containsKey(path.removePrefix("records/").removeSuffix(".json"))
+                    else -> projectFiles.containsKey(path)
                 }
                 if (!present) checksumErrors.add("$path (declared in manifest but missing)")
             }
@@ -221,7 +252,10 @@ class PortableBackupManager(private val context: Context) {
                     blueprintJson = projectJson.optString("blueprintJson", "{}"),
                     targetStack = projectJson.optString("targetStack", "Flutter"),
                     files = projectFiles,
-                    records = projectRecords
+                    recordsJson = recordsJson,
+                    recordInventoryJson = inventoryJson,
+                    legacyRecords = projectRecords,
+                    isLegacyFormat = backupVersion == 1
                 )
             )
             index++

@@ -651,24 +651,56 @@ class ForgeRepository(
     }
 
     private val backupManager = com.example.data.local.PortableBackupManager(appContext)
+    private val restoreJournal = com.example.data.local.RestoreJournal(appContext)
 
     /** Write an encrypted portable backup of all active projects to a user-chosen location. */
-    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Byte-level core of the production export pathway. exportEncryptedBackup(uri) is a
+     * thin wrapper around this; instrumented tests exercise this function directly so the
+     * exact production backup construction is verified end-to-end.
+     */
+    suspend fun buildEncryptedBackupBytes(passphrase: CharArray, includeRecords: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
         val projects = db.projectDao().getAllSnapshot()
             .filter { it.deletionState == "active" }
-        if (projects.isEmpty()) return@withContext false
+        if (projects.isEmpty()) return@withContext null
         val entries = projects.map { project ->
-            val records = if (includeRecords) dumpProjectRecords(project.id) else emptyMap()
+            var recordsJson: String? = null
+            var inventoryJson: String? = null
+            if (includeRecords) {
+                // A failed read must never become an apparently valid partial backup:
+                // any export failure aborts the whole backup with an explicit error.
+                val sw = java.io.StringWriter()
+                val inventory = try {
+                    previewEngine(project.id).writeBackupJson(sw)
+                } catch (e: Exception) {
+                    throw java.io.IOException(
+                        "Complete backup aborted: records of '${project.name}' could not be read (${e.message}). Nothing was written."
+                    )
+                }
+                recordsJson = sw.toString()
+                inventoryJson = org.json.JSONArray().apply {
+                    inventory.forEach { inv ->
+                        put(org.json.JSONObject().apply {
+                            put("table", inv.table); put("rowCount", inv.rowCount)
+                        })
+                    }
+                }.toString()
+            }
             com.example.data.local.PortableBackupManager.BackupEntry(
                 name = project.name,
                 description = project.description,
                 blueprintJson = project.blueprintJson,
                 targetStack = project.targetStack,
                 files = fileManager.snapshotForExport(project.id),
-                records = records
+                recordsJson = recordsJson,
+                recordInventoryJson = inventoryJson
             )
         }
-        val container = backupManager.buildBackup(passphrase, entries)
+        backupManager.buildBackup(passphrase, entries)
+    }
+
+    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val container = buildEncryptedBackupBytes(passphrase, includeRecords) ?: return@withContext false
         try {
             appContext.contentResolver.openOutputStream(uri)?.use { it.write(container) } ?: return@withContext false
             true
@@ -677,46 +709,22 @@ class ForgeRepository(
         }
     }
 
-    /** Export every table of the project's preview database as JSON arrays. */
-    private fun dumpProjectRecords(projectId: Long): Map<String, String> {
-        return try {
-            val engine = previewEngine(projectId)
-            val tables = engine.listTablesSync()
-            tables.associate { table -> table.name to engine.queryTableRecordsJsonSync(table.name, limit = 100000) }
-        } catch (_: Exception) {
-            emptyMap()
+    /** Byte-level core of the production restore pathway (see buildEncryptedBackupBytes). */
+    suspend fun restoreEncryptedBackupBytes(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            restoreParsedBackup(passphrase, container)
         }
-    }
 
-    data class BackupPreview(
-        val projects: List<String>,
-        val fileCounts: Map<String, Int>,
-        val recordTables: Map<String, List<String>>,
-        val checksumErrors: List<String>
-    )
-
-    /** Parse and validate a backup without importing anything — for restoration preview. */
-    suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
-        val container = try {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } catch (_: Exception) { null } ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
-        try {
-            val parsed = backupManager.parseBackup(passphrase, container)
-            Result.success(
-                BackupPreview(
-                    projects = parsed.entries.map { it.name },
-                    fileCounts = parsed.entries.associate { it.name to it.files.size },
-                    recordTables = parsed.entries.associate { it.name to it.records.keys.toList() },
-                    checksumErrors = parsed.checksumErrors
-                )
-            )
-        } catch (e: javax.crypto.AEADBadTagException) {
-            Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
-        } catch (e: Exception) {
-            Result.failure(IllegalArgumentException("Not a valid PocketForge backup: ${e.message}"))
+    suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            val containerBytes = try {
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (_: Exception) { null } ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+            restoreParsedBackup(passphrase, containerBytes)
         }
-    }
 
+    private suspend fun restoreParsedBackup(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
     /**
      * Restore an encrypted backup. Every entry becomes a NEW project — existing
      * projects are never overwritten. The original blueprint is restored into the
@@ -724,11 +732,6 @@ class ForgeRepository(
      * written before activation, and any failure rolls the project back completely:
      * no partially restored project ever appears as a successful import.
      */
-    suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
-        withContext(Dispatchers.IO) {
-            val container = try {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } catch (_: Exception) { null } ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
             val parsed = try {
                 backupManager.parseBackup(passphrase, container)
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -752,10 +755,19 @@ class ForgeRepository(
                 var newId: Long? = null
                 try {
                     newId = insertRestoredProject(entry)
+                    // Durable lifecycle journal: recorded BEFORE any mutation so an
+                    // interrupted restore is rolled back on next startup.
+                    restoreJournal.beginRestore(newId!!, entry.name)
                     // Write files into the fresh workspace. No scaffold is generated:
                     // the workspace starts empty and receives exactly the backed-up files.
+                    // Internal proposal files go through their dedicated restoration
+                    // channel so workspace ownership stays consistent after restore.
                     entry.files.forEach { (path, content) ->
-                        fileManager.writeSingleFile(newId, path, content)
+                        if (path.startsWith("proposals/")) {
+                            fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
+                        } else {
+                            fileManager.writeSingleFile(newId, path, content)
+                        }
                     }
                     // Verify every file landed correctly before activating.
                     val verificationFailure = entry.files.entries.firstOrNull { (path, content) ->
@@ -765,10 +777,30 @@ class ForgeRepository(
                         throw java.io.IOException("Restored file failed verification: ${verificationFailure.key}")
                     }
                     // Restore application records into the new project's own preview database.
-                    entry.records.forEach { (table, json) ->
-                        restoreRecordsIntoPreview(newId, table, json)
+                    if (entry.recordsJson != null) {
+                        // v2 exact restoration: schemas, original ids, exact typed values.
+                        val stats = previewEngine(newId).restoreBackupJson(java.io.StringReader(entry.recordsJson))
+                        // Post-restore verification against the backup inventory.
+                        entry.recordInventoryJson?.let { invText ->
+                            val invArr = org.json.JSONArray(invText)
+                            var declaredRows = 0L
+                            for (i in 0 until invArr.length()) {
+                                declaredRows += invArr.getJSONObject(i).getLong("rowCount")
+                            }
+                            if (declaredRows != stats.rows) {
+                                throw java.io.IOException(
+                                    "Record verification failed: backup declares $declaredRows rows, restored ${stats.rows}"
+                                )
+                            }
+                        }
+                    } else if (entry.legacyRecords.isNotEmpty()) {
+                        // v1 legacy backups: rows-only without schema or original ids.
+                        restoreLegacyRecordsIntoPreview(newId, entry.legacyRecords)
                     }
                     restored++
+                    // Journal entry cleared only after every verification passed:
+                    // the project is now a complete, consistent restoration.
+                    restoreJournal.finish(newId!!)
                 } catch (e: Exception) {
                     skipped++
                     errors.add("${entry.name}: ${e.message}")
@@ -781,10 +813,69 @@ class ForgeRepository(
                             appContext.deleteDatabase("preview_$newId.db")
                         } catch (_: Exception) { }
                     }
+                    // Rollback complete — nothing in flight remains for this entry.
+                    newId?.let { restoreJournal.finish(it) }
                 }
             }
             com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors)
         }
+
+    data class BackupPreview(
+        val projects: List<String>,
+        val fileCounts: Map<String, Int>,
+        val recordTables: Map<String, List<String>>,
+        val checksumErrors: List<String>
+    )
+
+    /** Parse and validate a backup without importing anything — for restoration preview. */
+    suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
+        val container = try {
+            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (_: Exception) { null } ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+        try {
+            val parsed = backupManager.parseBackup(passphrase, container)
+            Result.success(
+                BackupPreview(
+                    projects = parsed.entries.map { it.name },
+                    fileCounts = parsed.entries.associate { it.name to it.files.size },
+                    recordTables = parsed.entries.associate { entry ->
+                        entry.name to when {
+                            entry.recordsJson != null -> listOf("complete records (exact)")
+                            entry.legacyRecords.isNotEmpty() -> entry.legacyRecords.keys.map { "$it (legacy — ids/dates not preserved)" }
+                            else -> emptyList()
+                        }
+                    },
+                    checksumErrors = parsed.checksumErrors
+                )
+            )
+        } catch (e: javax.crypto.AEADBadTagException) {
+            Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Not a valid PocketForge backup: ${e.message}"))
+        }
+    }
+
+
+    /**
+     * Crash recovery for the restoration lifecycle (P0-5): any journal entry still in
+     * "restoring" state belongs to a restore interrupted mid-flight — the project may
+     * be partial and must never be presented as a successful import. Finish the
+     * rollback: remove the row, workspace, preview database and journal entry.
+     * Returns the names of the interrupted projects that were cleaned up.
+     */
+    suspend fun resumeInterruptedRestores(): List<String> = withContext(Dispatchers.IO) {
+        val stuck = restoreJournal.interrupted()
+        stuck.forEach { entry ->
+            try {
+                db.projectDao().deleteById(entry.projectId)
+                fileManager.deleteProjectStorage(entry.projectId)
+                synchronized(this@ForgeRepository) { previews.remove(entry.projectId)?.close() }
+                appContext.deleteDatabase("preview_${entry.projectId}.db")
+            } catch (_: Exception) { }
+            restoreJournal.finish(entry.projectId)
+        }
+        stuck.map { it.name }
+    }
 
     /** Insert a restored project row with its ORIGINAL blueprint and metadata. */
     private suspend fun insertRestoredProject(entry: com.example.data.local.PortableBackupManager.BackupEntry): Long {
@@ -806,16 +897,27 @@ class ForgeRepository(
         )
     }
 
-    private fun restoreRecordsIntoPreview(projectId: Long, table: String, json: String) {
+    /**
+     * v1 legacy restoration: rows-only JSON without schema or original ids. Records are
+     * re-inserted through the standard path — original identifiers and creation dates
+     * cannot be recovered because the legacy format never stored them. Every insert
+     * result is verified; failures abort the entry rather than silently dropping rows.
+     */
+    private fun restoreLegacyRecordsIntoPreview(projectId: Long, legacyRecords: Map<String, String>) {
         val engine = previewEngine(projectId)
-        val arr = org.json.JSONArray(json)
-        for (i in 0 until arr.length()) {
-            val row = arr.getJSONObject(i)
-            val title = row.optString("title", "")
-            val tag = row.optString("tag", "")
-            val status = row.optString("status", "Open")
-            if (title.isNotBlank()) {
-                engine.insertAppRecordResultSync(table, title, tag, status)
+        legacyRecords.forEach { (table, json) ->
+            val arr = org.json.JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val row = arr.getJSONObject(i)
+                val title = row.optString("title", "")
+                val tag = row.optString("priority", row.optString("tag", ""))
+                val status = row.optString("status", "Open")
+                if (title.isNotBlank()) {
+                    val res = engine.insertAppRecordResultSync(table, title, tag, status)
+                    if (!res.ok) {
+                        throw java.io.IOException("Legacy record insert failed in $table row ${i + 1}: ${res.message}")
+                    }
+                }
             }
         }
     }
