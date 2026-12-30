@@ -41,6 +41,12 @@ for (const file of process.argv.slice(2)) {
     console.log(`FAIL - ${file}: uses legacy unguarded bridge methods`);
     failures++;
   }
+  // Phase 4.1: generated apps must carry the authoritative storage contract so AI
+  // editing can never silently orphan existing user data.
+  if (!html.includes("FORGE_STORAGE_CONTRACT")) {
+    console.log(`FAIL - ${file}: missing authoritative storage contract`);
+    failures++;
+  }
 }
 console.log(`${checked} script blocks validated, ${failures} failures`);
 process.exit(failures ? 1 : 0);
