@@ -60,6 +60,51 @@ class ExampleInstrumentedTest {
   }
 
   @Test
+  fun editorSessionsAreIsolatedAcrossProjects() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val container = com.example.di.AppContainer(context)
+    val repo = container.repository
+    kotlinx.coroutines.runBlocking {
+      val a = repo.createProject("IsoA", "a", "Flutter", startBlank = true)
+      val b = repo.createProject("IsoB", "b", "Flutter", startBlank = true)
+      repo.syncProjectFiles(a)
+      repo.syncProjectFiles(b)
+      // Write distinct committed content per project.
+      repo.saveWorkspaceFile(a, "app/index.html", "PROJECT-A-CONTENT")
+      repo.saveWorkspaceFile(b, "app/index.html", "PROJECT-B-CONTENT")
+      // Drafts are isolated per project even for the same relative path.
+      repo.saveEditorDraft(a, "app/index.html", "ha", "draft-A")
+      repo.saveEditorDraft(b, "app/index.html", "hb", "draft-B")
+      org.junit.Assert.assertEquals("draft-A", repo.loadEditorDraft(a, "app/index.html")!!.content)
+      org.junit.Assert.assertEquals("draft-B", repo.loadEditorDraft(b, "app/index.html")!!.content)
+      // Saving B never touches A.
+      repo.saveWorkspaceFile(b, "app/index.html", "PROJECT-B-EDITED")
+      org.junit.Assert.assertEquals("PROJECT-A-CONTENT", repo.readWorkspaceFile(a, "app/index.html"))
+      org.junit.Assert.assertEquals("PROJECT-B-EDITED", repo.readWorkspaceFile(b, "app/index.html"))
+      repo.deleteProject(a)
+      repo.deleteProject(b)
+    }
+  }
+
+  @Test
+  fun legitimateEmptyFilesRemainSupported() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val container = com.example.di.AppContainer(context)
+    val repo = container.repository
+    kotlinx.coroutines.runBlocking {
+      val p = repo.createProject("EmptyFile", "e", "Flutter", startBlank = true)
+      repo.syncProjectFiles(p)
+      repo.saveWorkspaceFile(p, "empty.txt", "")
+      org.junit.Assert.assertEquals("", repo.readWorkspaceFile(p, "empty.txt"))
+      // An empty committed file must not be confused with an uninitialized editor:
+      // the file exists on disk and reads back empty.
+      val files = repo.listWorkspaceFiles(p)
+      org.junit.Assert.assertTrue(files.any { it.relativePath == "empty.txt" })
+      repo.deleteProject(p)
+    }
+  }
+
+  @Test
   fun useAppContext() {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext
