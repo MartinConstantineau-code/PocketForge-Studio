@@ -190,8 +190,16 @@ class Phase41RegressionInstrumentedTest {
         kotlinx.coroutines.runBlocking {
             val pid = repo.createProject("PropsProj", "p", "Flutter", startBlank = true)
             repo.syncProjectFiles(pid)
-            // Simulate a pending proposal in the workspace.
-            repo.fileManager.writeSingleFile(pid, "proposals/app/index.html", "<!-- proposed rewrite -->")
+            // Create a pending proposal through the real production flow: user-edited
+            // committed file, then a diverging regeneration — the edit-safe path diverts
+            // the regenerated content into proposals/ instead of overwriting.
+            repo.saveWorkspaceFile(pid, "app/index.html", "<!-- user edited version -->")
+            repo.fileManager.writeProjectFiles(pid, mapOf("app/index.html" to "<!-- proposed rewrite -->"))
+            assertEquals(
+                "proposal must exist before backup",
+                "<!-- proposed rewrite -->",
+                repo.readWorkspaceFile(pid, "proposals/app/index.html")
+            )
             val bytes = repo.buildEncryptedBackupBytes("props-pw".toCharArray(), includeRecords = true)!!
             repo.deleteProject(pid)
             val report = repo.restoreEncryptedBackupBytes("props-pw".toCharArray(), bytes)
