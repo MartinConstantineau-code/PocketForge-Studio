@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 class ForgeRepository(
     private val appContext: android.content.Context,
     private val db: ForgeDatabase,
+    val draftStore: com.example.data.local.EditorDraftStore,
     val sqlEngine: UserSqlEngine,
     val fileManager: LocalWorkspaceFileManager,
     val ragEngine: VectorRagEngine,
@@ -485,6 +486,20 @@ class ForgeRepository(
 
     suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) =
         fileManager.writeSingleFile(projectId, relativePath, content)
+
+    suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) =
+        draftStore.saveDraft(projectId, relativePath, baseSha256, content)
+
+    suspend fun loadEditorDraft(projectId: Long, relativePath: String) =
+        draftStore.loadDraft(projectId, relativePath)
+
+    suspend fun listEditorDrafts(projectId: Long) = draftStore.listDrafts(projectId)
+
+    suspend fun clearEditorDraft(projectId: Long, relativePath: String) =
+        draftStore.clearDraft(projectId, relativePath)
+
+    suspend fun clearEditorDraftsForProject(projectId: Long) =
+        draftStore.clearProject(projectId)
 
     suspend fun deleteWorkspaceFile(projectId: Long, relativePath: String): Boolean =
         fileManager.deleteSingleFile(projectId, relativePath)

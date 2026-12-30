@@ -88,7 +88,13 @@ data class WorkspaceRuntimeState(
     val consoleOutput: String = "ForgeLocal Console ready. Commands: help, ls, cat <file>, tables, sql <query>, undo",
     val isTrainingLora: Boolean = false,
     val statusBanner: String? = null,
-    val appRuntimeOutdated: Boolean = false
+    val appRuntimeOutdated: Boolean = false,
+    val editorText: String = "",
+    val editorDraftDirty: Boolean = false,
+    val editorDraftRecovered: Boolean = false,
+    val editorDraftConflicted: Boolean = false,
+    val editorCanUndo: Boolean = false,
+    val editorCanRedo: Boolean = false
 )
 
 class ForgeViewModel(
@@ -97,6 +103,12 @@ class ForgeViewModel(
 
     val projects: StateFlow<List<AppProjectEntity>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var editorBaseSha: String = ""
+    private val editorUndo = ArrayDeque<String>()
+    private val editorRedo = ArrayDeque<String>()
+    private var editorDebounceJob: kotlinx.coroutines.Job? = null
+    private var lastEditorEditAt: Long = 0L
 
     val localModels: StateFlow<List<LocalModelEntity>> = repository.localModels
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -614,22 +626,183 @@ class ForgeViewModel(
     }
 
     fun selectWorkspaceFile(projectId: Long, relativePath: String) {
+        editorDebounceJob?.cancel()
         viewModelScope.launch {
             val text = repository.readWorkspaceFile(projectId, relativePath)
             if (_runtime.value.selectedProjectId != projectId) return@launch
+            loadEditorState(projectId, relativePath, text)
+        }
+    }
+
+    private suspend fun loadEditorState(projectId: Long, relativePath: String, committed: String) {
+        val current = _runtime.value
+        if (current.selectedFilePath == relativePath && current.editorDraftDirty) {
+            // A refresh while the user is actively editing must not clobber in-flight text.
+            val committedShaLive = com.example.data.local.EditorDraftStore.sha256(committed)
             _runtime.update {
-                it.copy(selectedFilePath = relativePath, selectedFileContent = text)
+                it.copy(
+                    selectedFileContent = committed,
+                    editorDraftDirty = it.editorText != committed,
+                    editorDraftConflicted = editorBaseSha != committedShaLive
+                )
+            }
+            return
+        }
+        val draft = repository.loadEditorDraft(projectId, relativePath)
+        editorUndo.clear()
+        editorRedo.clear()
+        val committedSha = com.example.data.local.EditorDraftStore.sha256(committed)
+        if (draft != null && draft.content != committed) {
+            editorBaseSha = draft.baseSha256
+            _runtime.update {
+                it.copy(
+                    selectedFilePath = relativePath,
+                    selectedFileContent = committed,
+                    editorText = draft.content,
+                    editorDraftDirty = true,
+                    editorDraftRecovered = true,
+                    editorDraftConflicted = draft.baseSha256 != committedSha,
+                    editorCanUndo = false,
+                    editorCanRedo = false
+                )
+            }
+        } else {
+            if (draft != null) repository.clearEditorDraft(projectId, relativePath)
+            editorBaseSha = committedSha
+            _runtime.update {
+                it.copy(
+                    selectedFilePath = relativePath,
+                    selectedFileContent = committed,
+                    editorText = committed,
+                    editorDraftDirty = false,
+                    editorDraftRecovered = false,
+                    editorDraftConflicted = false,
+                    editorCanUndo = false,
+                    editorCanRedo = false
+                )
+            }
+        }
+    }
+
+    fun onEditorTextChange(projectId: Long, text: String) {
+        val state = _runtime.value
+        if (state.selectedFilePath.isBlank()) return
+        val now = System.currentTimeMillis()
+        val previous = state.editorText
+        if (now - lastEditorEditAt > 1500L && previous != text) {
+            editorUndo.addLast(previous)
+            if (editorUndo.size > 100) editorUndo.removeFirst()
+            editorRedo.clear()
+        }
+        lastEditorEditAt = now
+        val dirty = text != state.selectedFileContent
+        _runtime.update {
+            it.copy(
+                editorText = text,
+                editorDraftDirty = dirty,
+                editorCanUndo = editorUndo.isNotEmpty(),
+                editorCanRedo = false
+            )
+        }
+        editorDebounceJob?.cancel()
+        val path = state.selectedFilePath
+        val baseSha = editorBaseSha
+        editorDebounceJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(800L)
+            if (dirty) {
+                repository.saveEditorDraft(projectId, path, baseSha, text)
+            } else {
+                repository.clearEditorDraft(projectId, path)
+            }
+        }
+    }
+
+    fun undoEditorChange(projectId: Long) {
+        val state = _runtime.value
+        if (editorUndo.isEmpty()) return
+        editorRedo.addLast(state.editorText)
+        val text = editorUndo.removeLast()
+        lastEditorEditAt = 0L
+        _runtime.update {
+            it.copy(editorText = text, editorDraftDirty = text != it.selectedFileContent,
+                editorCanUndo = editorUndo.isNotEmpty(), editorCanRedo = true)
+        }
+        scheduleDraftWrite(projectId)
+    }
+
+    fun redoEditorChange(projectId: Long) {
+        val state = _runtime.value
+        if (editorRedo.isEmpty()) return
+        editorUndo.addLast(state.editorText)
+        val text = editorRedo.removeLast()
+        lastEditorEditAt = 0L
+        _runtime.update {
+            it.copy(editorText = text, editorDraftDirty = text != it.selectedFileContent,
+                editorCanUndo = true, editorCanRedo = editorRedo.isNotEmpty())
+        }
+        scheduleDraftWrite(projectId)
+    }
+
+    private fun scheduleDraftWrite(projectId: Long) {
+        editorDebounceJob?.cancel()
+        val state = _runtime.value
+        val path = state.selectedFilePath
+        if (path.isBlank()) return
+        val text = state.editorText
+        val dirty = state.editorDraftDirty
+        val baseSha = editorBaseSha
+        editorDebounceJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(800L)
+            if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
+            else repository.clearEditorDraft(projectId, path)
+        }
+    }
+
+    fun discardEditorDraft(projectId: Long) {
+        editorDebounceJob?.cancel()
+        viewModelScope.launch {
+            val path = _runtime.value.selectedFilePath
+            if (path.isBlank()) return@launch
+            repository.clearEditorDraft(projectId, path)
+            val committed = _runtime.value.selectedFileContent
+            editorBaseSha = com.example.data.local.EditorDraftStore.sha256(committed)
+            editorUndo.clear()
+            editorRedo.clear()
+            _runtime.update {
+                it.copy(
+                    editorText = committed,
+                    editorDraftDirty = false,
+                    editorDraftRecovered = false,
+                    editorDraftConflicted = false,
+                    editorCanUndo = false,
+                    editorCanRedo = false
+                )
             }
         }
     }
 
     fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+        editorDebounceJob?.cancel()
         viewModelScope.launch {
             try {
                 repository.saveWorkspaceFile(projectId, relativePath, content)
             } catch (_: java.io.IOException) {
-                postStatus("Save failed. Keep this editor open and check free space.")
+                postStatus("Save failed. Your edits are kept as a draft.")
                 return@launch
+            }
+            repository.clearEditorDraft(projectId, relativePath)
+            editorBaseSha = com.example.data.local.EditorDraftStore.sha256(content)
+            editorUndo.clear()
+            editorRedo.clear()
+            _runtime.update {
+                it.copy(
+                    editorText = content,
+                    editorDraftDirty = false,
+                    editorDraftRecovered = false,
+                    editorDraftConflicted = false,
+                    editorCanUndo = false,
+                    editorCanRedo = false
+                )
             }
             if (_runtime.value.selectedProjectId != projectId) return@launch
             val files = repository.listWorkspaceFiles(projectId)
@@ -886,6 +1059,7 @@ class ForgeViewModel(
                 runtimeReloadNonce = it.runtimeReloadNonce + 1
             )
         }
+        if (path.isNotEmpty()) loadEditorState(projectId, path, content)
     }
 
     // --- Interactive Live Preview Runner ---

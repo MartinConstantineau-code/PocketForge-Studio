@@ -872,10 +872,8 @@ private fun FlutterCodeEditorTab(
     runtime: WorkspaceRuntimeState,
     viewModel: ForgeViewModel
 ) {
-    var editorText by remember(runtime.selectedFilePath, runtime.selectedFileContent) {
-        mutableStateOf(runtime.selectedFileContent)
-    }
-    val hasUnsaved = editorText != runtime.selectedFileContent
+    val editorText = runtime.editorText
+    val hasUnsaved = runtime.editorDraftDirty
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -915,7 +913,7 @@ private fun FlutterCodeEditorTab(
                     )
                     if (hasUnsaved) {
                         StatusPill(
-                            text = "Edited",
+                            text = if (runtime.editorDraftRecovered) "Draft recovered" else "Unsaved draft",
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
@@ -936,6 +934,35 @@ private fun FlutterCodeEditorTab(
         }
 
         item {
+            if (runtime.editorDraftConflicted) {
+                Text(
+                    "The saved file changed since this draft was started. Saving will overwrite those changes; discarding keeps them.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (runtime.editorDraftRecovered) {
+                Text(
+                    "Recovered unsaved edits from a previous session.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = hasUnsaved,
+                    onClick = { viewModel.discardEditorDraft(projectId) }
+                ) { Text("Discard edits") }
+                OutlinedButton(
+                    enabled = runtime.editorCanUndo,
+                    onClick = { viewModel.undoEditorChange(projectId) },
+                    modifier = Modifier.testTag("editor_undo_button")
+                ) { Text("Undo") }
+                OutlinedButton(
+                    enabled = runtime.editorCanRedo,
+                    onClick = { viewModel.redoEditorChange(projectId) },
+                    modifier = Modifier.testTag("editor_redo_button")
+                ) { Text("Redo") }
+            }
             OutlinedButton(
                 enabled = !hasUnsaved && runtime.selectedFilePath.isNotBlank(),
                 onClick = { viewModel.restorePreviousFile(projectId, runtime.selectedFilePath) }
@@ -947,7 +974,7 @@ private fun FlutterCodeEditorTab(
             OutlinedTextField(
                 value = editorText,
                 readOnly = runtime.selectedFilePath.startsWith("proposals/"),
-                onValueChange = { editorText = it },
+                onValueChange = { viewModel.onEditorTextChange(projectId, it) },
                 textStyle = CodeTextStyle,
                 modifier = Modifier
                     .fillMaxWidth()

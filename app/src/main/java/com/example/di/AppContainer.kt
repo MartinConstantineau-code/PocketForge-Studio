@@ -36,6 +36,7 @@ class AppContainer(context: Context) {
     val repository = ForgeRepository(
         appContext = appContext,
         db = database,
+        draftStore = com.example.data.local.EditorDraftStore(appContext),
         sqlEngine = sqlEngine,
         fileManager = fileManager,
         ragEngine = ragEngine,
