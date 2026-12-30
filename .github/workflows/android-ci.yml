@@ -12,8 +12,6 @@ jobs:
   build-test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,6 +23,8 @@ jobs:
       - name: Check export and storage contracts
         run: python3 tools/check_source.py
       - name: Compile, test and lint Android
+        env:
+          FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:compileReleaseKotlin --no-daemon
       - uses: actions/upload-artifact@v4
         with:
@@ -37,6 +37,8 @@ jobs:
         with:
           channel: stable
       - name: Compile actual generated Flutter sources
+        env:
+          FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
         run: |
           set -eu
           test -s "$FORGE_FIXTURE_DIR/lib/main.dart"
