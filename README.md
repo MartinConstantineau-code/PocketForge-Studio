@@ -4,6 +4,13 @@ ForgeLocal is an Android app studio built in Kotlin and Jetpack Compose. It runs
 
 **Internal alpha.** Read [Upgrade, recovery and verification](docs/REMEDIATION.md) before using an existing workspace. The Data workbench retains old shared SQL tables. New previews use separate project databases.
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) · [Data integrity](docs/DATA_INTEGRITY.md) · [Security model](docs/SECURITY_MODEL.md)
+- [Backup and recovery](docs/BACKUP_AND_RECOVERY.md) · [Export compatibility](docs/EXPORT_COMPATIBILITY.md) · [Project specification](docs/PROJECT_SPECIFICATION.md)
+- [AI runtime](docs/AI_RUNTIME.md) · [Testing](docs/TESTING.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+- [Production readiness](docs/PRODUCTION_READINESS.md) · [Roadmap](docs/ROADMAP.md)
+
 ---
 
 ## Core Design Pillars
@@ -31,7 +38,7 @@ ForgeLocal is an Android app studio built in Kotlin and Jetpack Compose. It runs
    - Optional BYOK (bring-your-own-key) cloud generation is available but off by default; keys are stored encrypted in the vault.
    - Local RAG search uses a deterministic feature-hashing embedding engine — fast lexical retrieval, not neural semantic embeddings.
    - **Style tuning** ("adapters") is an experimental token-affinity tuner that adjusts the offline planner's word preferences. It is *not* neural-network LoRA training.
-   - The pipeline planner produces deterministic templates. In the AI Brain model hub, opt into two-model generation for new apps. An active architect makes a draft and a separate active coder can review it locally. Review is skipped above 9,000 characters.
+   - The pipeline planner produces deterministic templates. In the AI Brain model hub, opt into two-model generation for new apps. An active architect makes a draft and a separate active coder can review it locally. AI edits of existing apps are incremental at any document size: relevant sections are selected within a token budget and the model returns validated structured patches instead of full rewrites.
 
 5. **Cryptography: Real Where It Counts, Labeled Where It Is Not**
    - **Real**: SQLCipher database encryption, AndroidKeyStore AES-256-GCM vault encryption, SHA-256 pinned model verification, SHA-256 checksums of the embedded blueprint only.

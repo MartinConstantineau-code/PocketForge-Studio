@@ -609,6 +609,72 @@ class ForgeRepository(
             .map { "'${it.blockTitle}' is ${it.support.label} on ${it.platform.label}" }
     }
 
+    private val backupManager = com.example.data.local.PortableBackupManager(appContext)
+
+    /** Write an encrypted portable backup of all active projects to a user-chosen location. */
+    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val projects = db.projectDao().getAllSnapshot()
+            .filter { it.deletionState == "active" }
+        if (projects.isEmpty()) return@withContext false
+        val entries = projects.map { project ->
+            com.example.data.local.PortableBackupManager.BackupEntry(
+                name = project.name,
+                description = project.description,
+                blueprintJson = project.blueprintJson,
+                targetStack = project.targetStack,
+                files = fileManager.snapshotForExport(project.id)
+            )
+        }
+        val container = backupManager.buildBackup(passphrase, entries)
+        try {
+            appContext.contentResolver.openOutputStream(uri)?.use { it.write(container) } ?: return@withContext false
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Restore an encrypted backup. Every entry becomes a NEW project — existing
+     * projects are never overwritten. Wrong passphrases and corrupted files fail
+     * with a clear error, never partial silent imports.
+     */
+    suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            val container = try {
+                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (_: Exception) { null } ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+            val parsed = try {
+                backupManager.parseBackup(passphrase, container)
+            } catch (e: javax.crypto.AEADBadTagException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Wrong passphrase or corrupted backup"))
+            } catch (e: Exception) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
+            }
+            var restored = 0
+            val errors = parsed.checksumErrors.toMutableList()
+            var skipped = 0
+            parsed.entries.forEach { entry ->
+                try {
+                    val id = createProject(
+                        name = entry.name,
+                        description = entry.description,
+                        targetStack = entry.targetStack,
+                        startBlank = true
+                    )
+                    // Replace the freshly generated scaffold with the restored files exactly.
+                    entry.files.forEach { (path, content) ->
+                        fileManager.writeSingleFile(id, path, content)
+                    }
+                    restored++
+                } catch (e: Exception) {
+                    skipped++
+                    errors.add("${entry.name}: ${e.message}")
+                }
+            }
+            com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors)
+        }
+
     suspend fun exportProjectZipToUri(projectId: Long, uri: Uri): Boolean =
         withContext(Dispatchers.IO) {
             val project = db.projectDao().getById(projectId) ?: return@withContext false

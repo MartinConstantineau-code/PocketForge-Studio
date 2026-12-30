@@ -18,6 +18,9 @@ interface ProjectDao {
     @Query("SELECT COUNT(*) FROM app_projects")
     suspend fun count(): Int
 
+    @Query("SELECT * FROM app_projects")
+    suspend fun getAllSnapshot(): List<AppProjectEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(project: AppProjectEntity): Long
 

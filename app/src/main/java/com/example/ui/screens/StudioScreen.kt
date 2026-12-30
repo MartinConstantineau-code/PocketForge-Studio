@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -92,6 +93,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
 import com.example.ui.components.rememberVoicePromptTrigger
 import com.example.ui.viewmodel.ExperienceMode
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.ui.viewmodel.ForgeViewModel
 import com.example.ui.viewmodel.WorkspaceRuntimeState
 
@@ -124,6 +127,22 @@ fun StudioScreen(
 
     var pendingDeleteProject by remember { mutableStateOf<com.example.data.local.AppProjectEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var backupMode by remember { mutableStateOf<String?>(null) } // "export" or "restore"
+    var pendingBackupPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    val backupCreateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val pw = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri != null && pw != null) viewModel.exportEncryptedBackup(pw, uri)
+    }
+    val backupOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pw = pendingBackupPassphrase
+        pendingBackupPassphrase = null
+        if (uri != null && pw != null) viewModel.restoreEncryptedBackup(pw, uri)
+    }
     val installedModelCount = remember(models) { models.count { it.isInstalled } }
     val liteRtState by viewModel.liteRtState.collectAsStateWithLifecycle()
     val byokConfig by viewModel.byokConfig.collectAsStateWithLifecycle()
@@ -176,6 +195,27 @@ fun StudioScreen(
                     viewModel.generateAppFromPrompt(prompt = "$title: $desc", explicitName = title)
                 }
             )
+        }
+
+        item {
+            StudioCard {
+                Text(stringResource(R.string.backup_title), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(R.string.backup_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { backupMode = "export" },
+                        modifier = Modifier.testTag("backup_export_button")
+                    ) { Text(stringResource(R.string.backup_export)) }
+                    OutlinedButton(
+                        onClick = { backupMode = "restore" },
+                        modifier = Modifier.testTag("backup_restore_button")
+                    ) { Text(stringResource(R.string.backup_restore)) }
+                }
+            }
         }
 
         item {
@@ -265,6 +305,55 @@ fun StudioScreen(
             onConfirm = { viewModel.deleteProject(project.id) },
             onDismiss = { pendingDeleteProject = null }
         )
+
+    if (backupMode != null) {
+        var passphrase by remember { mutableStateOf("") }
+        var confirm by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { backupMode = null },
+            title = { Text(stringResource(if (backupMode == "export") R.string.backup_passphrase_title_export else R.string.backup_passphrase_title_restore)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (backupMode == "export") {
+                        Text(stringResource(R.string.backup_passphrase_notice), style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text(stringResource(R.string.backup_passphrase_label)) },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.testTag("backup_passphrase_input")
+                    )
+                    if (backupMode == "export") {
+                        OutlinedTextField(
+                            value = confirm,
+                            onValueChange = { confirm = it },
+                            label = { Text(stringResource(R.string.backup_passphrase_repeat)) },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphrase.length >= 8 && (backupMode != "export" || passphrase == confirm),
+                    onClick = {
+                        pendingBackupPassphrase = passphrase.toCharArray()
+                        if (backupMode == "export") {
+                            backupCreateLauncher.launch("pocketforge-backup.pfbk")
+                        } else {
+                            backupOpenLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        }
+                        backupMode = null
+                    },
+                    modifier = Modifier.testTag("backup_passphrase_confirm")
+                ) { Text(stringResource(if (backupMode == "export") R.string.backup_confirm_export else R.string.backup_confirm_restore)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupMode = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
     }
 
     if (showCreateDialog) {
@@ -664,7 +753,7 @@ private fun ProjectOverviewCard(
                 )
                 if (project.deletionState == "deletion_incomplete") {
                     Text(
-                        text = "Deletion incomplete — some data could not be verified as removed. Tap delete again to finish cleanup.",
+                        text = stringResource(R.string.deletion_incomplete_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

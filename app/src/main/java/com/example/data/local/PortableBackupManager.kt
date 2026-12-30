@@ -1,0 +1,198 @@
+package com.example.data.local
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Encrypted portable backup and restore.
+ *
+ * Container format (single file, portable across devices):
+ *   magic "PFBK1" | saltLen(1) | salt | nonceLen(1) | nonce | AES-256-GCM(zip bytes)
+ *
+ * The zip holds a manifest.json (version, creation time, per-entry sha256) plus one
+ * entry per project: project.json (blueprint + metadata, no secrets) and the project
+ * files. Encryption key is derived from a user passphrase with PBKDF2 — the backup
+ * never depends on the originating device, and nothing inside it is plaintext.
+ *
+ * Restore never overwrites existing projects: every restored project is inserted as
+ * a new project row. Vault secrets, model files and user data records are excluded
+ * by design — a backup is portable structure, not a clone of private data.
+ */
+class PortableBackupManager(private val context: Context) {
+
+    data class BackupEntry(
+        val name: String,
+        val description: String,
+        val blueprintJson: String,
+        val targetStack: String,
+        val files: Map<String, String>
+    )
+
+    data class RestoreReport(
+        val restoredProjects: Int,
+        val skippedEntries: Int,
+        val errors: List<String>
+    )
+
+    private val random = SecureRandom()
+
+    private fun deriveKey(passphrase: CharArray, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase, salt, 120_000, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+    }
+
+    fun encrypt(passphrase: CharArray, plaintext: ByteArray): ByteArray {
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val nonce = ByteArray(12).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deriveKey(passphrase, salt), GCMParameterSpec(128, nonce))
+        val ciphertext = cipher.doFinal(plaintext)
+        val out = ByteArrayOutputStream()
+        out.write("PFBK1".toByteArray())
+        out.write(salt.size)
+        out.write(salt)
+        out.write(nonce.size)
+        out.write(nonce)
+        out.write(ciphertext)
+        return out.toByteArray()
+    }
+
+    fun decrypt(passphrase: CharArray, container: ByteArray): ByteArray {
+        require(container.size > 5 && container.copyOfRange(0, 5).contentEquals("PFBK1".toByteArray())) {
+            "Not a PocketForge backup file"
+        }
+        var pos = 5
+        val saltLen = container[pos].toInt() and 0xFF; pos++
+        val salt = container.copyOfRange(pos, pos + saltLen); pos += saltLen
+        val nonceLen = container[pos].toInt() and 0xFF; pos++
+        val nonce = container.copyOfRange(pos, pos + nonceLen); pos += nonceLen
+        val ciphertext = container.copyOfRange(pos, container.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, deriveKey(passphrase, salt), GCMParameterSpec(128, nonce))
+        return cipher.doFinal(ciphertext) // throws AEADBadTagException on wrong passphrase or corruption
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** Build the encrypted backup container for the given projects. */
+    fun buildBackup(passphrase: CharArray, entries: List<BackupEntry>): ByteArray {
+        val zipBytes = ByteArrayOutputStream()
+        ZipOutputStream(zipBytes).use { zip ->
+            val manifest = JSONObject()
+            manifest.put("backupVersion", 1)
+            manifest.put("createdAt", System.currentTimeMillis())
+            manifest.put("projectCount", entries.size)
+            val entriesArr = JSONArray()
+            entries.forEachIndexed { index, entry ->
+                val base = "project_$index"
+                val projectJson = JSONObject().apply {
+                    put("name", entry.name)
+                    put("description", entry.description)
+                    put("blueprintJson", entry.blueprintJson)
+                    put("targetStack", entry.targetStack)
+                }.toString(2)
+                zip.putNextEntry(ZipEntry("$base/project.json"))
+                zip.write(projectJson.toByteArray())
+                zip.closeEntry()
+                val filesArr = JSONArray()
+                entry.files.forEach { (path, content) ->
+                    val data = content.toByteArray()
+                    zip.putNextEntry(ZipEntry("$base/files/$path"))
+                    zip.write(data)
+                    zip.closeEntry()
+                    filesArr.put(JSONObject().apply {
+                        put("path", path)
+                        put("sha256", sha256(data))
+                    })
+                }
+                entriesArr.put(JSONObject().apply {
+                    put("name", entry.name)
+                    put("files", filesArr)
+                })
+            }
+            manifest.put("entries", entriesArr)
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(manifest.toString(2).toByteArray())
+            zip.closeEntry()
+        }
+        return encrypt(passphrase, zipBytes.toByteArray())
+    }
+
+    data class ParsedBackup(val entries: List<BackupEntry>, val checksumErrors: List<String>)
+
+    /** Decrypt and validate a backup container. Throws on wrong passphrase/corruption. */
+    fun parseBackup(passphrase: CharArray, container: ByteArray): ParsedBackup {
+        val zipBytes = decrypt(passphrase, container)
+        val files = mutableMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) files[entry.name] = zip.readBytes()
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        val manifestText = files["manifest.json"]?.toString(Charsets.UTF_8)
+            ?: throw IllegalArgumentException("Backup has no manifest")
+        val manifest = JSONObject(manifestText)
+        require(manifest.optInt("backupVersion") == 1) { "Unsupported backup version" }
+
+        val checksumErrors = mutableListOf<String>()
+        val checksums = mutableMapOf<Pair<Int, String>, String>()
+        val entriesArr = manifest.getJSONArray("entries")
+        for (i in 0 until entriesArr.length()) {
+            val e = entriesArr.getJSONObject(i)
+            val filesArr = e.optJSONArray("files") ?: continue
+            for (j in 0 until filesArr.length()) {
+                val f = filesArr.getJSONObject(j)
+                checksums[i to f.getString("path")] = f.getString("sha256")
+            }
+        }
+
+        val entries = mutableListOf<BackupEntry>()
+        var index = 0
+        while (true) {
+            val projectText = files["project_$index/project.json"]?.toString(Charsets.UTF_8) ?: break
+            val projectJson = JSONObject(projectText)
+            val projectFiles = mutableMapOf<String, String>()
+            val prefix = "project_$index/files/"
+            files.filterKeys { it.startsWith(prefix) }.forEach { (key, data) ->
+                val rel = key.removePrefix(prefix)
+                val expected = checksums[index to rel]
+                if (expected != null && sha256(data) != expected) {
+                    checksumErrors.add("$rel (checksum mismatch)")
+                } else {
+                    projectFiles[rel] = data.toString(Charsets.UTF_8)
+                }
+            }
+            entries.add(
+                BackupEntry(
+                    name = projectJson.getString("name"),
+                    description = projectJson.optString("description", ""),
+                    blueprintJson = projectJson.optString("blueprintJson", "{}"),
+                    targetStack = projectJson.optString("targetStack", "Flutter"),
+                    files = projectFiles
+                )
+            )
+            index++
+        }
+        return ParsedBackup(entries, checksumErrors)
+    }
+}
