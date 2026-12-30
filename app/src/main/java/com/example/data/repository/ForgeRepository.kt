@@ -830,21 +830,29 @@ class ForgeRepository(
             var skipped = 0
             parsed.entries.forEach { entry ->
                 var newId: Long? = null
+                var activated = false
                 try {
+                    maybeInjectFault("before_project_insertion")
                     newId = insertRestoredProject(entry)
+                    maybeInjectFault("after_project_insertion")
                     // Durable lifecycle journal: recorded BEFORE any mutation so an
                     // interrupted restore is rolled back on next startup.
+                    maybeInjectFault("before_journal_creation")
                     restoreJournal.beginRestore(newId!!, entry.name)
+                    maybeInjectFault("after_journal_creation")
                     // Write files into the fresh workspace. No scaffold is generated:
                     // the workspace starts empty and receives exactly the backed-up files.
                     // Internal proposal files go through their dedicated restoration
                     // channel so workspace ownership stays consistent after restore.
+                    var fileIndex = 0
                     entry.files.forEach { (path, content) ->
                         if (path.startsWith("proposals/")) {
                             fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
                         } else {
                             fileManager.writeSingleFile(newId, path, content)
                         }
+                        fileIndex++
+                        if (fileIndex == entry.files.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
                     }
                     // Verify every file landed correctly before activating.
                     val verificationFailure = entry.files.entries.firstOrNull { (path, content) ->
@@ -856,6 +864,7 @@ class ForgeRepository(
                     // Restore application records into the new project's own preview database.
                     if (entry.recordsJson != null) {
                         // v2 exact restoration: schemas, original ids, exact typed values.
+                        maybeInjectFault("midway_database_restoration")
                         val stats = previewEngine(newId).restoreBackupJson(java.io.StringReader(entry.recordsJson))
                         // Post-restore verification against the backup inventory.
                         entry.recordInventoryJson?.let { invText ->
@@ -864,6 +873,7 @@ class ForgeRepository(
                             for (i in 0 until invArr.length()) {
                                 declaredRows += invArr.getJSONObject(i).getLong("rowCount")
                             }
+                            maybeInjectFault("during_inventory_verification")
                             if (declaredRows != stats.rows) {
                                 throw java.io.IOException(
                                     "Record verification failed: backup declares $declaredRows rows, restored ${stats.rows}"
@@ -875,16 +885,23 @@ class ForgeRepository(
                         restoreLegacyRecordsIntoPreview(newId, entry.legacyRecords)
                     }
                     restored++
-                    // Journal entry cleared only after every verification passed:
-                    // the project is now a complete, consistent restoration.
+                    maybeInjectFault("before_activation")
+                    // Activation only after every verification passed — the project
+                    // becomes visible atomically, then the journal entry is cleared.
+                    db.projectDao().updateRestoreState(newId!!, "active")
+                    activated = true
+                    maybeInjectFault("after_activation")
                     restoreJournal.finish(newId!!)
+                    maybeInjectFault("during_cleanup")
                 } catch (e: Exception) {
                     skipped++
                     errors.add("${entry.name}: ${e.message}")
-                    // Roll back everything for this entry: row, workspace, preview database.
-                    if (newId != null) {
+                    // Roll back everything for this entry — but NEVER after activation:
+                    // an activated project is complete and visible; a post-activation
+                    // failure must not delete it. Startup recovery converges journal state.
+                    if (newId != null && !activated) {
                         try {
-                            db.projectDao().deleteById(newId)
+                            if (restoreFaultInjection != "during_rollback") db.projectDao().deleteById(newId)
                             fileManager.deleteProjectStorage(newId)
                             synchronized(this@ForgeRepository) { previews.remove(newId)?.close() }
                             appContext.deleteDatabase("preview_$newId.db")
@@ -940,6 +957,20 @@ class ForgeRepository(
      * rollback: remove the row, workspace, preview database and journal entry.
      * Returns the names of the interrupted projects that were cleaned up.
      */
+    /** Test-only fault injection: when set, the restore pipeline throws at the named point. */
+    @Volatile
+    var restoreFaultInjection: String? = null
+
+    class InjectedRestoreFault(point: String) : Exception("injected fault at $point")
+
+    private fun maybeInjectFault(point: String) {
+        if (restoreFaultInjection == point) throw InjectedRestoreFault(point)
+    }
+
+    suspend fun projectCountForTesting(): Int = db.projectDao().count()
+    suspend fun visibleProjectNamesForTesting(): List<String> = db.projectDao().getAllSnapshot().map { it.name }
+    suspend fun incompleteRestoreCountForTesting(): Int = db.projectDao().idsWithIncompleteRestore().size
+
     /** Test hook: place a project row into a given restoration lifecycle state. */
     suspend fun setRestoreStateForTesting(projectId: Long, state: String) {
         db.projectDao().updateRestoreState(projectId, state)
