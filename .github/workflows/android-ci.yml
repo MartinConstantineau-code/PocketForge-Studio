@@ -69,6 +69,9 @@ jobs:
           # the exact generated store code runs against real SQLite via ffi.
           mkdir -p test
           cp "$GITHUB_WORKSPACE/tools/flutter_tests/persistence_test.dart" test/
+          # rewrite the import to the generated project's actual package name
+          PKG=$(grep -m1 '^name:' pubspec.yaml | awk '{print $2}')
+          sed -i "s/package:forge_fixture\//package:${PKG}\//" test/persistence_test.dart
           flutter pub add dev:sqflite_common_ffi
           # flutter_test is a sdk dependency: add it directly to pubspec dev_dependencies
           python3 "$GITHUB_WORKSPACE/tools/flutter_tests/ensure_test_deps.py"

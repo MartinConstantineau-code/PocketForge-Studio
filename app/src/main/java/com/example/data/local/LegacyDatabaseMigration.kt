@@ -63,20 +63,21 @@ object LegacyDatabaseMigration {
         dbFile.copyTo(backup, overwrite = false)
 
         try {
-            // 2. Open the plaintext original read-only with SQLCipher (empty key opens plaintext).
+            // 2. Read the plaintext original with the system SQLite library (plaintext
+            // always opens) and copy it into the encrypted target written by SQLCipher
+            // with the real raw key. This avoids any empty-key ambiguity: no database is
+            // ever opened with the wrong key semantics.
             System.loadLibrary("sqlcipher")
-            val source = SQLiteDatabase.openDatabase(
-                dbFile.absolutePath, "", null,
-                SQLiteDatabase.OPEN_READONLY,
-                null, null
+            val plain = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY
             )
-            // 3. Attach a fresh encrypted target and export everything into it.
-            val hexKey = passphrase.joinToString("") { "%02x".format(it) }
-            source.rawExecSQL("ATTACH DATABASE '${temp.absolutePath}' AS encrypted KEY \"x'$hexKey'\"")
-            source.rawExecSQL("SELECT sqlcipher_export('encrypted')")
-            source.rawExecSQL("DETACH DATABASE encrypted")
-            val inventory = tableInventory(source)
-            source.close()
+            val inventory = tableInventoryPlain(plain)
+            temp.delete()
+            val target = SQLiteDatabase.openOrCreateDatabase(temp.absolutePath, passphrase, null, null)
+            copyAllTables(plain, target)
+            target.close()
+            plain.close()
 
             // 4. Validate the encrypted copy by re-opening it with the real passphrase.
             val check = SQLiteDatabase.openDatabase(
@@ -116,6 +117,63 @@ object LegacyDatabaseMigration {
                     dbFile.absolutePath + " (backup: " + backup.absolutePath + "). Cause: " + (e.message ?: e),
                 e
             )
+        }
+    }
+
+    private fun copyAllTables(
+        plain: android.database.sqlite.SQLiteDatabase,
+        target: SQLiteDatabase
+    ) {
+        val schema = mutableMapOf<String, String>()
+        plain.rawQuery(
+            "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL",
+            null
+        ).use { c -> while (c.moveToNext()) schema[c.getString(0)] = c.getString(1) }
+        schema.forEach { (table, ddl) -> target.execSQL(ddl) }
+        // Preserve AUTOINCREMENT counters so re-inserted rows keep their key space.
+        val hasSeq = plain.rawQuery(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'", null
+        ).use { c -> c.moveToFirst() && c.getLong(0) > 0L }
+        if (hasSeq) {
+            plain.rawQuery("SELECT name, seq FROM sqlite_sequence", null).use { c ->
+                while (c.moveToNext()) {
+                    val values = android.content.ContentValues()
+                    values.put("name", c.getString(0))
+                    values.put("seq", c.getLong(1))
+                    runCatching { target.insert("sqlite_sequence", null, values) }
+                }
+            }
+        }
+        schema.keys.forEach { table ->
+            plain.rawQuery("SELECT * FROM \"$table\"", null).use { c ->
+                while (c.moveToNext()) {
+                    val values = android.content.ContentValues()
+                    for (i in 0 until c.columnCount) {
+                        val col = c.getColumnName(i)
+                        when (c.getType(i)) {
+                            android.database.Cursor.FIELD_TYPE_INTEGER -> values.put(col, c.getLong(i))
+                            android.database.Cursor.FIELD_TYPE_FLOAT -> values.put(col, c.getDouble(i))
+                            android.database.Cursor.FIELD_TYPE_BLOB -> values.put(col, c.getBlob(i))
+                            android.database.Cursor.FIELD_TYPE_NULL -> values.putNull(col)
+                            else -> values.put(col, c.getString(i))
+                        }
+                    }
+                    target.insert(table, null, values)
+                }
+            }
+        }
+    }
+
+    private fun tableInventoryPlain(db: android.database.sqlite.SQLiteDatabase): Map<String, Long> {
+        val tables = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'android_metadata'",
+            null
+        ).use { c -> while (c.moveToNext()) tables.add(c.getString(0)) }
+        return tables.associateWith { table ->
+            db.rawQuery("SELECT COUNT(*) FROM \"$table\"", null).use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            }
         }
     }
 
