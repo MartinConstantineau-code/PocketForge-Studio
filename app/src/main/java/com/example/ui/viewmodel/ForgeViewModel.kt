@@ -113,6 +113,9 @@ class ForgeViewModel(
     private var editorDebounceJob: kotlinx.coroutines.Job? = null
     private var lastEditorEditAt: Long = 0L
     private var editorSessionCounter: Int = 0
+    // Monotonic edit revision: incremented on every acknowledged text change. Saves
+    // capture the revision they commit; completion must never mark a NEWER revision clean.
+    private var editorRevision = 0L
     private val draftWriteTokens = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     val localModels: StateFlow<List<LocalModelEntity>> = repository.localModels
@@ -784,6 +787,14 @@ class ForgeViewModel(
             return
         }
         val draft = repository.loadEditorDraft(projectId, relativePath)
+        // Revalidate after suspending: a delayed load must never replace active edits
+        // or contaminate another session's editor state.
+        if (session != null && session != editorSessionCounter) return
+        run {
+            val now = _runtime.value
+            if (now.editorOwnerProjectId != null && now.editorOwnerProjectId != projectId) return
+            if (now.editorDraftDirty && now.selectedFilePath != relativePath) return
+        }
         editorUndo.clear()
         editorRedo.clear()
         val committedSha = com.example.data.local.EditorDraftStore.sha256(committed)
@@ -826,6 +837,7 @@ class ForgeViewModel(
     fun onEditorTextChange(projectId: Long, text: String) {
         val state = _runtime.value
         if (state.selectedFilePath.isBlank()) return
+        editorRevision++
         if (state.editorLoading) return
         if (state.editorOwnerProjectId != projectId) return
         val now = System.currentTimeMillis()
@@ -929,8 +941,8 @@ class ForgeViewModel(
     }
 
     fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+        // 1. Immutable snapshot of the intended operation, captured before any async work.
         val state = _runtime.value
-        // The editor session must own this exact project+file and have finished loading.
         if (state.editorOwnerProjectId != projectId || state.selectedFilePath != relativePath) {
             postStatus("Save blocked: the editor is not bound to this file. Reopen the file and try again.")
             return
@@ -939,69 +951,111 @@ class ForgeViewModel(
             postStatus("Still loading — try saving again in a moment.")
             return
         }
+        val saveSession = editorSessionCounter
+        val saveRevision = editorRevision
+        val savedContent = content
         editorDebounceJob?.cancel()
         draftWriteTokens.remove("$projectId:$relativePath")
         viewModelScope.launch {
             try {
-                repository.saveWorkspaceFile(projectId, relativePath, content)
+                repository.saveWorkspaceFile(projectId, relativePath, savedContent)
             } catch (_: java.io.IOException) {
-                // Claim draft preservation only after the draft write is verified.
-                val draftOk = try {
-                    repository.saveEditorDraft(projectId, relativePath, editorBaseSha, content)
-                    true
-                } catch (_: Exception) {
-                    false
+                // 2. Failure path: only touch UI state if this save is still current.
+                if (saveSession == editorSessionCounter &&
+                    _runtime.value.editorOwnerProjectId == projectId &&
+                    _runtime.value.selectedFilePath == relativePath
+                ) {
+                    val draftOk = try {
+                        repository.saveEditorDraft(projectId, relativePath, editorBaseSha, savedContent)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    postStatus(
+                        if (draftOk) "Save failed. Your edits are kept as a draft."
+                        else "Save failed and the draft could not be written — copy your text somewhere safe before closing."
+                    )
                 }
-                postStatus(
-                    if (draftOk) "Save failed. Your edits are kept as a draft."
-                    else "Save failed and the draft could not be written — copy your text somewhere safe before closing."
-                )
                 return@launch
             }
+            // 3. Post-suspend revalidation: a delayed save must never mutate an editor
+            // session that has moved on (other file, other project, or closed editor).
+            if (saveSession != editorSessionCounter) return@launch
+            val current = _runtime.value
+            if (current.editorOwnerProjectId != projectId || current.selectedFilePath != relativePath) return@launch
+
             repository.clearEditorDraft(projectId, relativePath)
-            editorBaseSha = com.example.data.local.EditorDraftStore.sha256(content)
-            editorUndo.clear()
-            editorRedo.clear()
+            editorBaseSha = com.example.data.local.EditorDraftStore.sha256(savedContent)
+            // 4. Revision awareness: if the user typed after this save started, the newer
+            //    text (revision > saveRevision) stays visible, dirty and recoverable —
+            //    the save of revision N never marks revision N+1 clean.
+            val userTypedMore = editorRevision != saveRevision
+            if (!userTypedMore) {
+                editorUndo.clear()
+                editorRedo.clear()
+            }
             _runtime.update {
                 it.copy(
-                    editorText = content,
-                    editorDraftDirty = false,
+                    selectedFileContent = savedContent,
+                    editorDraftDirty = userTypedMore,
                     editorDraftRecovered = false,
                     editorDraftConflicted = false,
-                    editorCanUndo = false,
-                    editorCanRedo = false
+                    editorCanUndo = if (userTypedMore) it.editorCanUndo else false,
+                    editorCanRedo = if (userTypedMore) it.editorCanRedo else false
                 )
             }
-            if (_runtime.value.selectedProjectId != projectId) return@launch
             val files = repository.listWorkspaceFiles(projectId)
             val isHtml = relativePath == "app/index.html"
             _runtime.update {
                 it.copy(
                     projectFiles = files,
-                    selectedFilePath = relativePath,
-                    selectedFileContent = content,
                     htmlOwnerId = if (isHtml) projectId else it.htmlOwnerId,
-                    runnableAppHtml = if (isHtml) content else it.runnableAppHtml,
+                    runnableAppHtml = if (isHtml) savedContent else it.runnableAppHtml,
                     runtimeReloadNonce = if (isHtml) it.runtimeReloadNonce + 1 else it.runtimeReloadNonce
                 )
             }
             postStatus(
-                if (isHtml) "Saved app/index.html — live app updated!"
-                else "Saved $relativePath locally"
+                when {
+                    userTypedMore -> "Saved $relativePath — your newer edits are still unsaved."
+                    isHtml -> "Saved app/index.html — live app updated!"
+                    else -> "Saved $relativePath locally"
+                }
             )
         }
     }
 
+    /**
+     * Dedicated file creation — separate from saving. Saving requires the editor to
+     * own the path; creation cannot (the file does not exist yet), so it writes
+     * atomically through the repository, refreshes the tree and then binds the new
+     * file to the editor like any other selection.
+     */
     fun createWorkspaceFile(projectId: Long, relativePath: String, initialContent: String) {
-        if (relativePath.isBlank()) return
-        if (relativePath.startsWith("/") || relativePath.contains('\\') ||
-            relativePath.split('/').any { it.isBlank() || it == "." || it == ".." } ||
-            relativePath.startsWith("proposals/") ||
-            _runtime.value.projectFiles.any { it.relativePath == relativePath.trim() }) {
-            postStatus("Use an unused relative path outside proposals/.")
+        val clean = relativePath.trim().trim('/')
+        if (clean.isBlank()) return
+        if (clean.startsWith("/") || clean.contains('\\') ||
+            clean.split('/').any { it.isBlank() || it == "." || it == ".." } ||
+            clean.startsWith("proposals/")) {
+            postStatus("Use a valid relative path outside proposals/.")
             return
         }
-        saveWorkspaceFile(projectId, relativePath.trim(), initialContent)
+        if (_runtime.value.projectFiles.any { it.relativePath == clean }) {
+            postStatus("A file named $clean already exists — nothing was overwritten.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.createWorkspaceFile(projectId, clean, initialContent)
+            } catch (e: Exception) {
+                postStatus("Could not create $clean: ${e.message ?: "write failed"}")
+                return@launch
+            }
+            refreshProjectFiles(projectId)
+            // Bind the new file to the editor like any other file selection; the
+            // outgoing file's draft is preserved by the selection logic.
+            selectWorkspaceFile(projectId, clean)
+            postStatus("Created $clean")
+        }
     }
 
     fun deleteWorkspaceFile(projectId: Long, relativePath: String) {

@@ -602,6 +602,12 @@ class ForgeRepository(
         fileManager.writeSingleFile(projectId, relativePath, content)
     }
 
+    /** Create a new workspace file, failing rather than overwriting an existing one. */
+    suspend fun createWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+        requireWritable(projectId)
+        fileManager.createSingleFile(projectId, relativePath, content)
+    }
+
     suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) {
         requireWritable(projectId)
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)

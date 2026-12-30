@@ -410,6 +410,22 @@ class LocalWorkspaceFileManager(private val context: Context) {
             }
         }
 
+    /** Create a file atomically; fails instead of overwriting existing content. */
+    suspend fun createSingleFile(projectId: Long, relativePath: String, content: String) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                if (path.startsWith("proposals/")) {
+                    throw java.io.IOException("Generated proposals are read only")
+                }
+                val target = File(getProjectDir(projectId), path)
+                if (target.exists()) {
+                    throw java.io.IOException("A file named $path already exists.")
+                }
+                atomicWrite(target, content)
+            }
+        }
+
     suspend fun readSingleFile(projectId: Long, relativePath: String): String =
         withContext(Dispatchers.IO) {
             val target = File(getProjectDir(projectId), sanitizeRelativePath(relativePath))
