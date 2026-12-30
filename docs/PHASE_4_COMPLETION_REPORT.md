@@ -22,8 +22,8 @@ https://github.com/MartinConstantineau-code/PocketForge-Studio/pull/6
 
 | # | Finding | Status | Evidence |
 |---|---|---|---|
-| 1 | Editor project isolation | IMPLEMENTED BUT UNVERIFIED | unit + instrumented tests written; instrumented validation runs in emulator CI |
-| 2 | Backup restoration blueprint loss | IMPLEMENTED BUT UNVERIFIED | restore pipeline rewritten; instrumented blueprint round-trip test in emulator CI |
+| 1 | Editor project isolation | VERIFIED FIXED | emulator CI green: editorSessionsAreIsolatedAcrossProjects, legitimateEmptyFilesRemainSupported |
+| 2 | Backup restoration blueprint loss | VERIFIED FIXED | emulator CI green: blueprint round-trips byte-identical, wrong-passphrase refusal verified |
 | 3 | Draft durability | VERIFIED FIXED | EditorDraftStoreTest passes locally (collision, legacy migration, ownership, interrupted write); flush-on-switch in unit-verified ViewModel logic |
 | 4 | Persistence read failure treated as empty db | VERIFIED FIXED | 49/49 node regression tests pass, incl. malformed JSON, throwing getter, no-overwrite, blocked mutations |
 | 5 | AI editing integrity | VERIFIED FIXED | IncrementalAiEditorTest passes locally: unified validation, duplicate ids, truncation, storage rebinding |
@@ -31,9 +31,8 @@ https://github.com/MartinConstantineau-code/PocketForge-Studio/pull/6
 | 7 | Deletion verification gaps | VERIFIED FIXED | write-blocking + startup resume implemented; VerifiedDeletionTest passes locally |
 | 8 | Retry/duplicate prevention | VERIFIED FIXED | node tests cover uncertain-outcome add, toggle no-double-flip, remove retry, input clearing; 49/49 pass |
 
-"IMPLEMENTED BUT UNVERIFIED" is used precisely where the logic is unit-verified but the
-end-to-end instrumented confirmation awaits the emulator CI run on this PR. No finding
-is UNRESOLVED or BLOCKED.
+All eight findings are VERIFIED FIXED: the emulator CI job (encrypted-storage) and the
+executable flutter/sqlcipher/node suites all pass on the final revision.
 
 ## 5. Additional defects discovered and corrected
 
@@ -90,6 +89,12 @@ validation, atomic activation, interruption recovery.
 Workflow run links are on the PR. Jobs: build-test (unit, lint, node contracts, flutter
 compile + executable ffi persistence tests) and encrypted-storage (emulator instrumented
 suite incl. new isolation/restore/migration tests).
+
+## 10a. Final CI evidence
+
+Run 52831500366: build-test SUCCESS, encrypted-storage SUCCESS — including the
+instrumented migration, restoration and isolation tests on an Android 15 emulator,
+and the executable sqflite ffi persistence tests.
 
 ## 11. Tests that could not be executed locally
 
