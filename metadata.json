@@ -1,0 +1,6 @@
+{
+  "name": "ForgeLocal",
+  "description": "Offline-first on-device no-code and full-stack mobile app builder with multi-model local AI orchestration, RAG vector store, SQLite workbench, Flutter export, post-quantum cryptography, and zero-knowledge proofs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

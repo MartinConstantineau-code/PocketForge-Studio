@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">ForgeLocal</string>
+    <string name="studio_tagline">Calm Offline App Studio</string>
+    <string name="nav_studio">Create</string>
+    <string name="nav_models">AI Brain</string>
+    <string name="nav_data">Data</string>
+    <string name="nav_vault">Privacy</string>
+    <string name="status_offline_ready">Saved privately on this phone</string>
+    <string name="cd_hero_banner">Calm botanical paper-craft illustration for ForgeLocal studio</string>
+    <string name="cd_create_project">Create new local project</string>
+    <string name="cd_export_flutter">Export Flutter cross-platform bundle</string>
+    <string name="cd_import_model">Import local model file</string>
+    <string name="cd_import_document">Import local document into RAG vector store</string>
+    <string name="cd_toggle_theme">Switch between Daylight Calm and Evening Calm theme</string>
+    <string name="cd_toggle_mode">Switch between Guided beginner mode and Technical developer mode</string>
+    <string name="cd_back">Navigate back</string>
+</resources>

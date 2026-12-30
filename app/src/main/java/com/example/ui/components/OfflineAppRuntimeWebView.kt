@@ -1,0 +1,313 @@
+package com.example.ui.components
+
+import android.annotation.SuppressLint
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+
+/**
+ * Sandboxed JavaScript bridge exposed as `window.ForgeLocal` inside generated offline apps.
+ * Executes strictly on WebView's background bridge thread with parameterized local SQLite & RAG calls.
+ */
+class OfflineAppJsBridge(
+    private val onListRecords: (tableName: String) -> String,
+    private val onAddRecord: (tableName: String, title: String, tag: String, status: String) -> Long,
+    private val onToggleStatus: (tableName: String, id: Long) -> String,
+    private val onDeleteRecord: (tableName: String, id: Long) -> Boolean,
+    private val onClearCompleted: (tableName: String) -> Int,
+    private val onSearchNotes: (query: String, collection: String) -> String
+) {
+    @JavascriptInterface
+    fun listRecords(tableName: String): String = onListRecords(tableName)
+
+    @JavascriptInterface
+    fun addRecord(tableName: String, title: String, tag: String, status: String): Long =
+        onAddRecord(tableName, title, tag, status)
+
+    @JavascriptInterface
+    fun toggleStatus(tableName: String, id: Long): String = onToggleStatus(tableName, id)
+
+    @JavascriptInterface
+    fun deleteRecord(tableName: String, id: Long): Boolean = onDeleteRecord(tableName, id)
+
+    @JavascriptInterface
+    fun clearCompleted(tableName: String): Int = onClearCompleted(tableName)
+
+    @JavascriptInterface
+    fun searchNotes(query: String, collection: String): String = onSearchNotes(query, collection)
+}
+
+/**
+ * 100% offline sandboxed runtime for executing ForgeLocal's generated standalone apps (`app/index.html`).
+ *
+ * Security & privacy guarantees:
+ * - `blockNetworkLoads = true` and `blockNetworkImage = true` (0 external network sockets)
+ * - `allowFileAccess = false` and `allowContentAccess = false`
+ * - Blocks all external URL navigation via `WebViewClient`
+ * - Bridges strictly to local parameterized SQLite CRUD and on-device Vector RAG search
+ */
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+fun OfflineAppRuntimeWebView(
+    htmlContent: String,
+    reloadKey: String,
+    darkTheme: Boolean,
+    bridge: OfflineAppJsBridge,
+    allowParentScrollIntercept: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val injectedHtml = remember(htmlContent, darkTheme) {
+        if (darkTheme && htmlContent.contains("<body>")) {
+            htmlContent.replaceFirst("<body>", "<body class=\"dark\">")
+        } else {
+            htmlContent
+        }
+    }
+
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewHolder[0]?.let { wv ->
+                wv.removeJavascriptInterface("ForgeLocal")
+                wv.stopLoading()
+                wv.destroy()
+            }
+            webViewHolder[0] = null
+        }
+    }
+
+    AndroidView(
+        modifier = modifier.testTag("offline_app_runtime_webview"),
+        factory = { context ->
+            WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                settings.apply {
+                    javaScriptEnabled = true // Strictly local offline HTML with network loads blocked
+                    domStorageEnabled = true
+                    blockNetworkLoads = true
+                    blockNetworkImage = true
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
+                    builtInZoomControls = false
+                    displayZoomControls = false
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        // Block all external navigations inside offline generated apps
+                        return true
+                    }
+                }
+                addJavascriptInterface(bridge, "ForgeLocal")
+                if (allowParentScrollIntercept) {
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
+                    }
+                }
+                tag = reloadKey
+                loadDataWithBaseURL(
+                    "https://forgelocal.offline/",
+                    injectedHtml,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+                webViewHolder[0] = this
+            }
+        },
+        update = { webView ->
+            if (webView.tag != reloadKey) {
+                webView.tag = reloadKey
+                webView.loadDataWithBaseURL(
+                    "https://forgelocal.offline/",
+                    injectedHtml,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+            }
+        }
+    )
+}
+
+/**
+ * Full-screen standalone launcher overlay that runs any generated ForgeLocal app edge-to-edge
+ * with its own UI, tabs, interactive tools, and live local SQLite persistence, plus a clean
+ * top studio return bar.
+ */
+@Composable
+fun FullScreenGeneratedAppOverlay(
+    appName: String,
+    htmlContent: String,
+    reloadKey: String,
+    darkTheme: Boolean,
+    bridge: OfflineAppJsBridge,
+    onEditCode: () -> Unit,
+    onExit: () -> Unit
+) {
+    BackHandler(onBack = onExit)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("fullscreen_generated_app_overlay")
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = onExit,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("exit_fullscreen_app_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Return to ForgeLocal Studio",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Studio",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.OfflinePin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = appName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    onClick = onEditCode,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("fullscreen_edit_code_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = "Edit generated app code",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            OfflineAppRuntimeWebView(
+                htmlContent = htmlContent,
+                reloadKey = reloadKey,
+                darkTheme = darkTheme,
+                bridge = bridge,
+                allowParentScrollIntercept = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
