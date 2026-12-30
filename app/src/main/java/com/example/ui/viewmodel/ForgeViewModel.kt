@@ -353,14 +353,12 @@ class ForgeViewModel(
                     engineUsed = "offline template (first model did not return a complete draft)"
                     if (draft != null) {
                         repository.saveRunnableAppHtml(result.projectId, draft)
-                        engineUsed = "${pair.first.name} only (review unavailable or draft too long)"
-                        if (draft.length <= 9000) {
-                            val revised = runStage(pair.second, "Review and complete this draft for: $effectivePrompt",
-                                result.appName, result.primaryTable, draft)
-                            if (revised != null) {
-                                repository.saveRunnableAppHtml(result.projectId, revised)
-                                engineUsed = "${pair.first.name} then ${pair.second.name}"
-                            }
+                        engineUsed = "${pair.first.name} only (review unavailable)"
+                        val revised = runStage(pair.second, "Review and complete this draft for: $effectivePrompt",
+                            result.appName, result.primaryTable, draft)
+                        if (revised != null) {
+                            repository.saveRunnableAppHtml(result.projectId, revised)
+                            engineUsed = "${pair.first.name} then ${pair.second.name}"
                         }
                     }
                 } else if (repository.liteRtRuntime.isModelReady()) {
@@ -421,10 +419,7 @@ class ForgeViewModel(
             _runtime.update { it.copy(isGeneratingApp = true) }
             try {
                 val snapshot = repository.getProjectSnapshot(project.id) ?: return@launch
-                if ((repository.liteRtRuntime.isModelReady() || approvedCloud != null) && snapshot.second.length > 9000) {
-                    postStatus("This preview exceeds the safe AI edit limit. Edit the source directly.")
-                    return@launch
-                }
+
                 run {
                     val stack = undoStacks.getOrPut(project.id) { ArrayDeque() }
                     stack.addLast(snapshot)

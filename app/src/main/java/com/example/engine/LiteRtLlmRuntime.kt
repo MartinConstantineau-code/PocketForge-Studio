@@ -398,7 +398,11 @@ Rules:
                     fullReply.append(text)
                     _state.update { it.copy(streamingPreview = fullReply.toString().takeLast(1200)) }
                 }
-                extractStandaloneHtml(fullReply.toString())
+                if (existingHtml.isNullOrBlank()) {
+                    extractStandaloneHtml(fullReply.toString())
+                } else {
+                    IncrementalAiEditor.applyModelOutput(existingHtml, fullReply.toString())?.html
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -459,14 +463,7 @@ fun buildCodeGenPrompt(
     Remember: single self-contained <!DOCTYPE html>...</html> with inline CSS & JS, zero external links, responsive mobile layout, and working interactive features.
     """.trimIndent()
 } else {
-    require(existingHtml.length <= 9000) { "Document exceeds safe rewrite limit" }
-    """
-    Update the existing offline mobile app "$appName" with this user change request:
-    $userPrompt
-
-    Existing HTML (update and return the COMPLETE updated <!DOCTYPE html>...</html> file):
-    $existingHtml
-    """.trimIndent()
+    IncrementalAiEditor.buildEditPrompt(userPrompt, appName, tableName, existingHtml)
 }
 
 /**

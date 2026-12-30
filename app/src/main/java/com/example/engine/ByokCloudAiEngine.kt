@@ -83,8 +83,11 @@ class ByokCloudAiEngine {
                     userMessage = userMessage
                 )
             }
-            val html = extractStandaloneHtml(rawText)
-                ?: return@withContext Result.failure(IllegalStateException("Provider returned a reply without valid HTML."))
+            val html = if (existingHtml.isNullOrBlank()) {
+                extractStandaloneHtml(rawText)
+            } else {
+                IncrementalAiEditor.applyModelOutput(existingHtml, rawText)?.html
+            } ?: return@withContext Result.failure(IllegalStateException("Provider returned a reply without valid HTML or applicable patches."))
             Result.success(html)
         } catch (e: Exception) {
             Result.failure(e)
