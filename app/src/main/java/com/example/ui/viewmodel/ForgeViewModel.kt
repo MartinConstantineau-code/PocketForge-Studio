@@ -164,6 +164,11 @@ class ForgeViewModel(
 
     init {
         viewModelScope.launch {
+            // Startup recovery passes before anything else: interrupted deletions and
+            // interrupted restorations are finished/rolled back so no partial lifecycle
+            // state is ever presented as successful.
+            repository.resumeIncompleteDeletions()
+            repository.resumeInterruptedRestores()
             repository.ensureSeededOfflineWorkspace()
             refreshSqlTables()
             runSqlQuery("SELECT id, title, priority, status FROM tasks ORDER BY id DESC;")
@@ -192,6 +197,27 @@ class ForgeViewModel(
         }
         super.onCleared()
         repository.liteRtRuntime.shutdown()
+    }
+
+    /**
+     * Persist any dirty editor draft immediately and synchronously. Navigation must
+     * never silently discard unsaved work: cancelling the debounced write without
+     * flushing first is exactly the 800 ms data-loss gap. Draft writes are small,
+     * atomic and idempotent, so a best-effort synchronous flush here is safe even if
+     * a debounced write is mid-flight.
+     */
+    private fun flushPendingDraftNow() {
+        val state = _runtime.value
+        val owner = state.editorOwnerProjectId
+        if (state.editorDraftDirty && owner != null && state.selectedFilePath.isNotBlank()) {
+            try {
+                kotlinx.coroutines.runBlocking {
+                    repository.saveEditorDraft(owner, state.selectedFilePath, editorBaseSha, state.editorText)
+                }
+            } catch (_: Exception) {
+                // Best effort: never crash navigation because a draft write failed.
+            }
+        }
     }
 
     fun toggleDarkTheme() {
@@ -236,6 +262,7 @@ class ForgeViewModel(
 
     fun openProject(projectId: Long, startOnPreview: Boolean = false) {
         editorDebounceJob?.cancel()
+        flushPendingDraftNow()
         editorSessionCounter++
         editorUndo.clear()
         editorRedo.clear()
@@ -289,6 +316,7 @@ class ForgeViewModel(
 
     fun closeProject() {
         editorDebounceJob?.cancel()
+        flushPendingDraftNow()
         editorSessionCounter++
         editorUndo.clear()
         editorRedo.clear()
@@ -349,6 +377,7 @@ class ForgeViewModel(
         return OfflineAppJsBridge(
             projectId = projectId,
             onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
+            onListRecordsV2 = { table -> engine.queryTableRecordsResultSync(table) },
             onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
             onToggleStatus = { table, id -> engine.toggleRecordStatusSync(table, id) },
             onDeleteRecord = { table, id -> engine.deleteRecordByIdSync(table, id) },
@@ -357,7 +386,11 @@ class ForgeViewModel(
             onAddRecordResult = { table, title, tag, status -> engine.insertAppRecordResultSync(table, title, tag, status).toJson() },
             onToggleStatusResult = { table, id -> engine.toggleRecordStatusResultSync(table, id).toJson() },
             onDeleteRecordResult = { table, id -> engine.deleteRecordResultSync(table, id).toJson() },
-            onClearCompletedResult = { table -> engine.clearCompletedResultSync(table).toJson() }
+            onClearCompletedResult = { table -> engine.clearCompletedResultSync(table).toJson() },
+            onAddRecordV3 = { table, title, tag, status, opId -> engine.addRecordV3Sync(table, title, tag, status, opId).toJson() },
+            onToggleStatusV3 = { table, id, opId -> engine.toggleStatusV3Sync(table, id, opId).toJson() },
+            onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
+            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() }
         )
     }
 
