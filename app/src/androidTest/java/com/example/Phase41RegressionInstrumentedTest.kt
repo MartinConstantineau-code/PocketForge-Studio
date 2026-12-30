@@ -646,4 +646,118 @@ class Phase41EndToEndInstrumentedTest {
         )
     }
 
+
+    // ---------- Corrective round: Scenario E — migration and deletion ----------
+
+    @Test
+    fun completedMigrationNeverResurrectsDeletedDatabase() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_resurrect_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+        try {
+            // Simulate post-migration state: migration completed (marker exists),
+            // plaintext backup retained within the retention window.
+            dbFile.parentFile?.mkdirs()
+            backup.writeBytes(ByteArray(16) + "plaintext leftover".toByteArray())
+            marker.writeText(System.currentTimeMillis().toString())
+            // Live database is gone (deleted/cleared post-migration).
+            dbFile.delete()
+            // The migration recovery must NOT restore the plaintext backup over the
+            // missing live database — that would resurrect intentionally deleted state.
+            com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(
+                context, ByteArray(32) { 1 }, dbName
+            )
+            assertFalse(
+                "completed migration must never resurrect the plaintext backup",
+                dbFile.exists() && com.example.data.local.LegacyDatabaseMigration.isPlaintextSqlite(dbFile)
+            )
+        } finally {
+            dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun interruptedMigrationStillRecoversBeforeCompletion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_interrupt_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+        try {
+            // Pre-completion crash: no marker, backup exists, live db missing.
+            dbFile.parentFile?.mkdirs()
+            backup.writeBytes("SQLite format 3\u0000".toByteArray() + ByteArray(100))
+            marker.delete()
+            dbFile.delete()
+            com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(
+                context, ByteArray(32) { 1 }, dbName
+            )
+            assertTrue(
+                "interrupted migration must restore the original before completion",
+                dbFile.exists()
+            )
+        } finally {
+            dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    // ---------- Corrective round: Scenario A — disaster recovery with adversarial files ----------
+
+    @Test
+    fun disasterRecoveryRoundTripWithAdversarialFilesAndRecords() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis()
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val pm = com.example.data.local.PortableBackupManager(context)
+        val passphrase = "scenario-a".toCharArray()
+        try {
+            // Records in the project's database.
+            engine.seedBenchmarkRows("tasks", 500)
+            // Adversarial workspace files alongside.
+            val files = mapOf(
+                "app/index.html" to "<html>app</html>",
+                "records.json" to "user file, not payload",
+                "records/tasks.json" to "user directory file",
+                "proposals/app/index.html" to "pending proposal"
+            )
+            val entry = com.example.data.local.PortableBackupManager.BackupEntry(
+                name = "ScenarioA", description = "", blueprintJson = "{}", targetStack = "Flutter",
+                files = files,
+                recordsWriter = { writer -> engine.writeBackupJsonBlocking(writer); null }
+            )
+            val outFile = java.io.File(context.cacheDir, "scenario-a.pfbak")
+            outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
+            // Restore into an isolated parse: streaming path.
+            val parsed = outFile.inputStream().use { pm.parseBackupStreaming(passphrase, it) }
+            assertTrue("no validation errors: " + parsed.checksumErrors, parsed.checksumErrors.isEmpty())
+            assertEquals(1, parsed.entries.size)
+            val restored = parsed.entries[0]
+            assertEquals("user file, not payload", restored.files["records.json"])
+            assertEquals("user directory file", restored.files["records/tasks.json"])
+            assertEquals("pending proposal", restored.files["proposals/app/index.html"])
+            // Records restore exactly into a fresh database.
+            val pid2 = System.currentTimeMillis() + 1
+            val engine2 = com.example.data.local.UserSqlEngine(context, projectId = pid2)
+            try {
+                val stats = kotlinx.coroutines.runBlocking { engine2.restoreBackupJson(java.io.StringReader(restored.recordsJson!!)) }
+                assertEquals("all 500 rows survive", 500L, stats.rows)
+                // New records can be added after restoration — sequences intact.
+                val add = engine2.addRecordV3Sync("tasks", "post-restore", "Gentle", "Open", "op-post-restore")
+                assertTrue(add.ok)
+            } finally {
+                engine2.close()
+                context.deleteDatabase("preview_$pid2.db")
+            }
+            outFile.delete()
+        } finally {
+            engine.close()
+            context.deleteDatabase("preview_$pid.db")
+            passphrase.fill('\u0000')
+        }
+    }
+
 }
