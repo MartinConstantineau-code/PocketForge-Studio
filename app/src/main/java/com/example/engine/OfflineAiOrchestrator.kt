@@ -353,7 +353,7 @@ class OfflineAiOrchestrator(
 
         // 1. Tailored Hero Header
         val heroSubtitle = cleanPrompt.take(110).ifBlank {
-            "Generated privately on your phone — 100% offline"
+            "Generated app workspace"
         }
         blocks.add(
             UiBlock(

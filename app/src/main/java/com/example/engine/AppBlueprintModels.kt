@@ -9,7 +9,7 @@ enum class UiBlockType(val label: String, val shortTag: String) {
     SQL_FORM("SQLite Input Form", "SQL"),
     SQL_LIST("SQLite Live Feed", "SQL"),
     LOCAL_AI_PANEL("On-Device RAG Agent", "AI"),
-    PQC_ZKP_BADGE("PQC + ZKP Trust Seal", "CRYPTO"),
+    PQC_ZKP_BADGE("Blueprint checksum", "CRYPTO"),
     NOTE_CARD("Markdown / Logic Card", "DOC")
 }
 

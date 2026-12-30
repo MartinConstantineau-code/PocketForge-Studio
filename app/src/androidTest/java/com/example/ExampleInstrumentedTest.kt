@@ -14,6 +14,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ExampleInstrumentedTest {
   @Test
+  fun encryptedPreviewPersistsAndRemainsIsolated() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val id = System.currentTimeMillis()
+    val otherId = id + 1
+    fun database(key: Long) = com.example.data.local.UserSqlEngine(context, projectId = key)
+    val first = database(id)
+    val other = database(otherId)
+    try {
+      assertTrue(first.insertAppRecordSync("order", "device persistence test") > 0)
+      first.close()
+      val reopened = database(id)
+      try {
+        assertTrue(reopened.queryTableRecordsJsonSync("order").contains("device persistence test"))
+        assertEquals("[]", other.queryTableRecordsJsonSync("order"))
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      first.close()
+      other.close()
+      context.deleteDatabase("preview_$id.db")
+      context.deleteDatabase("preview_$otherId.db")
+    }
+  }
+
+  @Test
   fun useAppContext() {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext

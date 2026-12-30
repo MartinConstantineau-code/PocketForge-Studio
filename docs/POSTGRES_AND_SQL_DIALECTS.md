@@ -6,7 +6,7 @@ ForgeLocal lets you write **PostgreSQL-flavored SQL and native SQLite** offline 
 
 ## Why a Built-In PostgreSQL Compatibility Engine?
 
-Android's sandboxed application model does not permit spawning a full standalone PostgreSQL server daemon (`postgres` background C process) inside a Google Play-compliant APK. To give developers genuine PostgreSQL ergonomics entirely offline on their smartphone—with zero cloud servers and zero setup—ForgeLocal implements **`PostgresCompatEngine`** directly on top of the local persistent SQLite storage engine.
+The studio runs SQLite locally. PostgreSQL syntax translation covers a documented subset. The Data tab is a separate workbench. Each preview uses a dedicated database, accessible through the project console.
 
 ### Supported Built-In PostgreSQL Features (Offline On-Device)
 
@@ -16,9 +16,9 @@ Android's sandboxed application model does not permit spawning a full standalone
 | `JSONB` / `JSON` / `UUID` / `TIMESTAMPTZ` / `VARCHAR(n)` | Mapped cleanly to persistent local storage types with full query support |
 | `BOOLEAN` / `TRUE` / `FALSE` | Supported seamlessly in `CREATE TABLE`, `INSERT`, and `WHERE` |
 | `NOW()` / `CURRENT_TIMESTAMP` | Evaluated to ISO-8601 UTC timestamp (`datetime('now')`) |
-| `ILIKE` | Transpiled to case-insensitive `LOWER(col) LIKE LOWER(pattern)` |
+| `ILIKE` | Transpiled to SQLite `LIKE` with SQLite case rules |
 | Type casts (`::text`, `::int`, `::jsonb`, `::uuid`) | Safely normalized for local execution |
-| `CREATE EXTENSION IF NOT EXISTS vector;` | Recognized and routed to ForgeLocal's built-in 128-dim Vector RAG index |
+| `CREATE EXTENSION IF NOT EXISTS vector;` | Recognized as a compatibility statement. It does not install a PostgreSQL extension |
 | `psql` Meta-Commands (`\dt`, `\d <table>`, `\l`) | Executed natively to inspect local schemas, tables, and database info |
 | `RETURNING *` | Supported on `INSERT` statements by returning the newly committed row |
 
@@ -27,7 +27,7 @@ Android's sandboxed application model does not permit spawning a full standalone
 ## Cross-Platform Flutter Export
 
 When you export a project from ForgeLocal, the generator automatically emits:
-- `db/schema_postgres.sql` — Idiomatic PostgreSQL + `pgvector` DDL ready for production or local PostgreSQL instances.
+- `db/schema_postgres.sql` — PostgreSQL-oriented DDL for review and adaptation.
 - `db/schema.sql` — Native SQLite DDL for offline mobile execution via `sqflite`.
 - `lib/data/local_sqlite_store.dart` — Offline Flutter persistence layer.
-- `lib/data/postgres_dialect_adapter.dart` — Cross-platform Dart adapter supporting both embedded offline SQL and PostgreSQL-compatible query syntax.
+- `lib/data/postgres_dialect_adapter.dart` — Example query builder for the first bound table. It does not connect to a server.

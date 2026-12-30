@@ -91,7 +91,7 @@ class ForgeEnginesUnitTest {
     @Test
     fun offlineAiOrchestratorExtractsDomainComposesBlocksAndAppliesLora() {
         val rag = VectorRagEngine()
-        val orchestrator = OfflineAiOrchestrator(rag, KeystoreCryptoEngine())
+        val orchestrator = OfflineAiOrchestrator(rag, KeystoreCryptoEngine(ephemeralForTests = true))
 
         val models = listOf(
             LocalModelEntity(
@@ -154,5 +154,21 @@ class ForgeEnginesUnitTest {
         assertTrue(groceryReport.generatedDartPreview.contains("class "))
         assertTrue(groceryReport.suggestedBlocks.any { it.type == UiBlockType.SQL_FORM && it.boundTable == "groceries" })
         assertTrue(groceryReport.suggestedBlocks.any { it.type == UiBlockType.LOCAL_AI_PANEL })
+    }
+
+    @Test
+    fun quotedPostgresTokensStayLiteral() {
+        val sql = """SELECT 'UUID', 'BOOLEAN', 'a''b::text', "JSONB" /* ILIKE */"""
+        val output = PostgresCompatEngine().transpile(sql) as PostgresTranspileOutcome.ExecutableSql
+        assertEquals(sql, output.executableSql)
+    }
+
+    @Test
+    fun rejectPartialModelOutputAndPreserveUnicode() {
+        val partial = "<html><body>" + "abc".repeat(100)
+        assertTrue(com.example.engine.extractStandaloneHtml(partial) == null)
+        val rag = VectorRagEngine()
+        assertTrue(rag.embed("東京").any { it != 0f })
+        assertTrue(rag.embed("Équipe").contentEquals(rag.embed("E\u0301quipe")))
     }
 }

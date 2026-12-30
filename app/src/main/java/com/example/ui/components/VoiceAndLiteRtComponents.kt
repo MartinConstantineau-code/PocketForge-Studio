@@ -76,23 +76,37 @@ fun rememberVoicePromptTrigger(
         }
     }
 
-    return remember(promptHint, onResult, onUnavailable) {
-        {
-            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PROMPT, promptHint)
+    var confirmSpeech by remember { mutableStateOf(false) }
+    if (confirmSpeech) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmSpeech = false },
+            title = { Text("Use system speech recognition?") },
+            text = { Text("Android may send audio to a speech provider even when offline recognition is requested. Type instead to stay offline.") },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmSpeech = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmSpeech = false
+                    val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                        )
+                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, promptHint)
+                    }
+                    try {
+                        launcher.launch(speechIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        onUnavailable()
+                    }
+                }) { Text("Continue") }
             }
-            try {
-                launcher.launch(speechIntent)
-            } catch (_: ActivityNotFoundException) {
-                onUnavailable()
-            }
-        }
+        )
     }
+    return { confirmSpeech = true }
 }
 
 @Composable
@@ -156,6 +170,18 @@ fun OnDeviceNeuralEnginePanel(
     viewModel: ForgeViewModel,
     onImportLiteRtFile: () -> Unit
 ) {
+    var pendingRemoval by remember { mutableStateOf<String?>(null) }
+    pendingRemoval?.let { filename ->
+        ConfirmDeleteDialog(
+            title = "Remove model file?",
+            message = "Remove $filename from this device? It will need to be downloaded again.",
+            onConfirm = {
+                pendingRemoval = null
+                viewModel.deleteLiteRtModel(filename)
+            },
+            onDismiss = { pendingRemoval = null }
+        )
+    }
     var showByokEditor by remember { mutableStateOf(byokConfig.enabled) }
     var apiKeyDraft by remember { mutableStateOf("") }
 
@@ -260,7 +286,7 @@ fun OnDeviceNeuralEnginePanel(
                         }
                         if (isDownloaded) {
                             IconButton(
-                                onClick = { viewModel.deleteLiteRtModel(spec.fileName) },
+                                onClick = { pendingRemoval = spec.fileName },
                                 modifier = Modifier.testTag("delete_litert_${spec.id}")
                             ) {
                                 Icon(
@@ -412,7 +438,7 @@ fun OnDeviceNeuralEnginePanel(
                         Text("Optional: Bring Your Own Key", style = MaterialTheme.typography.titleSmall)
                     }
                     Text(
-                        text = "Never required. Encrypted locally in AndroidKeyStore for complex apps when online.",
+                        text = "Saving a key leaves cloud generation off. Switch on after saving to send prompts, app names and existing HTML for edits to the selected provider when no local model is loaded.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

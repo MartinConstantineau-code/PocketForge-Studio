@@ -33,7 +33,7 @@ class ExampleRobolectricTest {
     @Test
     fun `all built-in PostgreSQL presets and form inserts execute without error`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = UserSqlEngine(context)
+        val engine = UserSqlEngine(context, allowPlainForTests = true)
 
         val presets = listOf(
             "\\dt",
@@ -67,9 +67,9 @@ class ExampleRobolectricTest {
     @Test
     fun `ai generated postgres ddl provisions cleanly lora trains and loads and binary magic detects gguf and tflite`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = UserSqlEngine(context)
+        val engine = UserSqlEngine(context, allowPlainForTests = true)
         val fileManager = LocalWorkspaceFileManager(context)
-        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine())
+        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine(ephemeralForTests = true))
 
         val samples = listOf(
             FineTuneSampleEntity(
@@ -117,8 +117,8 @@ class ExampleRobolectricTest {
     @Test
     fun `offline runnable app generator emits zero-network domain apps and sqlite crud bridge works`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = UserSqlEngine(context)
-        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine())
+        val engine = UserSqlEngine(context, allowPlainForTests = true)
+        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine(ephemeralForTests = true))
         val generator = com.example.engine.OfflineRunnableAppGenerator()
 
         val prompts = listOf(
@@ -237,7 +237,7 @@ class ExampleRobolectricTest {
     fun `playable games calculator html extraction and zip export work offline`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val fileManager = LocalWorkspaceFileManager(context)
-        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine())
+        val orchestrator = OfflineAiOrchestrator(VectorRagEngine(), KeystoreCryptoEngine(ephemeralForTests = true))
         val generator = com.example.engine.OfflineRunnableAppGenerator()
 
         val playablePrompts = listOf(
@@ -298,5 +298,92 @@ class ExampleRobolectricTest {
         assertTrue(entryNames.contains("my_app/app/index.html"))
         assertTrue(entryNames.contains("my_app/lib/main.dart"))
     }
-}
 
+    @Test
+    fun regenerationKeepsEditsAndOffersSeparateProposals() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = LocalWorkspaceFileManager(context)
+        val id = 735L
+        manager.deleteProjectDir(id)
+        try {
+            val html = "app/index.html"
+            val dart = "lib/main.dart"
+            manager.writeProjectFiles(id, mapOf(html to "initial", dart to "initial"))
+            manager.writeSingleFile(id, html, "hand edited")
+            manager.writeProjectFiles(id, mapOf(html to "new", dart to "new"))
+            val reopened = LocalWorkspaceFileManager(context)
+            assertEquals("hand edited", reopened.readSingleFile(id, html))
+            assertEquals("new", reopened.readSingleFile(id, "proposals/$html"))
+            assertEquals("new", reopened.readSingleFile(id, dart))
+            assertFalse(reopened.snapshotForExport(id).containsKey("proposals/$html"))
+            assertTrue(reopened.restorePrevious(id, html))
+            assertEquals("initial", reopened.readSingleFile(id, html))
+            assertTrue(reopened.restorePrevious(id, html, redo = true))
+            assertEquals("hand edited", reopened.readSingleFile(id, html))
+            reopened.writeSingleFile(id, "db/schema.sql", "pre-upgrade")
+            reopened.writeProjectFiles(id, mapOf("db/schema.sql" to "generated"))
+            assertEquals("pre-upgrade", reopened.readSingleFile(id, "db/schema.sql"))
+        } finally {
+            manager.deleteProjectDir(id)
+        }
+        Unit
+    }
+
+    @Test
+    fun identicalTableNamesRemainPrivateAcrossProjects() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val a = UserSqlEngine(context, projectId = 111, allowPlainForTests = true)
+        val b = UserSqlEngine(context, projectId = 222, allowPlainForTests = true)
+        try {
+            val row = a.insertAppRecordSync("tasks", "Only A")
+            assertTrue(row > 0)
+            assertEquals("[]", b.queryTableRecordsJsonSync("tasks"))
+            b.deleteRecordByIdSync("tasks", row)
+            assertTrue(a.queryTableRecordsJsonSync("tasks").contains("Only A"))
+        } finally {
+            a.close()
+            b.close()
+            context.deleteDatabase("preview_111.db")
+            context.deleteDatabase("preview_222.db")
+        }
+    }
+
+    @Test
+    fun exportUsesDistinctRoutesAndEscapesInput() {
+        val labels = listOf("reading list", "order", "2027plans", "Équipe")
+        val spec = com.example.engine.AppBlueprint("2027 \$food", "Test",
+            blocks = labels.flatMapIndexed { i, label ->
+                listOf(
+                    com.example.engine.UiBlock("f$i", com.example.engine.UiBlockType.SQL_FORM, "Add", "", label),
+                    com.example.engine.UiBlock("l$i", com.example.engine.UiBlockType.SQL_LIST, "Read", "", label)
+                )
+            })
+        val project = com.example.data.local.AppProjectEntity(
+            name = spec.appTitle, description = "line 1\nline 2", targetStack = "Flutter",
+            blueprintJson = com.example.engine.BlueprintCodec.toJson(spec),
+            primaryModelId = "", coderModelId = "", embedModelId = "", ragCollection = ""
+        )
+        val files = com.example.engine.FlutterCodeGenerator().generateFullStackProject(
+            project, spec, "A", "B", "C")
+        val main = files.getValue("lib/main.dart")
+        assertTrue(main.contains("2027 \\\$food"))
+        assertTrue(files.getValue("pubspec.yaml").startsWith("name: forge_"))
+        val identifiers = Regex("CREATE TABLE IF NOT EXISTS ([a-z0-9_]+) ")
+            .findAll(files.getValue("db/schema.sql")).map { it.groupValues[1] }.toSet()
+        assertEquals(labels.size, identifiers.size)
+        identifiers.forEach { table ->
+            assertTrue(main.contains("_insertRecord('$table', title, tag)"))
+            assertTrue(main.contains("_records['$table']"))
+        }
+        System.getenv("FORGE_FIXTURE_DIR")?.let { root ->
+            val saved = files.getValue("app/index.html") + "<!-- user change -->"
+            val runner = com.example.engine.FlutterCodeGenerator().htmlRunner(saved)
+            assertEquals(saved, runner["assets/index.html"])
+            (files + runner.mapKeys { "html_runner/" + it.key }).forEach { (path, content) ->
+                val output = java.io.File(root, path)
+                output.parentFile?.mkdirs()
+                output.writeText(content)
+            }
+        }
+    }
+}

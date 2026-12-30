@@ -22,7 +22,8 @@ data class EncryptedPayload(
  * with safe in-memory fallback for local JVM unit tests where AndroidKeyStore is absent.
  */
 class KeystoreCryptoEngine(
-    private val keyAlias: String = "forgelocal_master_aes256_v1"
+    private val keyAlias: String = "forgelocal_master_aes256_v1",
+    private val ephemeralForTests: Boolean = false
 ) {
     private val secureRandom = SecureRandom()
     @Volatile
@@ -50,7 +51,8 @@ class KeystoreCryptoEngine(
                 keyGenerator.init(spec)
                 keyGenerator.generateKey()
             }
-        } catch (_: Throwable) {
+        } catch (failure: Exception) {
+            check(ephemeralForTests) { "Device keystore unavailable. Existing storage preserved." }
             fallbackKey ?: synchronized(this) {
                 fallbackKey ?: run {
                     val bytes = ByteArray(32).also { secureRandom.nextBytes(it) }

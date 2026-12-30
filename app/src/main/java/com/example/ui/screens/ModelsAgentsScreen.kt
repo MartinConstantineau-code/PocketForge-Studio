@@ -479,6 +479,19 @@ private fun LocalModelHubTab(
     onImportModelFile: (String) -> Unit,
     onImportLiteRtFile: () -> Unit
 ) {
+    val buildState by viewModel.runtime.collectAsStateWithLifecycle()
+    var pendingRemoval by remember { mutableStateOf<LocalModelEntity?>(null) }
+    pendingRemoval?.let { selected ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Remove model file?",
+            message = "Remove ${selected.name} from this device? You will need to download or import it again.",
+            onConfirm = {
+                pendingRemoval = null
+                if (models.any { it.id == selected.id && it.isInstalled }) viewModel.toggleCatalogModel(selected)
+            },
+            onDismiss = { pendingRemoval = null }
+        )
+    }
     var selectedRoleFilter by remember { mutableStateOf("ALL") }
 
     val roles = listOf("ALL", "ARCHITECT", "CODER")
@@ -503,14 +516,14 @@ private fun LocalModelHubTab(
         item {
             SectionHeader(
                 title = "Multi-Model Pipeline Slots",
-                subtitle = "Switch models seamlessly or combine multiple models per build",
+                subtitle = "New apps can use an architect for a first draft, then a coder for review. Select one installed model for each role. Drafts over 9,000 characters skip review.",
                 icon = Icons.Filled.Memory
             )
         }
 
         item {
             Button(
-                onClick = { onImportModelFile("CODER") },
+                onClick = { onImportModelFile(if (selectedRoleFilter == "ARCHITECT") "ARCHITECT" else "CODER") },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -522,7 +535,7 @@ private fun LocalModelHubTab(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Import a .litertlm model file")
+                Text(if (selectedRoleFilter == "ARCHITECT") "Import .litertlm architect" else "Import .litertlm coder")
             }
         }
 
@@ -539,6 +552,15 @@ private fun LocalModelHubTab(
                     )
                 }
             }
+        }
+
+        item {
+            FilterChip(
+                selected = buildState.useTwoLocalModels,
+                enabled = !buildState.isGeneratingApp,
+                onClick = { viewModel.setTwoLocalModels(!buildState.useTwoLocalModels) },
+                label = { Text("Two-model local builds (experimental)") }
+            )
         }
 
         items(filtered, key = { it.id }) { model ->
@@ -607,8 +629,8 @@ private fun LocalModelHubTab(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { viewModel.toggleCatalogModel(model) }) {
-                            Text("Unload")
+                        TextButton(onClick = { pendingRemoval = model }) {
+                            Text("Remove file")
                         }
                     } else {
                         FilledTonalButton(
@@ -650,7 +672,7 @@ private fun AgentPipelinesTab(
         item {
             SectionHeader(
                 title = "Custom Agent Pipelines",
-                subtitle = "Chain multiple local models & ML engines in one offline build",
+                subtitle = "Plan model roles and generate offline templates without running a neural chain",
                 icon = Icons.Filled.AccountTree,
                 trailing = {
                     FilledTonalButton(

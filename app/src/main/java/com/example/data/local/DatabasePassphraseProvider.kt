@@ -19,6 +19,7 @@ object DatabasePassphraseProvider {
     private const val KEY_CIPHER = "passphrase_cipher"
     private const val KEY_IV = "passphrase_iv"
 
+    @Synchronized
     fun getOrCreatePassphrase(context: Context): ByteArray {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val crypto = KeystoreCryptoEngine()
@@ -35,12 +36,16 @@ object DatabasePassphraseProvider {
                 )
             }
         }
+        check(storedCipher == null && storedIv == null &&
+            !context.getDatabasePath("forgelocal_encrypted_studio.db").exists()) {
+            "Missing key metadata. Existing data preserved."
+        }
         val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val encrypted = crypto.encrypt(Base64.encodeToString(raw, Base64.NO_WRAP))
-        prefs.edit()
+        check(prefs.edit()
             .putString(KEY_CIPHER, encrypted.cipherTextBase64)
             .putString(KEY_IV, encrypted.ivBase64)
-            .apply()
+            .commit()) { "Could not persist database credentials" }
         return raw
     }
 }

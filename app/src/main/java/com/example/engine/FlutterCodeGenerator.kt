@@ -18,7 +18,7 @@ class FlutterCodeGenerator(
         coderModelName: String,
         embedModelName: String
     ): Map<String, String> {
-        val packageSlug = project.name
+        val packageSlug = "forge_" + project.name
             .lowercase()
             .replace(Regex("[^a-z0-9]+"), "_")
             .trim('_')
@@ -48,12 +48,69 @@ class FlutterCodeGenerator(
         )
     }
 
+    // Snapshot the saved HTML at export time, including AI and manual edits.
+    // This runner intentionally has no JavaScript bridge into the Android studio.
+    fun htmlRunner(html: String): Map<String, String> = linkedMapOf(
+        "pubspec.yaml" to """
+name: forge_preview
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: ^4.8.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/index.html
+""".trimIndent(),
+        "assets/index.html" to html,
+        "lib/main.dart" to """
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    final source = await rootBundle.loadString('assets/index.html');
+    const policy = '<meta http-equiv="Content-Security-Policy" '
+        'content="default-src \'none\'; script-src \'unsafe-inline\'; '
+        'style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; '
+        'media-src data: blob:; base-uri \'none\'; form-action \'none\'">';
+    final controller = WebViewController();
+    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await controller.setNavigationDelegate(NavigationDelegate(
+      onNavigationRequest: (request) =>
+          request.url == 'https://forge-preview.invalid/' || request.url == 'about:blank'
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
+    ));
+    await controller.loadHtmlString(
+      '<!doctype html>' + policy + source,
+      baseUrl: 'https://forge-preview.invalid/',
+    );
+    runApp(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(body: SafeArea(child: WebViewWidget(controller: controller))),
+    ));
+  } catch (_) {
+    runApp(const MaterialApp(home: Scaffold(
+      body: Center(child: Text('Preview could not be loaded on this device.')),
+    )));
+  }
+}
+""".trimIndent()
+    )
+
     fun buildExportBundleText(projectName: String, files: Map<String, String>): String {
         val sb = StringBuilder()
         sb.appendLine("# ====================================================================")
         sb.appendLine("# ForgeLocal Cross-Platform Flutter & Full-Stack Offline Export Bundle")
         sb.appendLine("# Project: $projectName")
-        sb.appendLine("# Generated 100% Offline On-Device (Zero Cloud Reliance)")
+        sb.appendLine("# Source export. Check project history for optional provider use.")
         sb.appendLine("# ====================================================================")
         sb.appendLine()
         files.forEach { (path, content) ->
@@ -67,7 +124,7 @@ class FlutterCodeGenerator(
 
     private fun generatePubspec(slug: String, description: String): String = """
 name: $slug
-description: "${description.replace("\"", "'")}"
+description: ${org.json.JSONObject.quote(description)}
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -91,6 +148,15 @@ flutter:
   uses-material-design: true
 """.trimIndent()
 
+    // Encode labels into a stable SQL identifier, including case and Unicode.
+    private fun tableId(label: String): String {
+        val raw = label.ifBlank { "tasks" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+        val stem = raw.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(32)
+        return "forge_${stem}_$digest"
+    }
+
     private fun generateMainDart(
         blueprint: AppBlueprint,
         project: AppProjectEntity,
@@ -104,9 +170,9 @@ flutter:
                 UiBlockType.METRIC_ROW ->
                     "MetricStrip(label: '${escapeDart(block.title)}', detail: '${escapeDart(block.subtitle)}'),"
                 UiBlockType.SQL_FORM ->
-                    "SqlEntryForm(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', onInsert: _insertRecord),"
+                    "SqlEntryForm(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', onInsert: (title, tag) => _insertRecord('${tableId(block.boundTable)}', title, tag)),"
                 UiBlockType.SQL_LIST ->
-                    "SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records),"
+                    "SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records['${tableId(block.boundTable)}'] ?? const []),"
                 UiBlockType.LOCAL_AI_PANEL ->
                     "OfflineRagAgentCard(title: '${escapeDart(block.title)}', collection: '${escapeDart(block.boundCollection)}', router: _router),"
                 UiBlockType.PQC_ZKP_BADGE ->
@@ -160,7 +226,7 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
     coderModel: '${escapeDart(coderModelName)}',
   );
   final BuildIntegrityGuard _security = const BuildIntegrityGuard();
-  List<Map<String, Object?>> _records = const [];
+  final Map<String, List<Map<String, Object?>>> _records = {};
 
   @override
   void initState() {
@@ -169,12 +235,15 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
   }
 
   Future<void> _loadRecords() async {
-    final rows = await _store.queryRecords();
-    if (mounted) setState(() => _records = rows);
+    for (final table in LocalSqliteStore.tables) {
+      final rows = await _store.queryRecords(table);
+      if (!mounted) return;
+      setState(() => _records[table] = rows);
+    }
   }
 
-  Future<void> _insertRecord(String title, String tag) async {
-    await _store.insertRecord(title: title, priority: tag);
+  Future<void> _insertRecord(String table, String title, String tag) async {
+    await _store.insertRecord(table, title: title, priority: tag);
     await _loadRecords();
   }
 
@@ -186,12 +255,12 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.verified_user),
-            tooltip: 'Verify embedded build integrity',
+            tooltip: 'Check embedded blueprint',
             onPressed: () async {
               final ok = await _security.verifyIntegrity();
               if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(ok ? 'Build integrity verified offline' : 'Integrity check failed — files may be corrupted')),
+                SnackBar(content: Text(ok ? 'Blueprint checksum matches' : 'Blueprint checksum mismatch')),
               );
             },
           ),
@@ -212,26 +281,25 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
     private fun generateLocalDbDart(blueprint: AppBlueprint): String {
         val tables = blueprint.blocks
             .filter { it.type == UiBlockType.SQL_FORM || it.type == UiBlockType.SQL_LIST }
-            .map { it.boundTable.ifBlank { "tasks" } }
+            .map { tableId(it.boundTable) }
             .distinct()
-            .ifEmpty { listOf("tasks") }
-        val primaryTable = tables.first()
-
+            .ifEmpty { listOf(tableId("tasks")) }
         return """
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 
-/// Offline encrypted-ready SQLite persistence layer generated by ForgeLocal.
+/// Standard sqflite SQLite persistence layer generated by ForgeLocal.
 class LocalSqliteStore {
+  static const tables = <String>[${tables.joinToString(", ") { "'$it'" }}];
   Database? _db;
 
   Future<Database> _open() async {
     if (_db != null) return _db!;
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
-      p.join(dbPath, '${primaryTable}_offline.db'),
+      p.join(dbPath, 'forge_records.db'),
       version: 1,
-      onCreate: (db, _) async {
+      onOpen: (db) async {
         ${tables.joinToString("\n        ") { t ->
             "await db.execute('CREATE TABLE IF NOT EXISTS $t (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, priority TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL)');"
         }}
@@ -240,14 +308,14 @@ class LocalSqliteStore {
     return _db!;
   }
 
-  Future<List<Map<String, Object?>>> queryRecords() async {
+  Future<List<Map<String, Object?>>> queryRecords(String table) async {
     final db = await _open();
-    return db.query('$primaryTable', orderBy: 'id DESC', limit: 50);
+    return db.query(table, orderBy: 'id DESC', limit: 50);
   }
 
-  Future<int> insertRecord({required String title, required String priority}) async {
+  Future<int> insertRecord(String table, {required String title, required String priority}) async {
     final db = await _open();
-    return db.insert('$primaryTable', {
+    return db.insert(table, {
       'title': title,
       'priority': priority,
       'status': 'Open',
@@ -568,7 +636,7 @@ class SecuritySealCard extends StatelessWidget {
     return Card(
       child: ListTile(
         leading: const Icon(Icons.shield_outlined),
-        title: const Text('Local build'),
+        title: const Text('Blueprint metadata'),
         subtitle: Text(
           'Fingerprint: ${'$'}{buildFingerprint.length > 20 ? '${'$'}{buildFingerprint.substring(0, 20)}…' : buildFingerprint}',
           style: theme.textTheme.bodySmall,
@@ -659,9 +727,9 @@ class BuildIntegrityGuard {
     private fun generateSqlSchema(blueprint: AppBlueprint): String {
         val tables = blueprint.blocks
             .filter { it.type == UiBlockType.SQL_FORM || it.type == UiBlockType.SQL_LIST }
-            .map { it.boundTable.ifBlank { "tasks" } }
+            .map { tableId(it.boundTable) }
             .distinct()
-            .ifEmpty { listOf("tasks") }
+            .ifEmpty { listOf(tableId("tasks")) }
 
         return buildString {
             appendLine("-- ForgeLocal Offline SQLite Schema")
@@ -683,9 +751,9 @@ class BuildIntegrityGuard {
     private fun generatePostgresSchema(blueprint: AppBlueprint): String {
         val tables = blueprint.blocks
             .filter { it.type == UiBlockType.SQL_FORM || it.type == UiBlockType.SQL_LIST }
-            .map { it.boundTable.ifBlank { "tasks" } }
+            .map { tableId(it.boundTable) }
             .distinct()
-            .ifEmpty { listOf("tasks") }
+            .ifEmpty { listOf(tableId("tasks")) }
 
         return buildString {
             appendLine("-- ForgeLocal PostgreSQL-inspired schema (pgvector-style columns)")
@@ -712,7 +780,7 @@ class BuildIntegrityGuard {
         val primaryTable = blueprint.blocks
             .firstOrNull { it.type == UiBlockType.SQL_FORM || it.type == UiBlockType.SQL_LIST }
             ?.boundTable
-            ?.ifBlank { "tasks" } ?: "tasks"
+            .let { tableId(it.orEmpty()) }
 
         return """
 /// Cross-platform PostgreSQL + pgvector dialect adapter generated by ForgeLocal.
@@ -739,5 +807,5 @@ class PostgresDialectAdapter {
     }
 
     private fun escapeDart(text: String): String =
-        text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+        text.replace("\\", "\\\\").replace("'", "\\'").replace('$'.toString(), "\\" + '$').replace("\r", " ").replace("\n", " ")
 }
