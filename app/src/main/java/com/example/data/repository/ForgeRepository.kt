@@ -352,7 +352,8 @@ class ForgeRepository(
                 primaryModelId = archId,
                 coderModelId = coderId,
                 embedModelId = embedId,
-                ragCollection = "architecture"
+                ragCollection = "architecture",
+                restoreState = "restoring"
             )
         )
         syncProjectFiles(newId)
@@ -442,8 +443,27 @@ class ForgeRepository(
 
         synchronized(this@ForgeRepository) { previews.remove(projectId)?.close() }
         appContext.deleteDatabase("preview_$projectId.db")
+        // Complete deletion accounting: SQLite sidecars and migration leftovers of the
+        // project database. A plaintext migration backup surviving deletion would leak
+        // unencrypted copies of user records indefinitely.
+        val dbDir = appContext.getDatabasePath("preview_$projectId.db").parentFile
+        listOf(
+            "preview_$projectId.db",
+            "preview_$projectId.db-wal",
+            "preview_$projectId.db-shm",
+            "preview_$projectId.db-journal",
+            "preview_$projectId.db.pre-encryption-backup",
+            "preview_$projectId.db.migration-tmp",
+            "preview_$projectId.db.migration-completed-at",
+            "preview_$projectId.db.migrated-plaintext"
+        ).forEach { name ->
+            dbDir?.let { java.io.File(it, name).takeIf { f -> f.exists() }?.delete() }
+        }
         if (appContext.getDatabasePath("preview_$projectId.db").exists()) {
             failed.add("preview database")
+        }
+        if (dbDir != null && java.io.File(dbDir, "preview_$projectId.db.pre-encryption-backup").exists()) {
+            failed.add("plaintext migration backup")
         }
 
         val cleanup = fileManager.deleteProjectStorage(projectId)
@@ -613,6 +633,11 @@ class ForgeRepository(
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)
     }
 
+    /** Non-suspending variant for process-teardown flushing only — never call from the UI thread. */
+    fun saveEditorDraftBlocking(projectId: Long, relativePath: String, baseSha256: String, content: String) {
+        draftStore.writeDraft(projectId, relativePath, baseSha256, content)
+    }
+
     suspend fun loadEditorDraft(projectId: Long, relativePath: String) =
         draftStore.loadDraft(projectId, relativePath)
 
@@ -659,32 +684,35 @@ class ForgeRepository(
      * thin wrapper around this; instrumented tests exercise this function directly so the
      * exact production backup construction is verified end-to-end.
      */
-    suspend fun buildEncryptedBackupBytes(passphrase: CharArray, includeRecords: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
+    /**
+     * Assemble backup entries. Records are attached as a STREAMING writer — rows flow
+     * from the database cursor through the ZIP and cipher without ever materializing
+     * the complete records document in memory. A failed read still aborts the whole
+     * backup loudly: the writer throws mid-stream and nothing valid-looking is produced.
+     */
+    private suspend fun assembleBackupEntries(includeRecords: Boolean): List<com.example.data.local.PortableBackupManager.BackupEntry>? {
         val projects = db.projectDao().getAllSnapshot()
             .filter { it.deletionState == "active" }
-        if (projects.isEmpty()) return@withContext null
-        val entries = projects.map { project ->
-            var recordsJson: String? = null
-            var inventoryJson: String? = null
+        if (projects.isEmpty()) return null
+        return projects.map { project ->
+            var recordsWriter: ((java.io.Writer) -> String?)? = null
             if (includeRecords) {
-                // A failed read must never become an apparently valid partial backup:
-                // any export failure aborts the whole backup with an explicit error.
-                val sw = java.io.StringWriter()
-                val inventory = try {
-                    previewEngine(project.id).writeBackupJson(sw)
-                } catch (e: Exception) {
-                    throw java.io.IOException(
-                        "Complete backup aborted: records of '${project.name}' could not be read (${e.message}). Nothing was written."
-                    )
-                }
-                recordsJson = sw.toString()
-                inventoryJson = org.json.JSONArray().apply {
-                    inventory.forEach { inv ->
-                        put(org.json.JSONObject().apply {
-                            put("table", inv.table); put("rowCount", inv.rowCount)
-                        })
+                recordsWriter = { writer ->
+                    val inventory = try {
+                        previewEngine(project.id).writeBackupJsonBlocking(writer)
+                    } catch (e: Exception) {
+                        throw java.io.IOException(
+                            "Complete backup aborted: records of '${project.name}' could not be read (${e.message}). Nothing was written."
+                        )
                     }
-                }.toString()
+                    org.json.JSONArray().apply {
+                        inventory.forEach { inv ->
+                            put(org.json.JSONObject().apply {
+                                put("table", inv.table); put("rowCount", inv.rowCount)
+                            })
+                        }
+                    }.toString()
+                }
             }
             com.example.data.local.PortableBackupManager.BackupEntry(
                 name = project.name,
@@ -692,20 +720,54 @@ class ForgeRepository(
                 blueprintJson = project.blueprintJson,
                 targetStack = project.targetStack,
                 files = fileManager.snapshotForExport(project.id),
-                recordsJson = recordsJson,
-                recordInventoryJson = inventoryJson
+                recordsWriter = recordsWriter
             )
         }
+    }
+
+    suspend fun buildEncryptedBackupBytes(passphrase: CharArray, includeRecords: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
+        val entries = assembleBackupEntries(includeRecords) ?: return@withContext null
         backupManager.buildBackup(passphrase, entries)
     }
 
-    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        val container = buildEncryptedBackupBytes(passphrase, includeRecords) ?: return@withContext false
+    data class BackupExportResult(
+        val code: com.example.data.local.PortableBackupManager.BackupResultCode,
+        val detail: String = ""
+    ) {
+        val success: Boolean get() = code == com.example.data.local.PortableBackupManager.BackupResultCode.SUCCESS
+    }
+
+    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean =
+        exportEncryptedBackupTyped(passphrase, uri, includeRecords).success
+
+    /** Typed export outcome: every failure is a classified, translatable reason. */
+    suspend fun exportEncryptedBackupTyped(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): BackupExportResult = withContext(Dispatchers.IO) {
         try {
-            appContext.contentResolver.openOutputStream(uri)?.use { it.write(container) } ?: return@withContext false
-            true
-        } catch (_: Exception) {
-            false
+            // Streaming production path: rows flow database → zip → cipher → destination
+            // without the complete backup ever being resident in memory.
+            val entries = try {
+                assembleBackupEntries(includeRecords)
+            } catch (e: java.io.IOException) {
+                return@withContext BackupExportResult(
+                    com.example.data.local.PortableBackupManager.BackupResultCode.READ_FAILED, e.message ?: ""
+                )
+            } ?: return@withContext BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.NO_PROJECTS)
+            val stream = appContext.contentResolver.openOutputStream(uri)
+                ?: return@withContext BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.WRITE_FAILED, "destination could not be opened")
+            try {
+                stream.use { backupManager.buildBackupStreaming(passphrase, entries, it) }
+            } catch (e: java.io.IOException) {
+                val isRead = e.message?.contains("could not be read") == true
+                return@withContext BackupExportResult(
+                    if (isRead) com.example.data.local.PortableBackupManager.BackupResultCode.READ_FAILED
+                    else com.example.data.local.PortableBackupManager.BackupResultCode.WRITE_FAILED,
+                    e.message ?: ""
+                )
+            }
+            BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.SUCCESS)
+        } finally {
+            // Passphrase hygiene: the caller-owned array is zeroed on every exit path.
+            passphrase.fill('\u0000')
         }
     }
 
@@ -717,21 +779,24 @@ class ForgeRepository(
 
     suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
         withContext(Dispatchers.IO) {
-            val containerBytes = try {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } catch (_: Exception) { null } ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
-            restoreParsedBackup(passphrase, containerBytes)
+            // Streaming production path: the container decrypts chunk-by-chunk through
+            // a temp file — the plaintext of the whole backup is never resident in memory.
+            val parsed = try {
+                val stream = appContext.contentResolver.openInputStream(uri)
+                    ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+                stream.use { backupManager.parseBackupStreaming(passphrase, it) }
+            } catch (e: javax.crypto.AEADBadTagException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Wrong passphrase or corrupted backup"))
+            } catch (e: IllegalArgumentException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
+            } catch (e: Exception) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+            }
+            restoreParsedEntries(parsed)
         }
 
     private suspend fun restoreParsedBackup(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
         withContext(Dispatchers.IO) {
-    /**
-     * Restore an encrypted backup. Every entry becomes a NEW project — existing
-     * projects are never overwritten. The original blueprint is restored into the
-     * project row (the visual editor reproduces the backed-up state), files are
-     * written before activation, and any failure rolls the project back completely:
-     * no partially restored project ever appears as a successful import.
-     */
             val parsed = try {
                 backupManager.parseBackup(passphrase, container)
             } catch (e: javax.crypto.AEADBadTagException) {
@@ -739,6 +804,18 @@ class ForgeRepository(
             } catch (e: Exception) {
                 return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
             }
+            restoreParsedEntries(parsed)
+        }
+
+    /**
+     * Restore an encrypted backup. Every entry becomes a NEW project — existing
+     * projects are never overwritten. The original blueprint is restored into the
+     * project row (the visual editor reproduces the backed-up state), files are
+     * written before activation, and any failure rolls the project back completely:
+     * no partially restored project ever appears as a successful import.
+     */
+    private suspend fun restoreParsedEntries(parsed: com.example.data.local.PortableBackupManager.ParsedBackup): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
             // Validation gate: any checksum/missing-file error refuses the whole import
             // rather than silently producing incomplete projects.
             if (parsed.checksumErrors.isNotEmpty()) {
@@ -864,17 +941,44 @@ class ForgeRepository(
      * Returns the names of the interrupted projects that were cleaned up.
      */
     suspend fun resumeInterruptedRestores(): List<String> = withContext(Dispatchers.IO) {
+        val resumedNames = mutableListOf<String>()
+        val journalCorrupt = restoreJournal.isCorrupt()
         val stuck = restoreJournal.interrupted()
         stuck.forEach { entry ->
-            try {
-                db.projectDao().deleteById(entry.projectId)
-                fileManager.deleteProjectStorage(entry.projectId)
-                synchronized(this@ForgeRepository) { previews.remove(entry.projectId)?.close() }
-                appContext.deleteDatabase("preview_${entry.projectId}.db")
-            } catch (_: Exception) { }
-            restoreJournal.finish(entry.projectId)
+            val row = db.projectDao().getById(entry.projectId)
+            if (row != null && row.restoreState == "active") {
+                // Activation completed before the interruption — only journal cleanup remains.
+                restoreJournal.finish(entry.projectId)
+            } else {
+                try {
+                    db.projectDao().deleteById(entry.projectId)
+                    fileManager.deleteProjectStorage(entry.projectId)
+                    synchronized(this@ForgeRepository) { previews.remove(entry.projectId)?.close() }
+                    appContext.deleteDatabase("preview_${entry.projectId}.db")
+                } catch (_: Exception) { }
+                restoreJournal.finish(entry.projectId)
+                resumedNames.add(entry.name)
+            }
         }
-        stuck.map { it.name }
+        // Rows stuck in "restoring" even WITHOUT a journal entry (crash inside the
+        // begin-write window, or a corrupted/unreadable journal): rolled back too.
+        // A partial restoration never survives startup recovery.
+        val journaled = stuck.map { it.projectId }.toSet()
+        db.projectDao().idsWithIncompleteRestore().filter { it !in journaled }.forEach { id ->
+            try {
+                db.projectDao().deleteById(id)
+                fileManager.deleteProjectStorage(id)
+                synchronized(this@ForgeRepository) { previews.remove(id)?.close() }
+                appContext.deleteDatabase("preview_$id.db")
+                resumedNames.add("interrupted restoration #$id")
+            } catch (_: Exception) { }
+        }
+        if (journalCorrupt) {
+            // The journal itself was unreadable: recovery ran conservatively against the
+            // database state, and the corruption is surfaced rather than read as "empty".
+            resumedNames.add("(restore journal was corrupted — recovery ran conservatively)")
+        }
+        resumedNames
     }
 
     /** Insert a restored project row with its ORIGINAL blueprint and metadata. */

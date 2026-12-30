@@ -55,6 +55,16 @@ class EditorDraftStore(context: Context) {
         baseSha256: String,
         content: String
     ) = withContext(Dispatchers.IO) {
+        writeDraft(projectId, relativePath, baseSha256, content)
+    }
+
+    /** Synchronous core — process-teardown flushing only, never from the UI thread. */
+    fun writeDraft(
+        projectId: Long,
+        relativePath: String,
+        baseSha256: String,
+        content: String
+    ) {
         val target = draftFile(projectId, relativePath)
         target.parentFile?.mkdirs()
         val header = "v1|$baseSha256|${System.currentTimeMillis()}|$relativePath"

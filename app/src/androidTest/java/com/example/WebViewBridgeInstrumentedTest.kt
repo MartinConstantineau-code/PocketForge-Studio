@@ -10,21 +10,36 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Android WebView integration test (P0-9): exercises the actual JavaScript-to-native-to-database
- * pathway end to end — the real forge_persistence.js runtime, the real OfflineAppJsBridge,
- * the real encrypted SQLite engine.
+ * Android WebView integration test — corrective round matrix (P0 audit finding 1).
+ *
+ * Exercises the actual JavaScript-to-native-to-database pathway with intermediate
+ * assertions: every step proves the mutation actually succeeded before relying on
+ * its outcome. The earlier engine-level replay test could pass when BOTH attempts
+ * failed because it compared states without proving the initial mutation succeeded.
  */
 @RunWith(AndroidJUnit4::class)
 class WebViewBridgeInstrumentedTest {
 
-    @Test
-    fun exactlyOnceFlowsThroughRealWebViewBridge() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val container = com.example.di.AppContainer(context)
-        val repo = container.repository
-        val pid = System.currentTimeMillis()
-        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
-        val bridge = com.example.ui.components.OfflineAppJsBridge(
+    private fun evaluateInWebView(context: android.content.Context, bridge: Any, script: String, timeoutSec: Long = 30): org.json.JSONObject {
+        val latch = CountDownLatch(1)
+        var resultJson: String? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val webView = WebView(context)
+            webView.settings.javaScriptEnabled = true
+            webView.addJavascriptInterface(bridge, "ForgeLocal")
+            webView.evaluateJavascript(script) { value ->
+                resultJson = value
+                latch.countDown()
+            }
+        }
+        assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
+        assertNotNull("WebView returned no result", resultJson)
+        val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
+        return org.json.JSONObject(unwrapped)
+    }
+
+    private fun makeBridge(context: android.content.Context, engine: com.example.data.local.UserSqlEngine, pid: Long) =
+        com.example.ui.components.OfflineAppJsBridge(
             projectId = pid,
             onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
             onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
@@ -42,58 +57,140 @@ class WebViewBridgeInstrumentedTest {
             onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
             onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() }
         )
+
+    @Test
+    fun fullExactlyOnceMatrixThroughRealWebView() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis()
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val bridge = makeBridge(context, engine, pid)
         val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
-        val latch = CountDownLatch(1)
-        var resultJson: String? = null
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        instrumentation.runOnMainSync {
-            val webView = WebView(context)
-            webView.settings.javaScriptEnabled = true
-            webView.addJavascriptInterface(bridge, "ForgeLocal")
-            val harness = """
-                $persistenceJs
-                (function() {
-                  var rt = window.ForgePersistence.createRuntime({ table: "wvtest", storageKey: "wv" });
-                  rt.loadRecords();
-                  var out = {};
-                  // Two legitimate identical entries must remain independent.
-                  rt.add("same", "Gentle", "Open");
-                  rt.add("same", "Gentle", "Open");
-                  out.identicalCount = rt.getRecords().filter(function(r){return r.title==="same";}).length;
-                  // Exactly-once: replaying one operation id natively must not duplicate.
-                  window.ForgeLocal.addRecordV3("wvtest", "once", "Gentle", "Open", "wv-op-1");
-                  window.ForgeLocal.addRecordV3("wvtest", "once", "Gentle", "Open", "wv-op-1");
-                  rt.loadRecords();
-                  out.onceCount = rt.getRecords().filter(function(r){return r.title==="once";}).length;
-                  out.state = rt.getState();
-                  // Toggle replay through the native contract.
-                  var rows = rt.getRecords();
-                  var target = rows.filter(function(r){return r.title==="once";})[0];
-                  if (target) {
-                    // Record ids round-trip as JSON strings; the production runtime
-                    // always numericises before crossing the bridge.
-                    window.ForgeLocal.toggleStatusV3("wvtest", Number(target.id), "wv-tog-1");
-                    window.ForgeLocal.toggleStatusV3("wvtest", Number(target.id), "wv-tog-1");
-                    rt.loadRecords();
-                    out.afterToggle = rt.getRecords().filter(function(r){return r.title==="once";})[0].status;
-                  }
-                  return JSON.stringify(out);
-                })();
-            """.trimIndent()
-            webView.evaluateJavascript(harness) { value ->
-                resultJson = value
-                latch.countDown()
-            }
-        }
-        assertTrue("WebView evaluation timed out", latch.await(30, TimeUnit.SECONDS))
-        assertNotNull(resultJson)
-        // evaluateJavascript returns a JSON-encoded string of the JS return value.
-        val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
-        val result = org.json.JSONObject(unwrapped)
-        assertEquals("two legitimate identical entries remain independent", 2, result.getInt("identicalCount"))
-        assertEquals("replayed operation id does not duplicate", 1, result.getInt("onceCount"))
-        assertEquals("replayed toggle flips exactly once", "Done", result.getString("afterToggle"))
+        val harness = """
+            $persistenceJs
+            (function() {
+              var out = {};
+              var rt = window.ForgePersistence.createRuntime({ table: "wvm", storageKey: "wvm" });
+              rt.loadRecords();
+
+              // --- setup: one record, with intermediate proof the insert succeeded ---
+              var addRes = JSON.parse(window.ForgeLocal.addRecordV3("wvm", "task", "Gentle", "Open", "wv-setup-1"));
+              out.addOk = addRes.ok === true;
+              out.addId = addRes.id;
+              var rows = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
+              var row = null;
+              var list = rows.records || rows;
+              for (var i = 0; i < list.length; i++) if (list[i].title === "task") row = list[i];
+              out.setupVisible = row !== null;
+              if (!row) return JSON.stringify(out);
+              var id = Number(row.id);
+              out.numericId = !isNaN(id);
+
+              // --- 1. single toggle: intermediate native result captured and asserted ---
+              var t1 = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a"));
+              out.toggle1Ok = t1.ok === true;
+              var afterT1 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
+              var l1 = afterT1.records || afterT1;
+              for (var j = 0; j < l1.length; j++) if (Number(l1[j].id) === id) out.afterFirstToggle = l1[j].status;
+
+              // --- 2. duplicate replay of the same op id: must not flip back ---
+              var t1r = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a"));
+              out.replayOk = t1r.ok === true;
+              var afterReplay = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
+              var l2 = afterReplay.records || afterReplay;
+              for (var k = 0; k < l2.length; k++) if (Number(l2[k].id) === id) out.afterReplay = l2[k].status;
+
+              // --- 3. three identical replays ---
+              window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a");
+              window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a");
+              window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-a");
+              var after3 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
+              var l3 = after3.records || after3;
+              for (var m = 0; m < l3.length; m++) if (Number(l3[m].id) === id) out.afterThreeReplays = l3[m].status;
+
+              // --- 4. different op id on the same record toggles back to Open ---
+              var t2 = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", id, "wv-tog-b"));
+              out.toggle2Ok = t2.ok === true;
+              var afterT2 = JSON.parse(window.ForgeLocal.listRecordsV2("wvm"));
+              var l4 = afterT2.records || afterT2;
+              for (var n = 0; n < l4.length; n++) if (Number(l4[n].id) === id) out.afterSecondOp = l4[n].status;
+
+              // --- 5/6. numeric vs string-form id: string must not silently succeed ---
+              var tStr = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", String(id), "wv-tog-str"));
+              out.stringIdResult = tStr.ok === true ? "ok" : (tStr.error || "failed");
+
+              // --- 7. nonexistent id: honest failure, not success ---
+              var tMissing = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", 99999999, "wv-tog-missing"));
+              out.nonexistentOk = tMissing.ok === true;
+
+              // --- 8. replaying a failed mutation's op id stays consistent ---
+              var tMissingReplay = JSON.parse(window.ForgeLocal.toggleStatusV3("wvm", 99999999, "wv-tog-missing"));
+              out.nonexistentReplayConsistent = (tMissingReplay.ok === true) === (tMissing.ok === true);
+
+              // --- 9. two independent runtimes never share operation identity ---
+              var rtA = window.ForgePersistence.createRuntime({ table: "wvm", storageKey: "a" });
+              var rtB = window.ForgePersistence.createRuntime({ table: "wvm", storageKey: "b" });
+              rtA.loadRecords(); rtB.loadRecords();
+              var r1 = rtA.add("Lunch", "Gentle", "Open");
+              var r2 = rtB.add("Coffee", "Gentle", "Open");
+              out.runtimeASuccess = r1.ok === true;
+              out.runtimeBSuccess = r2.ok === true;
+              rtA.loadRecords();
+              var all = rtA.getRecords();
+              var lunch = false, coffee = false;
+              for (var q = 0; q < all.length; q++) {
+                if (all[q].title === "Lunch") lunch = true;
+                if (all[q].title === "Coffee") coffee = true;
+              }
+              out.lunchPersisted = lunch;
+              out.coffeePersisted = coffee;
+              return JSON.stringify(out);
+            })();
+        """.trimIndent()
+        val result = evaluateInWebView(context, bridge, harness)
+
+        assertTrue("insert must succeed before anything else can be trusted", result.getBoolean("addOk"))
+        assertTrue("inserted row visible in database query", result.getBoolean("setupVisible"))
+        assertTrue("record id numericises for the bridge", result.getBoolean("numericId"))
+        assertTrue("first toggle mutation succeeded", result.getBoolean("toggle1Ok"))
+        assertEquals("after first toggle the record is Done", "Done", result.getString("afterFirstToggle"))
+        assertTrue("replay returns recorded success", result.getBoolean("replayOk"))
+        assertEquals("duplicate replay does not flip back", "Done", result.getString("afterReplay"))
+        assertEquals("three identical replays do not flip back", "Done", result.getString("afterThreeReplays"))
+        assertTrue("second distinct op succeeds", result.getBoolean("toggle2Ok"))
+        assertEquals("different op id toggles the same record back to Open", "Open", result.getString("afterSecondOp"))
+        assertNotEquals("string-form id must not silently toggle", "ok", result.getString("stringIdResult"))
+        assertFalse("nonexistent id honestly fails", result.getBoolean("nonexistentOk"))
+        assertTrue("replaying a failed op stays consistent", result.getBoolean("nonexistentReplayConsistent"))
+        assertTrue("runtime A mutation succeeds", result.getBoolean("runtimeASuccess"))
+        assertTrue("runtime B mutation succeeds", result.getBoolean("runtimeBSuccess"))
+        assertTrue("Lunch persisted", result.getBoolean("lunchPersisted"))
+        assertTrue("Coffee persisted — no silent collapse", result.getBoolean("coffeePersisted"))
         engine.close()
         context.deleteDatabase("preview_$pid.db")
+    }
+
+    @Test
+    fun exactlyOnceSurvivesEngineRestartThroughWebViewOps() {
+        // restart+retry: ops recorded before an engine close must still replay as
+        // recorded results after reopening — durability across process death.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis()
+        var engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        try {
+            val r1 = engine.addRecordV3Sync("wvr", "persisted", "Gentle", "Open", "wv-restart-op")
+            assertTrue(r1.ok)
+            engine.close()
+            engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+            val replay = engine.addRecordV3Sync("wvr", "persisted", "Gentle", "Open", "wv-restart-op")
+            assertTrue("recorded result returned after restart", replay.ok)
+            assertEquals("no duplicate after restart retry", 1,
+                org.json.JSONArray(engine.queryTableRecordsJsonSync("wvr")).length())
+            // Conflict detection survives restart too.
+            val conflict = engine.addRecordV3Sync("wvr", "different", "Gentle", "Open", "wv-restart-op")
+            assertFalse("conflicting reuse after restart fails loudly", conflict.ok)
+        } finally {
+            engine.close()
+            context.deleteDatabase("preview_$pid.db")
+        }
     }
 }

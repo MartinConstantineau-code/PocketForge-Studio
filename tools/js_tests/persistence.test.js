@@ -393,6 +393,7 @@ function makeV3Bridge() {
   const rows = (t) => (tables[t] || []);
   return {
     _tables: tables,
+    _ops: ops,
     listRecords: (t) => JSON.stringify(rows(t).slice().reverse()),
     addRecordV3: (t, title, tag, status, opId) => {
       if (ops[opId]) return ops[opId];
@@ -530,5 +531,56 @@ function makeV3Store(bridge) {
   check("v2 successful empty read is a legitimate empty state", rt.getState() === "empty");
 }
 
+
+
+// ---------- P0 corrective: globally collision-resistant operation identity ----------
+// Deterministic reproduction: two independent runtimes, same fixed clock, shared
+// backend, runtime-local counters. Before the fix both generated "op-<now>-1" and
+// the second mutation was silently swallowed. After the fix both records exist.
+{
+  // Freeze the clock for both runtimes.
+  const fixedNow = 1700000000000;
+  const RealDate = Date;
+  function makeRuntimeWithClock(bridge, clock) {
+    const world = makeWorld({ bridge });
+    world.Date = class extends RealDate {
+      constructor(...a) { super(...(a.length ? a : [clock])); }
+      static now() { return clock; }
+    };
+    world.Date.UTC = RealDate.UTC;
+    world.Date.parse = RealDate.parse;
+    const vm2 = require("vm");
+    vm2.runInContext(src, world);
+    return world.ForgePersistence.createRuntime({ table: "items", storageKey: "collision" });
+  }
+  const bridge = makeV3Bridge();
+  const rtA = makeRuntimeWithClock(bridge, fixedNow);
+  const rtB = makeRuntimeWithClock(bridge, fixedNow);
+  rtA.loadRecords();
+  rtB.loadRecords();
+  const rA = rtA.add("Lunch", "Gentle", "Open");
+  const rB = rtB.add("Coffee", "Gentle", "Open");
+  check("collision repro: runtime A mutation succeeds", rA.ok === true);
+  check("collision repro: runtime B mutation succeeds", rB.ok === true);
+  rtA.loadRecords();
+  const titles = (bridge._tables["items"] || []).map((r) => r.title);
+  check("collision repro: Lunch persisted", titles.includes("Lunch"));
+  check("collision repro: Coffee persisted (no silent collapse)", titles.includes("Coffee"));
+  check("collision repro: exactly 2 distinct user records", titles.length === 2);
+}
+// Operation ids are unique across 100 independent runtime initializations.
+{
+  const ids = new Set();
+  for (let i = 0; i < 100; i++) {
+    const bridge = makeV3Bridge();
+    const world = makeWorld({ bridge });
+    const rt = world.ForgePersistence.createRuntime({ table: "items", storageKey: "u" + i });
+    rt.loadRecords();
+    rt.add("x", "Gentle", "Open");
+    // capture the id used by inspecting the mock's op ledger keys
+    Object.keys(bridge._ops || {}).forEach((k) => ids.add(k));
+  }
+  check("100 runtimes produce 100 distinct operation ids", ids.size === 100);
+}
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

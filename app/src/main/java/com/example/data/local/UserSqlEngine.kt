@@ -29,7 +29,7 @@ data class SqlQueryResult(
  * validation problems, database errors and storage failures so that no caller
  * ever has to guess whether user input was actually persisted.
  */
-enum class SqlOpError { NONE, VALIDATION, DATABASE, STORAGE, UNAVAILABLE, UNKNOWN }
+enum class SqlOpError { NONE, VALIDATION, DATABASE, STORAGE, UNAVAILABLE, CONFLICT, UNKNOWN }
 
 data class SqlOpResult(
     val ok: Boolean,
@@ -68,6 +68,7 @@ data class SqlOpResult(
             val name = e.javaClass.simpleName
             val msg = (e.message ?: "").lowercase()
             return when {
+                "operation id conflict" in msg -> SqlOpError.CONFLICT
                 name.contains("SQLiteFull") || "sqlite_full" in msg || "database or disk is full" in msg ||
                     "no space left" in msg || "out of memory" in msg -> SqlOpError.STORAGE
                 name.startsWith("SQLite") || name.contains("SQLException") -> SqlOpError.DATABASE
@@ -347,7 +348,7 @@ class UserSqlEngine(
             "\\dt" -> {
                 val rows = mutableListOf<List<String>>()
                 db.rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name",
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' AND name NOT LIKE '\\_forge\\_%' ESCAPE '\\' ORDER BY name",
                     null
                 ).use { c ->
                     while (c.moveToNext()) {
@@ -603,7 +604,7 @@ class UserSqlEngine(
         val db = openReadable()
         val tables = mutableListOf<String>()
         db.rawQuery(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' AND name NOT LIKE '\\_forge\\_%' ESCAPE '\\' ORDER BY name",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -650,6 +651,23 @@ class UserSqlEngine(
                 "result_json TEXT NOT NULL, " +
                 "created_at INTEGER NOT NULL)"
         )
+        // Migration for existing installations: the payload fingerprint ties an
+        // operation id to its exact input so a reused id with a different payload
+        // surfaces as an explicit conflict instead of silent data loss.
+        val cols = mutableListOf<String>()
+        db.rawQuery("PRAGMA table_info(_forge_ops)", null).use { c ->
+            val idx = c.getColumnIndex("name")
+            while (c.moveToNext()) cols.add(c.getString(idx))
+        }
+        if ("payload_fp" !in cols) {
+            db.execSQL("ALTER TABLE _forge_ops ADD COLUMN payload_fp TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    private fun payloadFingerprint(vararg parts: Any?): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(parts.joinToString("") { (it?.toString() ?: "") + "|" }.toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
     }
 
     /**
@@ -662,41 +680,77 @@ class UserSqlEngine(
         opId: String,
         table: String,
         kind: String,
+        payloadFp: String,
         resultToJson: (T) -> String,
         mutation: (SandboxDb) -> T
     ): String {
         val db = openWritable()
         ensureOpsTable(db)
-        db.rawQuery("SELECT result_json FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
-            if (c.moveToFirst()) return c.getString(0)
+        db.rawQuery("SELECT result_json, table_name, kind, payload_fp FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
+            if (c.moveToFirst()) {
+                val recordedTable = c.getString(1)
+                val recordedKind = c.getString(2)
+                val recordedFp = c.getString(3)
+                if (recordedTable == table && recordedKind == kind && (recordedFp.isEmpty() || recordedFp == payloadFp)) {
+                    return c.getString(0)
+                }
+                throw IllegalStateException(
+                    "Operation id conflict: $opId was already used for a different mutation — nothing was changed."
+                )
+            }
         }
         db.execSQL("BEGIN IMMEDIATE")
         try {
             // Re-check inside the transaction: a concurrent retry may have committed.
-            db.rawQuery("SELECT result_json FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
+            db.rawQuery("SELECT result_json, payload_fp FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
                 if (c.moveToFirst()) {
                     val existing = c.getString(0)
+                    val fp = c.getString(1)
                     db.execSQL("COMMIT")
-                    return existing
+                    if (fp.isEmpty() || fp == payloadFp) return existing
+                    throw IllegalStateException(
+                        "Operation id conflict: $opId was already used for a different mutation — nothing was changed."
+                    )
                 }
             }
             val result = mutation(db)
             val json = resultToJson(result)
             val stmt = db.compileStatement(
-                "INSERT INTO _forge_ops (op_id, table_name, kind, result_json, created_at) VALUES (?,?,?,?,?)"
+                "INSERT INTO _forge_ops (op_id, table_name, kind, result_json, created_at, payload_fp) VALUES (?,?,?,?,?,?)"
             )
             stmt.bindString(1, opId)
             stmt.bindString(2, table)
             stmt.bindString(3, kind)
             stmt.bindString(4, json)
             stmt.bindLong(5, System.currentTimeMillis())
+            stmt.bindString(6, payloadFp)
             stmt.executeInsert()
             db.execSQL("COMMIT")
-            // Retention: prune history beyond the newest 10,000 operations.
-            db.execSQL(
-                "DELETE FROM _forge_ops WHERE op_id NOT IN (SELECT op_id FROM _forge_ops ORDER BY created_at DESC LIMIT 10000)"
-            )
+            // Retention pruning is post-commit maintenance: a failure here must never
+            // be reported as a failed user mutation. Replay protection is bounded to
+            // the newest 10,000 operations per project — documented, not indefinite.
+            try {
+                db.execSQL(
+                    "DELETE FROM _forge_ops WHERE op_id NOT IN (SELECT op_id FROM _forge_ops ORDER BY created_at DESC LIMIT 10000)"
+                )
+            } catch (_: Exception) { }
             return json
+        } catch (e: Exception) {
+            try { db.execSQL("ROLLBACK") } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    /** Bulk seed for benchmarking/tests: one transaction, no per-row ceremony. */
+    fun seedBenchmarkRows(tableName: String, count: Int) {
+        val db = openWritable()
+        val safeTable = sanitizeTableName(tableName)
+        db.execSQL("BEGIN IMMEDIATE")
+        try {
+            for (i in 1..count) {
+                insertRecordInTx(db, safeTable, "record-$i-with-some-realistic-payload-text", "Gentle", "Open")
+            }
+            db.execSQL("COMMIT")
         } catch (e: Exception) {
             try { db.execSQL("ROLLBACK") } catch (_: Exception) {}
             throw e
@@ -729,7 +783,7 @@ class UserSqlEngine(
         if (title.trim().isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "The entry is empty.")
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "insert", { id -> SqlOpResult(ok = true, id = id as Long).toJson() }) { db ->
+            val json = executeIdempotent(opId, tableName, "insert", payloadFingerprint(tableName, title.trim(), tag, status), { id -> SqlOpResult(ok = true, id = id as Long).toJson() }) { db ->
                 insertRecordInTx(db, tableName, title.trim(), tag, status)
             }
             val obj = org.json.JSONObject(json)
@@ -743,7 +797,7 @@ class UserSqlEngine(
     fun toggleStatusV3Sync(tableName: String, id: Long, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "toggle", { st ->
+            val json = executeIdempotent(opId, tableName, "toggle", payloadFingerprint(tableName, id), { st ->
                 SqlOpResult(ok = true, status = st as String).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -770,7 +824,7 @@ class UserSqlEngine(
     fun deleteRecordV3Sync(tableName: String, id: Long, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            executeIdempotent(opId, tableName, "delete", { affected ->
+            executeIdempotent(opId, tableName, "delete", payloadFingerprint(tableName, id), { affected ->
                 SqlOpResult(ok = true, affected = affected as Int).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -790,7 +844,7 @@ class UserSqlEngine(
     fun clearCompletedV3Sync(tableName: String, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "clear_completed", { affected ->
+            val json = executeIdempotent(opId, tableName, "clear_completed", payloadFingerprint(tableName), { affected ->
                 SqlOpResult(ok = true, affected = affected as Int).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -817,7 +871,7 @@ class UserSqlEngine(
     private fun userTables(db: SandboxDb): List<String> {
         val tables = mutableListOf<String>()
         db.rawQuery(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' AND name NOT LIKE '\\_forge\\_%' ESCAPE '\\' ORDER BY name",
             null
         ).use { c -> while (c.moveToNext()) tables.add(c.getString(0)) }
         return tables
@@ -849,6 +903,11 @@ class UserSqlEngine(
     data class BackupTableInventory(val table: String, val rowCount: Long)
 
     suspend fun writeBackupJson(writer: java.io.Writer): List<BackupTableInventory> = withContext(Dispatchers.IO) {
+        writeBackupJsonBlocking(writer)
+    }
+
+    /** Synchronous streaming backup writer — safe to invoke inside streaming pipelines. */
+    fun writeBackupJsonBlocking(writer: java.io.Writer): List<BackupTableInventory> {
         val inventory = mutableListOf<BackupTableInventory>()
         val db = openWritable() // single connection: consistent snapshot for the whole export
         run {
@@ -943,7 +1002,7 @@ class UserSqlEngine(
                 throw e
             }
         }
-        inventory
+        return inventory
     }
 
     data class RestoreStats(val tables: Int, val rows: Long)

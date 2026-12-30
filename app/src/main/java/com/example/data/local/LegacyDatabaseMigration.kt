@@ -83,9 +83,13 @@ object LegacyDatabaseMigration {
         val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
         val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
 
-        // Interrupted-migration recovery: a previous attempt may have died at any point.
-        // The invariant throughout is: if the backup exists, the original bytes are safe.
-        if (!dbFile.exists() && backup.isFile) {
+        // Interrupted-migration recovery applies ONLY while the migration never
+        // completed. Once the completion marker exists, a missing live database means
+        // intentional deletion or post-migration data loss — restoring the plaintext
+        // backup here would resurrect state the user deliberately removed, including
+        // deleted projects, and re-expose plaintext indefinitely.
+        val completionMarker = File(dbFile.parentFile, dbName + MARKER_SUFFIX)
+        if (!dbFile.exists() && backup.isFile && !completionMarker.isFile) {
             // Crash after the original was moved aside but before activation: restore.
             backup.copyTo(dbFile, overwrite = true)
         }

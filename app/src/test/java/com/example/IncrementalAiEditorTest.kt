@@ -285,4 +285,49 @@ class Phase41StorageContractTest {
         val reason = editor.validateCandidateHtml(existing, harmless)
         org.junit.Assert.assertNull("binding-preserving rewrite must be accepted, got: $reason", reason)
     }
+
+    // ---------- Corrective round: semantic contract validation ----------
+
+    @Test
+    fun staleContractMetadataDoesNotMaskExecutableRebinding() {
+        // The audit's exact reproduction: existing app binds forgelocal_notes_entries;
+        // the rewrite keeps the stale contract text but rebinds the runtime to _v2.
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["forgelocal_notes_entries"], storageKeys: ["notes-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "forgelocal_notes_entries", storageKey: "notes-data" });
+            </script></body></html>"""
+        val attack = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["forgelocal_notes_entries"], storageKeys: ["notes-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "forgelocal_notes_entries_v2", storageKey: "notes-data" });
+            </script></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, attack)
+        org.junit.Assert.assertNotNull("rebinding behind stale metadata must be rejected", verdict)
+    }
+
+    @Test
+    fun legitimateRewritePreservingBindingsPasses() {
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script></body></html>"""
+        val honest = """<!DOCTYPE html><html><head></head><body><script>
+            // redesigned UI, same storage
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script><div>new ui</div></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, honest)
+        org.junit.Assert.assertNull("honest rewrite passes: " + verdict, verdict)
+    }
+
+    @Test
+    fun metadataRuntimeDisagreementWithinCandidateIsRejected() {
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script></body></html>"""
+        val inconsistent = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["exp-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "expenses_archive", storageKey: "exp-data" });
+            </script></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, inconsistent)
+        org.junit.Assert.assertNotNull("metadata/runtime disagreement must be rejected", verdict)
+    }
+
 }

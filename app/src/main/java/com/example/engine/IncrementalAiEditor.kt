@@ -300,9 +300,30 @@ object IncrementalAiEditor {
             if (existingHtml.contains("ForgeLocal") && !candidate.contains("ForgeLocal")) {
                 return "offline bridge integration removed"
             }
+            // Semantic validation compares effective RUNTIME bindings, never metadata
+            // text: a rewrite that keeps a stale FORGE_STORAGE_CONTRACT while rebinding
+            // the runtime elsewhere must be rejected.
+            val existingRuntime = executableStorageBindings(existingHtml)
+            val candidateRuntime = executableStorageBindings(candidate)
+            val missingRuntime = existingRuntime.filter { it !in candidateRuntime }
+            if (missingRuntime.isNotEmpty()) {
+                return "storage binding removed: ${missingRuntime.joinToString()}"
+            }
+            // Defense-in-depth for legacy apps whose bindings extraction is indirect.
             val missing = effectiveStorageIdentifiers(existingHtml).filter { !containsStorageIdentifier(candidate, it) }
             if (missing.isNotEmpty()) {
                 return "storage binding removed: ${missing.joinToString()}"
+            }
+            // Metadata/runtime disagreement inside the candidate itself: the embedded
+            // contract must reflect the runtime it ships with, or recovery tooling
+            // would trust lies.
+            val candidateContract = structuredStorageContract(candidate)
+            if (candidateContract.isNotEmpty() && candidateRuntime.isNotEmpty()) {
+                val disagreement = candidateContract.filter { it !in candidateRuntime } +
+                    candidateRuntime.filter { it !in candidateContract }
+                if (disagreement.isNotEmpty()) {
+                    return "storage contract metadata disagrees with runtime bindings: ${disagreement.joinToString()}"
+                }
             }
         }
         return null
@@ -395,6 +416,37 @@ object IncrementalAiEditor {
         val structured = structuredStorageContract(html)
         val extracted = requiredStorageIdentifiers(html)
         return (structured + extracted).distinct()
+    }
+
+    /**
+     * The EXECUTABLE runtime storage bindings: what ForgePersistence.createRuntime is
+     * actually invoked with, resolved through constant indirection. This is the runtime
+     * truth — comments, dead strings, and stale FORGE_STORAGE_CONTRACT metadata never
+     * count. Semantic validation compares these bindings, not metadata text (P1
+     * corrective audit: a rewrite preserving stale metadata while rebinding the runtime
+     * to a new table was previously accepted, orphaning user data).
+     */
+    fun executableStorageBindings(html: String): List<String> {
+        val constRe = Regex("(?:const|let|var)\\s+([A-Za-z0-9_]+)\\s*=\\s*[\"']([A-Za-z0-9_.\\-]+)[\"']")
+        val constants = mutableMapOf<String, String>()
+        constRe.findAll(html).forEach { m -> constants[m.groupValues[1]] = m.groupValues[2] }
+        val ids = mutableListOf<String>()
+        val callRe = Regex("createRuntime\\s*\\(\\s*\\{([^}]*)\\}", RegexOption.DOT_MATCHES_ALL)
+        callRe.findAll(html).forEach { call ->
+            val args = call.groupValues[1]
+            listOf("table", "storageKey").forEach { key ->
+                Regex(key + "\\s*:\\s*[\"']([A-Za-z0-9_.\\-]+)[\"']").find(args)?.let {
+                    ids.add(it.groupValues[1])
+                }
+                Regex(key + "\\s*:\\s*([A-Za-z0-9_]+)(?!\\s*:)").find(args)?.let { m ->
+                    val ref = m.groupValues[1]
+                    if (ref.first().isLetter() && ref != "true" && ref != "false") {
+                        constants[ref]?.let { ids.add(it) }
+                    }
+                }
+            }
+        }
+        return ids.distinct()
     }
 
     /**

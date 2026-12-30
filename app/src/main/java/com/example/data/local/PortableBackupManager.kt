@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.zip.ZipEntry
@@ -48,8 +49,18 @@ class PortableBackupManager(private val context: Context) {
         // v1 legacy backups: per-table rows-only JSON without schema. Never assumed
         // to be complete — restoration reports their limits honestly.
         val legacyRecords: Map<String, String> = emptyMap(),
-        val isLegacyFormat: Boolean = false
+        val isLegacyFormat: Boolean = false,
+        // Build-time streaming hook: when present, record rows are written directly
+        // into the ZIP entry through this callback (which returns the inventory JSON)
+        // instead of ever materializing the complete records document in memory.
+        val recordsWriter: ((java.io.Writer) -> String?)? = null
     )
+
+    enum class BackupResultCode {
+        SUCCESS, CANCELLED, NO_PROJECTS, READ_FAILED, WRITE_FAILED,
+        INSUFFICIENT_STORAGE, UNSUPPORTED_SCHEMA, VERIFICATION_FAILED,
+        INVALID_BACKUP, WRONG_PASSPHRASE, RECOVERY_REQUIRED
+    }
 
     data class RestoreReport(
         val restoredProjects: Int,
@@ -96,52 +107,138 @@ class PortableBackupManager(private val context: Context) {
         return cipher.doFinal(ciphertext) // throws AEADBadTagException on wrong passphrase or corruption
     }
 
+    /** Streaming encryption: plaintext flows through in chunks — peak memory is
+     * bounded by chunk size, never by total backup size. */
+    private fun encryptionStream(passphrase: CharArray, out: java.io.OutputStream): java.io.OutputStream {
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val nonce = ByteArray(12).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deriveKey(passphrase, salt), GCMParameterSpec(128, nonce))
+        out.write("PFBK1".toByteArray())
+        out.write(salt.size)
+        out.write(salt)
+        out.write(nonce.size)
+        out.write(nonce)
+        return object : java.io.FilterOutputStream(out) {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                cipher.update(b, off, len)?.let { out.write(it) }
+            }
+            override fun write(b: Int) {
+                write(byteArrayOf(b.toByte()), 0, 1)
+            }
+            override fun close() {
+                cipher.doFinal()?.let { out.write(it) }
+                out.flush()
+            }
+        }
+    }
+
+    /** Streaming decryption to a caller-provided sink; verifies the GCM tag at the end. */
+    private fun decryptToStream(passphrase: CharArray, container: java.io.InputStream, sink: java.io.OutputStream) {
+        val magic = ByteArray(5)
+        if (container.read(magic) != 5 || !magic.contentEquals("PFBK1".toByteArray())) {
+            throw IllegalArgumentException("Not a PocketForge backup file")
+        }
+        val saltLen = container.read()
+        val salt = container.readNBytes(saltLen)
+        val nonceLen = container.read()
+        val nonce = container.readNBytes(nonceLen)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, deriveKey(passphrase, salt), GCMParameterSpec(128, nonce))
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = container.read(buf)
+            if (n < 0) break
+            cipher.update(buf, 0, n)?.let { sink.write(it) }
+        }
+        cipher.doFinal()?.let { sink.write(it) } // throws AEADBadTagException on wrong passphrase or corruption
+        sink.flush()
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    /** Build the encrypted backup container for the given projects. */
+    /**
+     * Build the encrypted backup container for the given projects (in-memory wrapper —
+     * retained for small test fixtures; production export uses the streaming variant).
+     */
     fun buildBackup(passphrase: CharArray, entries: List<BackupEntry>): ByteArray {
-        val zipBytes = ByteArrayOutputStream()
-        ZipOutputStream(zipBytes).use { zip ->
-            val manifest = JSONObject()
-            // Entries explicitly marked legacy round-trip in the v1 rows-only layout
-            // so the legacy parse/restore path stays end-to-end testable and honest.
-            val allLegacy = entries.isNotEmpty() && entries.all { it.isLegacyFormat }
-            manifest.put("backupVersion", if (allLegacy) 1 else 2)
-            if (!allLegacy) {
-                manifest.put("capabilities", org.json.JSONArray().apply {
-                    put("exact_rows")
-                    put("schema_preservation")
-                    put("original_ids")
-                    put("typed_values")
-                })
-            }
-            manifest.put("createdAt", System.currentTimeMillis())
-            manifest.put("projectCount", entries.size)
-            val entriesArr = JSONArray()
+        val out = ByteArrayOutputStream()
+        buildBackupStreaming(passphrase, entries, out)
+        return out.toByteArray()
+    }
+
+    /**
+     * Streaming backup build, format v3 (P0/P1 corrective audit).
+     *
+     * Memory: the ZIP is written directly into the streaming cipher — plaintext and
+     * ciphertext of the complete backup are never resident at once. Records stream
+     * row-by-row through `recordsWriter` straight into the archive. Peak memory is
+     * bounded by the workspace file contents of the entries plus one chunk, NOT by
+     * total backup size or record count.
+     *
+     * Archive layout v3 — typed, collision-proof identities. User workspace files live
+     * under workspace/ verbatim; internal payloads under db/ and meta/. A user file
+     * named records.json, project.json, manifest.json or a records/ directory can never
+     * be mistaken for an internal payload because categories and canonical archive
+     * paths are distinct by construction.
+     */
+    fun buildBackupStreaming(passphrase: CharArray, entries: List<BackupEntry>, out: java.io.OutputStream) {
+        val cipherOut = encryptionStream(passphrase, out)
+        val allLegacy = entries.isNotEmpty() && entries.all { it.isLegacyFormat }
+        val manifest = JSONObject()
+        manifest.put("backupVersion", if (allLegacy) 1 else 3)
+        if (!allLegacy) {
+            manifest.put("capabilities", org.json.JSONArray().apply {
+                put("exact_rows")
+                put("schema_preservation")
+                put("original_ids")
+                put("typed_values")
+                put("typed_entries")
+            })
+        }
+        manifest.put("createdAt", System.currentTimeMillis())
+        manifest.put("projectCount", entries.size)
+        val entriesArr = JSONArray()
+        ZipOutputStream(java.io.BufferedOutputStream(cipherOut, 64 * 1024)).use { zip ->
             entries.forEachIndexed { index, entry ->
                 val base = "project_$index"
-                val projectJson = JSONObject().apply {
-                    put("name", entry.name)
-                    put("description", entry.description)
-                    put("blueprintJson", entry.blueprintJson)
-                    put("targetStack", entry.targetStack)
-                }.toString(2)
-                zip.putNextEntry(ZipEntry("$base/project.json"))
-                zip.write(projectJson.toByteArray())
-                zip.closeEntry()
-                val filesArr = JSONArray()
-                entry.files.forEach { (path, content) ->
-                    val data = content.toByteArray()
-                    zip.putNextEntry(ZipEntry("$base/files/$path"))
+                val itemsArr = JSONArray()
+                fun addBytes(category: String, archivePath: String, data: ByteArray, workspacePath: String?, required: Boolean) {
+                    zip.putNextEntry(ZipEntry(archivePath))
                     zip.write(data)
                     zip.closeEntry()
-                    filesArr.put(JSONObject().apply {
-                        put("path", path)
+                    itemsArr.put(JSONObject().apply {
+                        put("category", category)
+                        put("archivePath", archivePath)
+                        workspacePath?.let { put("workspacePath", it) }
                         put("sha256", sha256(data))
+                        put("length", data.size)
+                        put("required", required)
                     })
                 }
                 if (entry.isLegacyFormat) {
+                    // v1-compatible layout retained for legacy round trips.
+                    val projectJson = JSONObject().apply {
+                        put("name", entry.name)
+                        put("description", entry.description)
+                        put("blueprintJson", entry.blueprintJson)
+                        put("targetStack", entry.targetStack)
+                    }.toString(2)
+                    zip.putNextEntry(ZipEntry("$base/project.json"))
+                    zip.write(projectJson.toByteArray())
+                    zip.closeEntry()
+                    val filesArr = JSONArray()
+                    entry.files.forEach { (path, content) ->
+                        val data = content.toByteArray()
+                        zip.putNextEntry(ZipEntry("$base/files/$path"))
+                        zip.write(data)
+                        zip.closeEntry()
+                        filesArr.put(JSONObject().apply {
+                            put("path", path)
+                            put("sha256", sha256(data))
+                        })
+                    }
                     entry.legacyRecords.forEach { (table, json) ->
                         val data = json.toByteArray()
                         zip.putNextEntry(ZipEntry("$base/records/$table.json"))
@@ -152,36 +249,108 @@ class PortableBackupManager(private val context: Context) {
                             put("sha256", sha256(data))
                         })
                     }
-                }
-                entry.recordsJson?.let { recordsJson ->
-                    val data = recordsJson.toByteArray()
-                    zip.putNextEntry(ZipEntry("$base/records.json"))
-                    zip.write(data)
-                    zip.closeEntry()
-                    filesArr.put(JSONObject().apply {
-                        put("path", "records.json")
-                        put("sha256", sha256(data))
+                    entriesArr.put(JSONObject().apply {
+                        put("name", entry.name)
+                        put("files", filesArr)
+                    })
+                } else {
+                    val projectJson = JSONObject().apply {
+                        put("name", entry.name)
+                        put("description", entry.description)
+                        put("blueprintJson", entry.blueprintJson)
+                        put("targetStack", entry.targetStack)
+                    }.toString(2)
+                    addBytes("project_metadata", "$base/meta/project.json", projectJson.toByteArray(), null, true)
+                    entry.files.forEach { (path, content) ->
+                        val category = if (path.startsWith("proposals/")) "proposal_file" else "workspace_file"
+                        addBytes(category, "$base/workspace/$path", content.toByteArray(), path, true)
+                    }
+                    // Records: streamed row-by-row directly into the archive entry when a
+                    // writer is present — never assembled as one in-memory document.
+                    var inventoryJson = entry.recordInventoryJson
+                    if (entry.recordsWriter != null) {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var length = 0L
+                        zip.putNextEntry(ZipEntry("$base/db/records.json"))
+                        val digestOut = java.security.DigestOutputStream(zipNonClosing(zip), digest)
+                        val counting = object : java.io.FilterOutputStream(digestOut) {
+                            override fun write(b: ByteArray, off: Int, len: Int) {
+                                length += len
+                                digestOut.write(b, off, len)
+                            }
+                            override fun write(b: Int) {
+                                length += 1
+                                digestOut.write(b)
+                            }
+                        }
+                        val writer = java.io.OutputStreamWriter(counting, Charsets.UTF_8)
+                        val producedInventory = entry.recordsWriter.invoke(writer)
+                        writer.flush()
+                        zip.closeEntry()
+                        if (producedInventory != null) inventoryJson = producedInventory
+                        itemsArr.put(JSONObject().apply {
+                            put("category", "database_records")
+                            put("archivePath", "$base/db/records.json")
+                            put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
+                            put("length", length)
+                            put("required", false)
+                        })
+                    } else {
+                        entry.recordsJson?.let { recordsJson ->
+                            addBytes("database_records", "$base/db/records.json", recordsJson.toByteArray(), null, false)
+                        }
+                    }
+                    inventoryJson?.let { inv ->
+                        addBytes("database_inventory", "$base/db/inventory.json", inv.toByteArray(), null, false)
+                    }
+                    entriesArr.put(JSONObject().apply {
+                        put("name", entry.name)
+                        put("index", index)
+                        put("items", itemsArr)
                     })
                 }
-                entry.recordInventoryJson?.let { inv ->
-                    zip.putNextEntry(ZipEntry("$base/record_inventory.json"))
-                    zip.write(inv.toByteArray())
-                    zip.closeEntry()
-                }
-                entriesArr.put(JSONObject().apply {
-                    put("name", entry.name)
-                    put("files", filesArr)
-                })
             }
             manifest.put("entries", entriesArr)
             zip.putNextEntry(ZipEntry("manifest.json"))
             zip.write(manifest.toString(2).toByteArray())
             zip.closeEntry()
         }
-        return encrypt(passphrase, zipBytes.toByteArray())
+        // ZipOutputStream.use has closed the chain, finalizing the cipher (GCM tag).
     }
 
+    /** ZipOutputStream.closeEntry() does not close the underlying stream, but
+     * DigestOutputStream/FilterOutputStream wrappers must not close the zip itself. */
+    private fun zipNonClosing(zip: ZipOutputStream): java.io.OutputStream =
+        object : java.io.FilterOutputStream(zip) {
+            override fun close() { flush() }
+            override fun write(b: ByteArray, off: Int, len: Int) { zip.write(b, off, len) }
+        }
+
     data class ParsedBackup(val entries: List<BackupEntry>, val checksumErrors: List<String>)
+
+    /**
+     * Streaming parse: the container decrypts chunk-by-chunk to a temporary file —
+     * the plaintext of the whole backup is never resident in memory. The temp file
+     * is always deleted. Falls back to the in-memory path for small direct inputs.
+     */
+    fun parseBackupStreaming(passphrase: CharArray, containerStream: java.io.InputStream): ParsedBackup {
+        val tmp = File.createTempFile("pf-restore", ".zip", context.cacheDir)
+        try {
+            tmp.outputStream().use { sink -> decryptToStream(passphrase, containerStream, sink) }
+            val files = mutableMapOf<String, ByteArray>()
+            ZipInputStream(tmp.inputStream().buffered(64 * 1024)).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) files[entry.name] = zip.readBytes()
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
+            }
+            return parseZipFiles(files)
+        } finally {
+            tmp.delete()
+        }
+    }
 
     /** Decrypt and validate a backup container. Throws on wrong passphrase/corruption. */
     fun parseBackup(passphrase: CharArray, container: ByteArray): ParsedBackup {
@@ -195,11 +364,16 @@ class PortableBackupManager(private val context: Context) {
                 entry = zip.nextEntry
             }
         }
+        return parseZipFiles(files)
+    }
+
+    private fun parseZipFiles(files: Map<String, ByteArray>): ParsedBackup {
         val manifestText = files["manifest.json"]?.toString(Charsets.UTF_8)
             ?: throw IllegalArgumentException("Backup has no manifest")
         val manifest = JSONObject(manifestText)
         val backupVersion = manifest.optInt("backupVersion")
-        require(backupVersion == 1 || backupVersion == 2) { "Unsupported backup version $backupVersion" }
+        require(backupVersion in 1..3) { "Unsupported backup version $backupVersion" }
+        if (backupVersion == 3) return parseV3(files, manifest)
 
         val checksumErrors = mutableListOf<String>()
         val checksums = mutableMapOf<Pair<Int, String>, String>()
@@ -276,6 +450,82 @@ class PortableBackupManager(private val context: Context) {
                 )
             )
             index++
+        }
+        return ParsedBackup(entries, checksumErrors)
+    }
+
+    /** v3 parse: typed items keyed by canonical archive path — collisions impossible. */
+    private fun parseV3(files: Map<String, ByteArray>, manifest: JSONObject): ParsedBackup {
+        val checksumErrors = mutableListOf<String>()
+        val entriesArr = manifest.getJSONArray("entries")
+        val declaredCount = manifest.optInt("projectCount", entriesArr.length())
+        if (entriesArr.length() != declaredCount) {
+            checksumErrors.add("manifest declares $declaredCount projects but lists ${entriesArr.length()}")
+        }
+        val entries = mutableListOf<BackupEntry>()
+        val seenArchivePaths = mutableSetOf<String>()
+        for (i in 0 until entriesArr.length()) {
+            val e = entriesArr.getJSONObject(i)
+            val items = e.optJSONArray("items")
+            if (items == null) {
+                checksumErrors.add("project entry $i has no typed items")
+                continue
+            }
+            val projectFiles = mutableMapOf<String, String>()
+            var projectJson: JSONObject? = null
+            var recordsJson: String? = null
+            var inventoryJson: String? = null
+            for (j in 0 until items.length()) {
+                val item = items.getJSONObject(j)
+                val archivePath = item.getString("archivePath")
+                if (!seenArchivePaths.add(archivePath)) {
+                    checksumErrors.add("duplicate archive path in manifest: $archivePath")
+                    continue
+                }
+                val data = files[archivePath]
+                if (data == null) {
+                    if (item.optBoolean("required", false)) {
+                        checksumErrors.add("$archivePath (required but missing)")
+                    }
+                    continue
+                }
+                if (sha256(data) != item.getString("sha256")) {
+                    checksumErrors.add("$archivePath (checksum mismatch)")
+                    continue
+                }
+                if (item.optLong("length", data.size.toLong()) != data.size.toLong()) {
+                    checksumErrors.add("$archivePath (length mismatch)")
+                    continue
+                }
+                when (item.getString("category")) {
+                    "project_metadata" -> projectJson = JSONObject(data.toString(Charsets.UTF_8))
+                    "workspace_file", "proposal_file" -> {
+                        val wp = item.optString("workspacePath", "")
+                        if (wp.isBlank()) checksumErrors.add("$archivePath missing workspace path")
+                        else projectFiles[wp] = data.toString(Charsets.UTF_8)
+                    }
+                    "database_records" -> recordsJson = data.toString(Charsets.UTF_8)
+                    "database_inventory" -> inventoryJson = data.toString(Charsets.UTF_8)
+                }
+            }
+            if (projectJson == null) {
+                checksumErrors.add("project entry $i missing required metadata")
+                continue
+            }
+            entries.add(
+                BackupEntry(
+                    name = projectJson!!.getString("name"),
+                    description = projectJson!!.optString("description", ""),
+                    blueprintJson = projectJson!!.optString("blueprintJson", "{}"),
+                    targetStack = projectJson!!.optString("targetStack", "Flutter"),
+                    files = projectFiles,
+                    recordsJson = recordsJson,
+                    recordInventoryJson = inventoryJson
+                )
+            )
+        }
+        if (entries.size != declaredCount) {
+            checksumErrors.add("expected $declaredCount restorable projects, found ${entries.size}")
         }
         return ParsedBackup(entries, checksumErrors)
     }

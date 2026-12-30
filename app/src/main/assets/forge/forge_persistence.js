@@ -80,9 +80,31 @@
   }
 
   var opCounter = 0;
+  // Globally collision-resistant operation identity (P0 corrective audit):
+  // timestamp+counter alone collides across independent runtimes in the same
+  // millisecond, silently collapsing distinct user mutations into one. Each id
+  // carries 128 bits of randomness from the platform CSPRNG where available,
+  // with a multi-source offline fallback — never predictable or shared.
+  function randomHex(bytes) {
+    try {
+      if (global.crypto && typeof global.crypto.getRandomValues === "function") {
+        var arr = new Uint8Array(bytes);
+        global.crypto.getRandomValues(arr);
+        var out = "";
+        for (var i = 0; i < arr.length; i++) out += ("0" + arr[i].toString(16)).slice(-2);
+        return out;
+      }
+    } catch (e) { /* fall through to compatible offline fallback */ }
+    var fb = "";
+    for (var j = 0; j < bytes * 2; j++) fb += "0123456789abcdef".charAt(Math.floor(Math.random() * 16));
+    return fb;
+  }
+  // Per-runtime instance entropy: two runtimes never share an identity sequence,
+  // even with a fixed clock and identical counters.
+  var runtimeInstanceId = randomHex(8);
   function nextOpId() {
     opCounter++;
-    return "op-" + Date.now() + "-" + opCounter;
+    return "op-" + runtimeInstanceId + "-" + randomHex(8) + "-" + opCounter;
   }
 
   function createRuntime(config) {
@@ -310,7 +332,7 @@
           var existing = alreadyAdded(null, clean, tag || "Gentle");
           if (opId && existing) {
             lastFailedOp = null;
-            return { ok: true, id: existing.id, deduplicated: true };
+            return { ok: true, id: existing.id, deduplicated: true, heuristic: true, reconciliationRequired: true };
           }
           if (hasV2) {
             var res;
@@ -343,7 +365,7 @@
         var dup = alreadyAdded(operationId, null, null);
         if (dup) {
           lastFailedOp = null;
-          return { ok: true, id: dup.id, deduplicated: true };
+          return { ok: true, id: dup.id, deduplicated: true, heuristic: true, reconciliationRequired: true };
         }
         records.unshift({
           id: Date.now(),
@@ -385,7 +407,7 @@
             if (Number(records[i].id) === Number(id)) {
               if (String(records[i].status) !== String(preStatus)) {
                 lastFailedOp = null;
-                return { ok: true, status: records[i].status, deduplicated: true };
+                return { ok: true, status: records[i].status, deduplicated: true, heuristic: true, reconciliationRequired: true };
               }
               break;
             }
@@ -617,7 +639,17 @@
       },
       hasPendingRetry: function () { return !!lastFailedOp; },
       usingBridge: function () { return hasBridge; },
-      storageUsable: function () { return hasBridge || canUseStorage; }
+      storageUsable: function () { return hasBridge || canUseStorage; },
+      // Honest per-backend guarantees (P0 corrective audit): exactly-once is claimed
+      // ONLY for the v3 operation-id backend. Legacy bridges use content/status
+      // heuristics which cannot prove duplication — outcomes there are explicitly
+      // reconciliation-required, never silently "confirmed".
+      capabilities: {
+        exactlyOnce: hasV3,
+        operationIdentity: hasV3,
+        uncertaintyPossible: !hasV3,
+        bridgeVersion: hasV3 ? 3 : (hasV2 ? 2 : (hasBridge ? 1 : 0))
+      }
     };
   }
 

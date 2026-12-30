@@ -9,16 +9,16 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ProjectDao {
-    @Query("SELECT * FROM app_projects ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM app_projects WHERE restoreState = 'active' ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<AppProjectEntity>>
 
     @Query("SELECT * FROM app_projects WHERE id = :id")
     suspend fun getById(id: Long): AppProjectEntity?
 
-    @Query("SELECT COUNT(*) FROM app_projects")
+    @Query("SELECT COUNT(*) FROM app_projects WHERE restoreState = 'active'")
     suspend fun count(): Int
 
-    @Query("SELECT * FROM app_projects")
+    @Query("SELECT * FROM app_projects WHERE restoreState = 'active'")
     suspend fun getAllSnapshot(): List<AppProjectEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -38,6 +38,12 @@ interface ProjectDao {
 
     @Query("SELECT id FROM app_projects WHERE deletionState IN ('pending_deletion', 'deleting', 'deletion_incomplete')")
     suspend fun idsWithIncompleteDeletion(): List<Long>
+
+    @Query("UPDATE app_projects SET restoreState = :state WHERE id = :id")
+    suspend fun updateRestoreState(id: Long, state: String)
+
+    @Query("SELECT id FROM app_projects WHERE restoreState != 'active'")
+    suspend fun idsWithIncompleteRestore(): List<Long>
 }
 
 @Dao

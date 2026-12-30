@@ -183,14 +183,12 @@ class ForgeViewModel(
         val state = _runtime.value
         if (state.editorDraftDirty && state.editorOwnerProjectId != null && state.selectedFilePath.isNotBlank()) {
             try {
-                kotlinx.coroutines.runBlocking {
-                    repository.saveEditorDraft(
-                        state.editorOwnerProjectId!!,
-                        state.selectedFilePath,
-                        editorBaseSha,
-                        state.editorText
-                    )
-                }
+                repository.saveEditorDraftBlocking(
+                    state.editorOwnerProjectId!!,
+                    state.selectedFilePath,
+                    editorBaseSha,
+                    state.editorText
+                )
             } catch (_: Exception) {
                 // Nothing more can be done here; the draft was never acknowledged.
             }
@@ -206,16 +204,20 @@ class ForgeViewModel(
      * atomic and idempotent, so a best-effort synchronous flush here is safe even if
      * a debounced write is mid-flight.
      */
-    private fun flushPendingDraftNow() {
+    /**
+     * Persist any dirty editor draft before navigation. Suspends instead of blocking
+     * the UI thread: the draft write completes (or fails visibly) before the editor is
+     * detached, and ownership is revalidated after the suspension.
+     */
+    private suspend fun flushPendingDraftNowSuspend() {
         val state = _runtime.value
         val owner = state.editorOwnerProjectId
-        if (state.editorDraftDirty && owner != null && state.selectedFilePath.isNotBlank()) {
+        val path = state.selectedFilePath
+        if (state.editorDraftDirty && owner != null && path.isNotBlank()) {
             try {
-                kotlinx.coroutines.runBlocking {
-                    repository.saveEditorDraft(owner, state.selectedFilePath, editorBaseSha, state.editorText)
-                }
+                repository.saveEditorDraft(owner, path, editorBaseSha, state.editorText)
             } catch (_: Exception) {
-                // Best effort: never crash navigation because a draft write failed.
+                postStatus("Draft could not be written before leaving — copy your text somewhere safe.")
             }
         }
     }
@@ -262,26 +264,27 @@ class ForgeViewModel(
 
     fun openProject(projectId: Long, startOnPreview: Boolean = false) {
         editorDebounceJob?.cancel()
-        flushPendingDraftNow()
         editorSessionCounter++
         editorUndo.clear()
         editorRedo.clear()
-        // Immediately detach the editor from any previous project: nothing may be
-        // displayed or saved against the wrong owner while the new project loads.
-        _runtime.update {
-            it.copy(
-                editorText = "",
-                editorDraftDirty = false,
-                editorDraftRecovered = false,
-                editorDraftConflicted = false,
-                editorCanUndo = false,
-                editorCanRedo = false,
-                editorOwnerProjectId = null,
-                editorLoading = true
-            )
-        }
         val session = editorSessionCounter
         viewModelScope.launch {
+            // Draft first, detach second: navigation never discards unsaved work, and
+            // nothing blocks the UI thread.
+            flushPendingDraftNowSuspend()
+            if (session != editorSessionCounter) return@launch
+            _runtime.update {
+                it.copy(
+                    editorText = "",
+                    editorDraftDirty = false,
+                    editorDraftRecovered = false,
+                    editorDraftConflicted = false,
+                    editorCanUndo = false,
+                    editorCanRedo = false,
+                    editorOwnerProjectId = null,
+                    editorLoading = true
+                )
+            }
             repository.ensureProjectFilesExist(projectId)
             val files = repository.listWorkspaceFiles(projectId)
             val defaultPath = files.firstOrNull { it.relativePath == "app/index.html" }?.relativePath
@@ -316,25 +319,29 @@ class ForgeViewModel(
 
     fun closeProject() {
         editorDebounceJob?.cancel()
-        flushPendingDraftNow()
         editorSessionCounter++
         editorUndo.clear()
         editorRedo.clear()
-        _runtime.update {
-            it.copy(
-                selectedProjectId = null,
-                htmlOwnerId = null,
-                openOnPreviewTab = false,
-                launchedAppProjectId = null,
-                editorText = "",
-                editorDraftDirty = false,
-                editorDraftRecovered = false,
-                editorDraftConflicted = false,
-                editorCanUndo = false,
-                editorCanRedo = false,
-                editorOwnerProjectId = null,
-                editorLoading = false
-            )
+        val session = editorSessionCounter
+        viewModelScope.launch {
+            flushPendingDraftNowSuspend()
+            if (session != editorSessionCounter) return@launch
+            _runtime.update {
+                it.copy(
+                    selectedProjectId = null,
+                    htmlOwnerId = null,
+                    openOnPreviewTab = false,
+                    launchedAppProjectId = null,
+                    editorText = "",
+                    editorDraftDirty = false,
+                    editorDraftRecovered = false,
+                    editorDraftConflicted = false,
+                    editorCanUndo = false,
+                    editorCanRedo = false,
+                    editorOwnerProjectId = null,
+                    editorLoading = false
+                )
+            }
         }
     }
 
@@ -909,6 +916,7 @@ class ForgeViewModel(
     fun undoEditorChange(projectId: Long) {
         val state = _runtime.value
         if (editorUndo.isEmpty()) return
+        editorRevision++
         editorRedo.addLast(state.editorText)
         val text = editorUndo.removeLast()
         lastEditorEditAt = 0L
@@ -922,6 +930,7 @@ class ForgeViewModel(
     fun redoEditorChange(projectId: Long) {
         val state = _runtime.value
         if (editorRedo.isEmpty()) return
+        editorRevision++
         editorUndo.addLast(state.editorText)
         val text = editorRedo.removeLast()
         lastEditorEditAt = 0L
@@ -1017,12 +1026,17 @@ class ForgeViewModel(
             val current = _runtime.value
             if (current.editorOwnerProjectId != projectId || current.selectedFilePath != relativePath) return@launch
 
-            repository.clearEditorDraft(projectId, relativePath)
             editorBaseSha = com.example.data.local.EditorDraftStore.sha256(savedContent)
             // 4. Revision awareness: if the user typed after this save started, the newer
             //    text (revision > saveRevision) stays visible, dirty and recoverable —
-            //    the save of revision N never marks revision N+1 clean.
+            //    the save of revision N never marks revision N+1 clean, and the draft of
+            //    the newer text is written rather than cleared.
             val userTypedMore = editorRevision != saveRevision
+            if (userTypedMore) {
+                repository.saveEditorDraft(projectId, relativePath, editorBaseSha, current.editorText)
+            } else {
+                repository.clearEditorDraft(projectId, relativePath)
+            }
             if (!userTypedMore) {
                 editorUndo.clear()
                 editorRedo.clear()

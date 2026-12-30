@@ -19,7 +19,11 @@ data class AppProjectEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val deletionState: String = "active",
-    val deletionError: String = ""
+    val deletionError: String = "",
+    // Transactional restoration lifecycle: rows are inserted as "restoring" and only
+    // activated after every file and record verifies. Normal queries exclude anything
+    // that is not "active", so a partial restoration can never surface as a project.
+    val restoreState: String = "active"
 )
 
 @Entity(tableName = "local_models")

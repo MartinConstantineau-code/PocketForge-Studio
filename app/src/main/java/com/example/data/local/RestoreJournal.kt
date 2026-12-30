@@ -22,16 +22,26 @@ class RestoreJournal(context: Context) {
 
     data class Entry(val projectId: Long, val name: String, val state: String, val startedAt: Long)
 
+    @Volatile
+    private var corrupt = false
+
+    /** True when the journal file exists but could not be parsed — never silently empty. */
+    fun isCorrupt(): Boolean = corrupt
+
     @Synchronized
     fun read(): List<Entry> {
         if (!file.isFile) return emptyList()
         return try {
             val arr = JSONArray(file.readText())
+            corrupt = false
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 Entry(o.getLong("projectId"), o.getString("name"), o.getString("state"), o.getLong("startedAt"))
             }
         } catch (_: Exception) {
+            // A corrupted journal is a recovery-required signal, not an empty one: the
+            // caller must fall back to database-state inspection for rollback.
+            corrupt = true
             emptyList()
         }
     }

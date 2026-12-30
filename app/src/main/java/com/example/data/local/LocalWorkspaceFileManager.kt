@@ -111,7 +111,9 @@ class LocalWorkspaceFileManager(private val context: Context) {
     private fun deleteProposalWithProvenance(projectId: Long, state: File, relPath: String, candidate: File) {
         if (!candidate.isFile) return
         val stamp = File(state, digest("proposals/$relPath"))
-        val knownGenerated = stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
+        val cls = ownershipOf(projectId, "proposals/$relPath")
+        val knownGenerated = cls in setOf("GENERATED", "PENDING_PROPOSAL") &&
+            stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
         if (!knownGenerated) archive(projectId, "proposals/$relPath", candidate.readText())
         candidate.delete()
     }
@@ -137,6 +139,10 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val candidate = File(dir, "proposals/$clean")
                 atomicWrite(candidate, content)
                 stampProposal(state, clean, content)
+                // A restored proposal's true origin is unknowable: it may have been
+                // pipeline output or user-authored content living under proposals/.
+                // Conservative classification — archived rather than disposable.
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
             }
         }
 
@@ -157,9 +163,12 @@ class LocalWorkspaceFileManager(private val context: Context) {
                         }
                         atomicWrite(candidate, content)
                         stampProposal(state, path, content)
+                        recordOwnership(projectId, "proposals/$path", "PENDING_PROPOSAL")
+                        recordOwnership(projectId, path, "USER_AUTHORED")
                     } else {
                         if (old != content) atomicWrite(target, content)
                         atomicWrite(stamp, digest(content))
+                        if (ownershipOf(projectId, path) != "USER_AUTHORED") recordOwnership(projectId, path, "GENERATED")
                         deleteProposalWithProvenance(projectId, state, path, candidate)
                     }
                 }
@@ -176,6 +185,38 @@ class LocalWorkspaceFileManager(private val context: Context) {
     )
 
     private fun stateDir(projectId: Long) = File(context.noBackupFilesDir, "generated/$projectId")
+
+    // ---------- Durable per-file ownership metadata (P1 corrective audit) ----------
+    // Ownership is NEVER inferred from a directory name. Every file carries an explicit
+    // durable class: USER_AUTHORED, GENERATED, GENERATED_MODIFIED, PENDING_PROPOSAL,
+    // LEGACY_UNKNOWN or INTERNAL_RECOVERY. Unknown means conservative: never disposable.
+
+    private fun ownershipFile(projectId: Long) = File(stateDir(projectId), "ownership.json")
+
+    private fun readOwnership(projectId: Long): MutableMap<String, String> {
+        val f = ownershipFile(projectId)
+        if (!f.isFile) return mutableMapOf()
+        return try {
+            val obj = org.json.JSONObject(f.readText())
+            val out = mutableMapOf<String, String>()
+            obj.keys().forEach { k -> out[k] = obj.getString(k) }
+            out
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    private fun recordOwnership(projectId: Long, rel: String, cls: String) {
+        val map = readOwnership(projectId)
+        map[rel] = cls
+        val obj = org.json.JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        atomicWrite(ownershipFile(projectId), obj.toString())
+    }
+
+    /** The durable ownership class of a file; unknown files are LEGACY_UNKNOWN, never disposable. */
+    fun ownershipOf(projectId: Long, rel: String): String =
+        readOwnership(projectId)[rel] ?: "LEGACY_UNKNOWN"
     private fun stagingDir(projectId: Long) = File(context.noBackupFilesDir, "staging/$projectId")
     private fun trashDir(projectId: Long) = File(context.noBackupFilesDir, "trash/$projectId")
     private fun snapshotsRoot(projectId: Long) = File(context.noBackupFilesDir, "snapshots/$projectId")
@@ -233,6 +274,8 @@ class LocalWorkspaceFileManager(private val context: Context) {
                         }
                         atomicWrite(candidate, content)
                         stampProposal(state, rel, content)
+                        recordOwnership(projectId, "proposals/$rel", "PENDING_PROPOSAL")
+                        recordOwnership(projectId, rel, "USER_AUTHORED")
                         proposals.add("proposals/$rel")
                     } else {
                         if (old != content) {
@@ -240,6 +283,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                             updated.add(rel)
                         }
                         atomicWrite(stamp, digest(content))
+                        if (ownershipOf(projectId, rel) != "USER_AUTHORED") recordOwnership(projectId, rel, "GENERATED")
                         deleteProposalWithProvenance(projectId, state, rel, candidate)
                     }
                 }
@@ -291,9 +335,14 @@ class LocalWorkspaceFileManager(private val context: Context) {
         dir.walkTopDown().filter { it.isFile }.forEach { f ->
             val rel = f.relativeTo(dir).invariantSeparatorsPath
             val stamp = File(state, digest(rel))
+            val cls = ownershipOf(projectId, rel)
             val classified = when {
-                rel.startsWith("proposals/") -> "pending_alternative"
-                stamp.isFile && stamp.readText() == digest(f.readText()) -> "generator_owned"
+                cls == "PENDING_PROPOSAL" -> "pending_alternative"
+                cls == "USER_AUTHORED" -> "user_authored"
+                stamp.isFile && stamp.readText() == digest(f.readText()) && cls in setOf("GENERATED", "GENERATED_MODIFIED", "LEGACY_UNKNOWN") -> "generator_owned"
+                cls == "GENERATED" -> "generator_owned"
+                cls == "GENERATED_MODIFIED" -> "user_authored"
+                cls == "LEGACY_UNKNOWN" -> "legacy_unknown"
                 else -> "user_authored"
             }
             if (!first) entries.append(',')
@@ -427,6 +476,10 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val target = File(getProjectDir(projectId), path)
                 if (target.isFile) archive(projectId, path, target.readText())
                 atomicWrite(target, content)
+                // Explicit ownership transition: a user edit of generated output is
+                // GENERATED_MODIFIED; anything else becomes USER_AUTHORED.
+                val prior = ownershipOf(projectId, path)
+                recordOwnership(projectId, path, if (prior == "GENERATED") "GENERATED_MODIFIED" else "USER_AUTHORED")
             }
         }
 
@@ -443,6 +496,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                     throw java.io.IOException("A file named $path already exists.")
                 }
                 atomicWrite(target, content)
+                recordOwnership(projectId, path, "USER_AUTHORED")
             }
         }
 
