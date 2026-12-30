@@ -25,6 +25,7 @@ import com.example.engine.AppBlueprint
 import com.example.engine.BlueprintCodec
 import com.example.engine.ByokConfig
 import com.example.engine.ByokProvider
+import com.example.engine.LiteRtLlmRuntime
 import com.example.engine.LiteRtModelSpec
 import com.example.engine.LiteRtRuntimeState
 import com.example.engine.PipelineExecutionReport
@@ -734,6 +735,11 @@ class ForgeViewModel(
 
     fun deleteLiteRtModel(fileName: String) {
         repository.liteRtRuntime.deleteDownloadedModel(fileName)
+        viewModelScope.launch {
+            localModels.value
+                .firstOrNull { it.localPath.substringAfterLast('/') == fileName }
+                ?.let { repository.markCatalogModelUninstalled(it) }
+        }
         postStatus("Deleted local model file $fileName")
     }
 
@@ -852,45 +858,50 @@ class ForgeViewModel(
         }
     }
 
+    /**
+     * Installs a catalog model by genuinely downloading and SHA-256-verifying its `.litertlm`
+     * bytes, or uninstalls by deleting the real file. Nothing is faked: a model only becomes
+     * "installed" when its verified file exists on device.
+     */
     fun toggleCatalogModel(model: LocalModelEntity) {
         viewModelScope.launch {
-            repository.toggleCatalogModelInstall(model)
-            postStatus(
-                if (!model.isInstalled) "Installed ${model.name} (${model.quantization}) locally"
-                else "Removed ${model.name} from local slot"
-            )
+            if (model.isInstalled) {
+                val fileName = model.localPath.substringAfterLast('/')
+                if (fileName.endsWith(".litertlm", ignoreCase = true)) {
+                    repository.liteRtRuntime.deleteDownloadedModel(fileName)
+                }
+                repository.markCatalogModelUninstalled(model)
+                postStatus("Removed ${model.name} from this device")
+            } else {
+                val spec = LiteRtLlmRuntime.CATALOG.firstOrNull { it.id == model.id }
+                if (spec == null) {
+                    postStatus("No verified download source for ${model.name} — import a .litertlm file instead")
+                    return@launch
+                }
+                postStatus("Downloading ${spec.displayName} (${spec.approxSizeLabel}) — please keep the app open")
+                val ok = repository.liteRtRuntime.downloadCatalogModel(spec)
+                if (ok) {
+                    val sizeMb = (spec.expectedBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
+                    repository.markCatalogModelInstalled(model.id, spec.fileName, sizeMb, spec.sha256Hex)
+                    postStatus("Installed & integrity-verified ${spec.displayName} — tap Load in the engine panel")
+                } else {
+                    postStatus(
+                        repository.liteRtRuntime.state.value.lastError
+                            ?: "Download did not complete — nothing was installed"
+                    )
+                }
+            }
         }
     }
 
     fun importLocalModelUri(uri: Uri, displayName: String, role: String) {
         viewModelScope.launch {
-            val entity = repository.importModelFileViaSaf(uri, displayName, role)
-            postStatus("Imported ${entity.name} (${entity.format}, ${entity.fileSizeMb} MB) into offline vault")
-        }
-    }
-
-    fun registerCustomModel(
-        name: String,
-        family: String,
-        role: String,
-        format: String,
-        quantization: String,
-        parameterSize: String,
-        sizeMb: Int
-    ) {
-        if (name.isBlank()) return
-        viewModelScope.launch {
-            repository.registerLocalModel(
-                name = name.trim(),
-                family = family.trim().ifBlank { "Custom" },
-                role = role,
-                format = format,
-                quantization = quantization,
-                parameterSize = parameterSize.ifBlank { "3B" },
-                fileSizeMb = sizeMb.coerceAtLeast(1),
-                localPath = "local_models/${name.lowercase().replace(" ", "_")}.${format.lowercase()}"
-            )
-            postStatus("Registered local model '$name'")
+            try {
+                val entity = repository.importModelFileViaSaf(uri, displayName, role)
+                postStatus("Imported ${entity.name} (${entity.format}, ${entity.fileSizeMb} MB) — ready to load")
+            } catch (e: Exception) {
+                postStatus(e.message ?: "Import failed")
+            }
         }
     }
 
@@ -1153,7 +1164,7 @@ class ForgeViewModel(
 
             val ms = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
             val summary = if (aesOk && pqcOk && zkpOk) {
-                "All 3 checks passed offline in ${ms}ms — AES-256 keystore lock, Post-Quantum key exchange & Zero-Knowledge proof verified."
+                "All 3 self-tests passed in ${ms}ms — the AES-256 keystore encrypt/decrypt round-trip, the experimental post-quantum demo, and the zero-knowledge demo all work on this device. (These test the code paths, not a certification of your data security.)"
             } else {
                 "Self-check finished in ${ms}ms — AES=$aesOk, PQC=$pqcOk, ZKP=$zkpOk."
             }

@@ -455,7 +455,7 @@ private fun SqlDialectWorkbenchTab(
         item {
             SectionHeader(
                 title = "Built-In PostgreSQL & SQLite",
-                subtitle = "Switch engines freely • 100% offline local persistence",
+                subtitle = "Switch dialects freely • encrypted on-device persistence",
                 icon = Icons.Filled.Storage
             )
         }
@@ -635,6 +635,7 @@ private fun VectorRagTab(
     onImportDocumentSaf: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("post quantum encryption offline sqlite") }
+    var pendingDeleteDoc by remember { mutableStateOf<com.example.data.local.VectorDocumentEntity?>(null) }
     var showIngestDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -764,12 +765,21 @@ private fun VectorRagTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { viewModel.deleteRagDocument(doc.id) }) {
+                    IconButton(onClick = { pendingDeleteDoc = doc }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete document ${doc.title}", modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteDoc?.let { doc ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this note?",
+            message = "'${doc.title}' and its search index entries will be permanently removed.",
+            onConfirm = { viewModel.deleteRagDocument(doc.id) },
+            onDismiss = { pendingDeleteDoc = null }
+        )
     }
 
     if (showIngestDialog) {

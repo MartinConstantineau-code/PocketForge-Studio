@@ -119,7 +119,7 @@ fun ModelsAgentsScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Local Models", "Agent Pipelines", "LoRA Fine-Tune")
+    val tabs = listOf("Local Models", "Agent Pipelines", "Style Tuning")
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(
@@ -480,9 +480,8 @@ private fun LocalModelHubTab(
     onImportLiteRtFile: () -> Unit
 ) {
     var selectedRoleFilter by remember { mutableStateOf("ALL") }
-    var showRegisterDialog by remember { mutableStateOf(false) }
 
-    val roles = listOf("ALL", "ARCHITECT", "CODER", "EMBEDDING", "VISION_ML")
+    val roles = listOf("ALL", "ARCHITECT", "CODER")
     val filtered = remember(models, selectedRoleFilter) {
         if (selectedRoleFilter == "ALL") models else models.filter { it.role == selectedRoleFilter }
     }
@@ -510,36 +509,20 @@ private fun LocalModelHubTab(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Button(
+                onClick = { onImportModelFile("CODER") },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("import_local_model_button")
             ) {
-                Button(
-                    onClick = { onImportModelFile("CODER") },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("import_local_model_button")
-                ) {
-                    Icon(
-                        Icons.Filled.FileUpload,
-                        contentDescription = stringResource(R.string.cd_import_model),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import .gguf/.tflite")
-                }
-                FilledTonalButton(
-                    onClick = { showRegisterDialog = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("register_model_button")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Manifest")
-                }
+                Icon(
+                    Icons.Filled.FileUpload,
+                    contentDescription = stringResource(R.string.cd_import_model),
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Import a .litertlm model file")
             }
         }
 
@@ -597,7 +580,7 @@ private fun LocalModelHubTab(
 
                 if (attachedAdapter != null) {
                     StatusPill(
-                        text = "LoRA Attached: ${attachedAdapter.name} (r=${attachedAdapter.rankR})",
+                        text = "Style Adapter: ${attachedAdapter.name}",
                         color = MaterialTheme.colorScheme.tertiary,
                         icon = Icons.Filled.Tune
                     )
@@ -642,15 +625,6 @@ private fun LocalModelHubTab(
         }
     }
 
-    if (showRegisterDialog) {
-        RegisterCustomModelDialog(
-            onDismiss = { showRegisterDialog = false },
-            onRegister = { name, family, role, format, quant, params, sizeMb ->
-                viewModel.registerCustomModel(name, family, role, format, quant, params, sizeMb)
-                showRegisterDialog = false
-            }
-        )
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -666,6 +640,7 @@ private fun AgentPipelinesTab(
         mutableStateOf("Add an encrypted offline grocery tracker with RAG search")
     }
     var showCreatePipeline by remember { mutableStateOf(false) }
+    var pendingDeletePipeline by remember { mutableStateOf<AgentPipelineEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -721,7 +696,7 @@ private fun AgentPipelinesTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { viewModel.deleteAgentPipeline(pipeline.id) }) {
+                    IconButton(onClick = { pendingDeletePipeline = pipeline }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete pipeline", modifier = Modifier.size(18.dp))
                     }
                 }
@@ -778,7 +753,7 @@ private fun AgentPipelinesTab(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                "Model: ${trace.modelUsed} | Engine: ${trace.engineUsed}",
+                                "Planned for: ${trace.modelUsed} | Engine: ${trace.engineUsed}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.secondary
                             )
@@ -824,6 +799,15 @@ private fun AgentPipelinesTab(
         }
     }
 
+    pendingDeletePipeline?.let { pipeline ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this pipeline?",
+            message = "'${pipeline.name}' and its stage configuration will be permanently removed.",
+            onConfirm = { viewModel.deleteAgentPipeline(pipeline.id) },
+            onDismiss = { pendingDeletePipeline = null }
+        )
+    }
+
     if (showCreatePipeline) {
         CreatePipelineDialog(
             onDismiss = { showCreatePipeline = false },
@@ -853,6 +837,7 @@ private fun OnDeviceFineTuneTab(
     viewModel: ForgeViewModel
 ) {
     var adapterName by remember { mutableStateOf("flutter_sovereign_lora") }
+    var pendingDeleteSample by remember { mutableStateOf<FineTuneSampleEntity?>(null) }
     var rankR by remember { mutableIntStateOf(16) }
     var epochs by remember { mutableFloatStateOf(8f) }
     var instruction by remember { mutableStateOf("") }
@@ -869,15 +854,15 @@ private fun OnDeviceFineTuneTab(
     ) {
         item {
             SectionHeader(
-                title = "On-Device Post-Training & LoRA",
-                subtitle = "Fine-tune local adapters directly on your phone — loaded live during inference",
+                title = "On-Device Style Tuning (Experimental)",
+                subtitle = "Teaches the offline planner which words and styles you prefer from your examples. This is lightweight token-affinity tuning — not neural-network LoRA training.",
                 icon = Icons.Filled.Tune
             )
         }
 
         item {
             StudioCard(accentColor = MaterialTheme.colorScheme.primary) {
-                Text("LoRA Adapter Configuration", style = MaterialTheme.typography.titleMedium)
+                Text("Style Adapter Configuration", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = adapterName,
                     onValueChange = { adapterName = it },
@@ -914,7 +899,7 @@ private fun OnDeviceFineTuneTab(
                     onClick = {
                         viewModel.runOnDeviceFineTune(
                             adapterName = adapterName,
-                            baseModelId = activeBase?.id ?: "model_qwen25_coder_3b",
+                            baseModelId = activeBase?.id ?: "litert_qwen3_0_6b",
                             rankR = rankR,
                             alpha = rankR * 2,
                             learningRate = 0.0003f,
@@ -927,7 +912,7 @@ private fun OnDeviceFineTuneTab(
                         .fillMaxWidth()
                         .testTag("start_lora_training_button")
                 ) {
-                    Text("Run On-Device LoRA Training (${samples.size} Samples)")
+                    Text("Train Style Adapter On-Device (${samples.size} Samples)")
                 }
             }
         }
@@ -950,7 +935,7 @@ private fun OnDeviceFineTuneTab(
                             modifier = Modifier.weight(1f)
                         )
                         StatusPill(
-                            text = "LIVE INFERENCE",
+                            text = "ACTIVE",
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -1017,105 +1002,22 @@ private fun OnDeviceFineTuneTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { viewModel.deleteFineTuneSample(sample.id) }) {
+                    IconButton(onClick = { pendingDeleteSample = sample }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete training sample", modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun RegisterCustomModelDialog(
-    onDismiss: () -> Unit,
-    onRegister: (String, String, String, String, String, String, Int) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var family by remember { mutableStateOf("Llama / Qwen / Gemma") }
-    var role by remember { mutableStateOf("CODER") }
-    var format by remember { mutableStateOf("GGUF") }
-    var quant by remember { mutableStateOf("Q4_K_M") }
-    var params by remember { mutableStateOf("3B") }
-    var sizeMb by remember { mutableStateOf("1800") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("Register Local Model Manifest") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Model Name") },
-                    shape = RoundedCornerShape(14.dp),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = family,
-                        onValueChange = { family = it },
-                        label = { Text("Family") },
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = sizeMb,
-                        onValueChange = { sizeMb = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Size (MB)") },
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("ARCHITECT", "CODER", "EMBEDDING", "VISION_ML").forEach { r ->
-                        FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("GGUF", "LITERT", "ONNX").forEach { f ->
-                        FilterChip(selected = format == f, onClick = { format = f }, label = { Text(f) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = quant,
-                        onValueChange = { quant = it },
-                        label = { Text("Quant") },
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = params,
-                        onValueChange = { params = it },
-                        label = { Text("Params") },
-                        shape = RoundedCornerShape(14.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onRegister(name, family, role, format, quant, params, sizeMb.toIntOrNull() ?: 1200)
-                },
-                enabled = name.isNotBlank(),
-                shape = RoundedCornerShape(14.dp)
-            ) { Text("Register") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    pendingDeleteSample?.let { sample ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this training example?",
+            message = "This example will be removed from future style tuning. Adapters you already trained are unaffected.",
+            onConfirm = { viewModel.deleteFineTuneSample(sample.id) },
+            onDismiss = { pendingDeleteSample = null }
+        )
+    }
 }
 
 @Composable
@@ -1160,7 +1062,7 @@ private fun CreatePipelineDialog(
                     FilterChip(
                         selected = includeAudit,
                         onClick = { includeAudit = !includeAudit },
-                        label = { Text("PQC/ZKP Audit") }
+                        label = { Text("Offline Audit") }
                     )
                 }
             }

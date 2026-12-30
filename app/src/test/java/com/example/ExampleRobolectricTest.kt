@@ -80,7 +80,7 @@ class ExampleRobolectricTest {
         )
         val trained = orchestrator.trainLocalLoraAdapter(
             adapterName = "grocery_lora",
-            baseModelId = "model_qwen25_coder_3b",
+            baseModelId = "litert_qwen3_0_6b",
             samples = samples,
             rankR = 16,
             alpha = 32,
@@ -139,9 +139,9 @@ class ExampleRobolectricTest {
                 description = plan.description,
                 targetStack = "Flutter + SQLite",
                 blueprintJson = com.example.engine.BlueprintCodec.toJson(plan.blueprint),
-                primaryModelId = "model_gemma3_2b",
-                coderModelId = "model_qwen25_coder_3b",
-                embedModelId = "model_bge_small_v15",
+                primaryModelId = "litert_gemma4_e2b",
+                coderModelId = "litert_qwen3_0_6b",
+                embedModelId = "",
                 ragCollection = "architecture"
             )
             val html = generator.generateStandaloneHtml(entity, plan.blueprint)
@@ -163,6 +163,74 @@ class ExampleRobolectricTest {
 
         val id2 = engine.insertAppRecordSync("adhd_test_items", "Delete me", "Gentle", "Open")
         assertTrue(engine.deleteRecordByIdSync("adhd_test_items", id2))
+    }
+
+    @Test
+    fun `flutter export defines every referenced widget and embeds a verifiable integrity hash`() = runTest {
+        val blueprint = com.example.engine.AppBlueprint(
+            appTitle = "Export Completeness Check",
+            subtitle = "Covers every block type",
+            blocks = listOf(
+                com.example.engine.UiBlock("b1", com.example.engine.UiBlockType.HERO, "Welcome", "Intro text"),
+                com.example.engine.UiBlock("b2", com.example.engine.UiBlockType.METRIC_ROW, "Stats", "3 items"),
+                com.example.engine.UiBlock("b3", com.example.engine.UiBlockType.SQL_FORM, "Add Entry", "form", boundTable = "tasks"),
+                com.example.engine.UiBlock("b4", com.example.engine.UiBlockType.SQL_LIST, "Entries", "list", boundTable = "tasks"),
+                com.example.engine.UiBlock("b5", com.example.engine.UiBlockType.LOCAL_AI_PANEL, "Ask", "rag", boundCollection = "notes"),
+                com.example.engine.UiBlock("b6", com.example.engine.UiBlockType.PQC_ZKP_BADGE, "Seal", "security"),
+                com.example.engine.UiBlock("b7", com.example.engine.UiBlockType.NOTE_CARD, "Note", "body")
+            )
+        )
+        val entity = com.example.data.local.AppProjectEntity(
+            name = "Export Completeness Check",
+            description = "test",
+            targetStack = "Flutter",
+            blueprintJson = com.example.engine.BlueprintCodec.toJson(blueprint),
+            primaryModelId = "litert_gemma4_e2b",
+            coderModelId = "litert_qwen3_0_6b",
+            embedModelId = "",
+            ragCollection = "notes"
+        )
+        val files = com.example.engine.FlutterCodeGenerator().generateFullStackProject(
+            project = entity,
+            blueprint = blueprint,
+            architectModelName = "Gemma 4 E2B",
+            coderModelName = "Qwen3 0.6B",
+            embedModelName = ""
+        )
+
+        val mainDart = files.getValue("lib/main.dart")
+        val widgetsDart = files.getValue("lib/ui/generated_widgets.dart")
+        val referencedWidgets = listOf(
+            "HeroCard", "MetricStrip", "SqlEntryForm", "SqlLiveTable",
+            "OfflineRagAgentCard", "SecuritySealCard", "InfoBlock"
+        )
+        for (widget in referencedWidgets) {
+            assertTrue("main.dart should use $widget", mainDart.contains("$widget("))
+            assertTrue(
+                "generated_widgets.dart must define class $widget so the export compiles",
+                widgetsDart.contains("class $widget extends")
+            )
+        }
+
+        // Every relative import in main.dart must resolve to a generated file.
+        val importRegex = Regex("import '([^']+)';")
+        for (match in importRegex.findAll(mainDart)) {
+            val path = match.groupValues[1]
+            if (path.startsWith("package:")) continue
+            assertTrue("Import '$path' in main.dart has no generated file", files.containsKey("lib/$path"))
+        }
+
+        // The integrity guard must embed a payload whose real SHA-256 matches the embedded hash.
+        val guard = files.getValue("lib/security/build_integrity_guard.dart")
+        val hash = Regex("embeddedBlueprintSha256 = '([0-9a-f]+)'").find(guard)!!.groupValues[1]
+        val payloadB64 = Regex("embeddedPayloadBase64 = '([^']+)'").find(guard)!!.groupValues[1]
+        val decoded = android.util.Base64.decode(payloadB64, android.util.Base64.NO_WRAP)
+        val actual = java.security.MessageDigest.getInstance("SHA-256").digest(decoded)
+            .joinToString("") { "%02x".format(it) }
+        assertEquals("Embedded integrity hash must match the embedded payload", hash, actual)
+        assertEquals(com.example.engine.BlueprintCodec.toJson(blueprint), String(decoded, Charsets.UTF_8))
+        assertTrue(guard.contains("Sha256().hash"))
+        assertFalse("Guard must not pretend to be a signature", guard.contains("verifyIntegrity() {\n    return buildSignature.isNotEmpty"))
     }
 
     @Test
@@ -189,9 +257,9 @@ class ExampleRobolectricTest {
                 description = plan.description,
                 targetStack = "Flutter + SQLite",
                 blueprintJson = com.example.engine.BlueprintCodec.toJson(plan.blueprint),
-                primaryModelId = "model_gemma3_2b",
-                coderModelId = "model_qwen25_coder_3b",
-                embedModelId = "model_bge_small_v15",
+                primaryModelId = "litert_gemma4_e2b",
+                coderModelId = "litert_qwen3_0_6b",
+                embedModelId = "",
                 ragCollection = "architecture"
             )
             val html = generator.generateStandaloneHtml(entity, plan.blueprint)

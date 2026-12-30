@@ -13,14 +13,15 @@ app/src/main/java/com/example/
 │   └── AppContainer.kt              # Manual DI wiring all offline engines
 ├── crypto/
 │   ├── KeystoreCryptoEngine.kt      # AndroidKeyStore AES-256-GCM + SHA-256
-│   ├── PostQuantumEngine.kt         # Ring-LWE Lattice KEM + Hybrid AES + Lamport-SHA256
-│   └── ZeroKnowledgeEngine.kt       # Schnorr NIZKP (Fiat-Shamir over 1536-bit safe prime)
+│   ├── PostQuantumEngine.kt         # EXPERIMENTAL toy lattice KEM demo + Lamport-SHA256 demo (not certified crypto)
+│   └── ZeroKnowledgeEngine.kt       # Schnorr NIZKP demo (Fiat-Shamir over 1536-bit safe prime)
 ├── data/
 │   ├── local/
 │   │   ├── Entities.kt              # Room @Entity definitions (8 tables)
 │   │   ├── Daos.kt                  # Reactive Flow<List<T>> DAOs
-│   │   ├── ForgeDatabase.kt         # Room database singleton
-│   │   ├── PostgresCompatEngine.kt  # Built-in PostgreSQL + pgvector dialect transpiler & psql commands
+│   │   ├── ForgeDatabase.kt         # SQLCipher-encrypted Room database singleton
+│   │   ├── DatabasePassphraseProvider.kt # Keystore-wrapped random SQLCipher passphrase
+│   │   ├── PostgresCompatEngine.kt  # PostgreSQL-inspired dialect transpiler (runs on SQLite) & psql commands
 │   │   ├── UserSqlEngine.kt         # Sandboxed user SQL engine (PostgreSQL compat & SQLite native)
 │   │   └── LocalWorkspaceFileManager.kt # App-private filesDir + SAF import/export
 │   └── repository/
@@ -28,13 +29,14 @@ app/src/main/java/com/example/
 ├── engine/
 │   ├── AppBlueprintModels.kt        # Declarative visual no-code AppBlueprint & JSON codec
 │   ├── FlutterCodeGenerator.kt      # Cross-platform Flutter/Dart + Postgres + SQLite generator
-│   ├── VectorRagEngine.kt           # 128-dim L2 feature-hashed embeddings & cosine Top-K search
-│   └── OfflineAiOrchestrator.kt     # Multi-model pipeline runner, intent classifier, LoRA trainer
+│   ├── VectorRagEngine.kt           # 128-dim feature-hashed lexical embeddings & cosine Top-K search
+│   ├── LiteRtLlmRuntime.kt          # Real LiteRT-LM on-device inference, SHA-256-verified downloads
+│   └── OfflineAiOrchestrator.kt     # Deterministic pipeline planner, intent classifier, style tuner
 └── ui/
     ├── ForgeLocalApp.kt             # Adaptive NavigationBar / NavigationRail + Guided/Technical switch
     ├── theme/
     │   ├── Color.kt                 # Calm Sage, Warm Oat Linen, Misty Slate & Pine Dark tokens
-    │   ├── Type.kt                  # Airy Space Grotesk, Inter, JetBrains Mono typography
+    │   ├── Type.kt                  # DM Serif Display, Plus Jakarta Sans, JetBrains Mono typography
     │   └── Theme.kt                 # ForgeLocalTheme with Calm Light & Calm Dark modes
     ├── components/
     │   └── ForgeComponents.kt       # Soft tactile cards, calm pills, code viewer, loss chart
@@ -57,6 +59,6 @@ app/src/main/java/com/example/
 2. **Thread Safety**:
    - All Room queries, SQLite/PostgreSQL sandbox executions, filesystem writes, and SAF stream I/O execute on `Dispatchers.IO`.
    - CPU-bound cryptographic operations (Ring-LWE lattice polynomial convolution, 1536-bit `BigInteger.modPow` Schnorr proofs, LoRA training epochs) run on `Dispatchers.Default`.
-3. **Zero-Permission Privacy & Play Compliance**:
-   - No `INTERNET`, `READ_EXTERNAL_STORAGE`, or `MANAGE_EXTERNAL_STORAGE` permissions are requested.
-   - No dynamic executable loading (`.dex`/`.jar`/`.so`) occurs at runtime; user apps execute as declarative JSON blueprints over native Compose widgets and export clean Flutter/Dart + SQL source code.
+3. **Minimal-Permission Privacy**:
+   - Only `INTERNET` is requested, used solely for user-initiated model downloads and optional BYOK cloud generation. No storage permissions: all file import/export uses the zero-permission Storage Access Framework.
+   - Generated apps run inside a sandboxed WebView with network loads, file access, and content access blocked; projects also export as clean Flutter/Dart + SQL source code.

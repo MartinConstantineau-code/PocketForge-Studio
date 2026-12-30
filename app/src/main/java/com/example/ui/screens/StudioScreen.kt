@@ -122,6 +122,7 @@ fun StudioScreen(
         return
     }
 
+    var pendingDeleteProject by remember { mutableStateOf<com.example.data.local.AppProjectEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     val installedModelCount = remember(models) { models.count { it.isInstalled } }
     val liteRtState by viewModel.liteRtState.collectAsStateWithLifecycle()
@@ -240,7 +241,7 @@ fun StudioScreen(
                     onRunFullScreen = { viewModel.launchGeneratedApp(project.id) },
                     onOpen = { viewModel.openProject(project.id) },
                     onExport = { onRequestExportBundle(project) },
-                    onDelete = { viewModel.deleteProject(project.id) }
+                    onDelete = { pendingDeleteProject = project }
                 )
             }
         }
@@ -249,12 +250,21 @@ fun StudioScreen(
             item {
                 CalmHelperStrip(
                     title = "Love the technical details?",
-                    message = "Tap 'Guided' in the top-left corner anytime to switch to Technical Mode for PostgreSQL consoles, Flutter code editing, local GGUF models, and post-quantum crypto."
+                    message = "Tap 'Guided' in the top-left corner anytime to switch to Technical Mode for SQL consoles, Flutter code editing, on-device LiteRT models, and the experimental crypto lab."
                 )
             }
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    pendingDeleteProject?.let { project ->
+        com.example.ui.components.ConfirmDeleteDialog(
+            title = "Delete this app project?",
+            message = "'${project.name}' and all of its generated files will be permanently removed from this device. Entries already saved in its tables are not deleted.",
+            onConfirm = { viewModel.deleteProject(project.id) },
+            onDismiss = { pendingDeleteProject = null }
+        )
     }
 
     if (showCreateDialog) {
@@ -372,7 +382,7 @@ private fun CalmHeroCard(
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(
-                            text = "Zero accounts, zero cloud, zero pressure.",
+                            text = "No accounts, no required cloud, no pressure.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -34,6 +34,7 @@ class AppContainer(context: Context) {
     private val byokEngine = ByokCloudAiEngine()
 
     val repository = ForgeRepository(
+        appContext = appContext,
         db = database,
         sqlEngine = sqlEngine,
         fileManager = fileManager,

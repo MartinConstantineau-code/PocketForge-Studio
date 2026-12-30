@@ -41,6 +41,6 @@ A single top-bar toggle switches seamlessly between two modes at any moment:
 
 - **One Clear Next Step**: Every screen leads with a calm, reassuring banner and a single obvious primary action.
 - **No Unsolicited Errors or Urgency**: Copy reassures users ("Saved safely on your phone", "Take it one step at a time") and explains what happens before pressing a button.
-- **Airy Typography**: `Space Grotesk` + `Inter` with generous line heights (`1.45x`–`1.55x`) and comfortable paragraph spacing to aid reading flow.
+- **Airy Typography**: `DM Serif Display` + `Plus Jakarta Sans` with generous line heights and comfortable paragraph spacing to aid reading flow.
 - **Consistent Touch Targets**: All interactive icons, chips, and controls meet or exceed `48dp x 48dp`.
 - **Instant Reversibility**: Switching between Guided and Technical mode or Light and Dark Calm theme never loses state.

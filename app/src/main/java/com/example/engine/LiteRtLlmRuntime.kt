@@ -39,7 +39,9 @@ data class LiteRtModelSpec(
     val approxSizeLabel: String,
     val minExpectedBytes: Long,
     val recommendedRam: String,
-    val description: String
+    val description: String,
+    val expectedBytes: Long = 0L,
+    val sha256Hex: String = ""
 ) {
     val downloadUrl: String
         get() = "https://huggingface.co/$repo/resolve/main/$fileName"
@@ -78,7 +80,9 @@ class LiteRtLlmRuntime(
                 approxSizeLabel = "~614 MB",
                 minExpectedBytes = 350_000_000L,
                 recommendedRam = "3 GB+ RAM",
-                description = "Lightweight on-device coding & reasoning model. Downloads once over Wi-Fi, then runs 100% offline."
+                description = "Lightweight on-device coding & reasoning model. Downloads once over Wi-Fi, then runs 100% offline.",
+                expectedBytes = 613_722_264L,
+                sha256Hex = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108"
             ),
             LiteRtModelSpec(
                 id = "litert_gemma4_e2b",
@@ -88,7 +92,9 @@ class LiteRtLlmRuntime(
                 approxSizeLabel = "~2.6 GB",
                 minExpectedBytes = 1_500_000_000L,
                 recommendedRam = "6 GB+ RAM",
-                description = "Stronger on-device app architect & coder for richer interactive apps and games offline."
+                description = "Stronger on-device app architect & coder for richer interactive apps and games offline.",
+                expectedBytes = 2_481_831_936L,
+                sha256Hex = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415"
             )
         )
 
@@ -171,6 +177,7 @@ Rules:
                 val body = response.body ?: throw IllegalStateException("Empty download stream")
                 val totalBytes = body.contentLength()
                 var downloaded = 0L
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
                 body.byteStream().use { input ->
                     FileOutputStream(partFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -182,6 +189,7 @@ Rules:
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
                             downloaded += read
                             val now = System.currentTimeMillis()
                             if (now - lastReport > 250L) {
@@ -202,6 +210,21 @@ Rules:
                 if (partFile.length() < spec.minExpectedBytes) {
                     partFile.delete()
                     throw IllegalStateException("Downloaded file looks incomplete (${partFile.length() / (1024 * 1024)} MB). Try again on Wi-Fi.")
+                }
+                if (spec.expectedBytes > 0L && partFile.length() != spec.expectedBytes) {
+                    partFile.delete()
+                    throw IllegalStateException(
+                        "Downloaded size does not match the published model size. The file may be corrupted — please try again."
+                    )
+                }
+                if (spec.sha256Hex.isNotBlank()) {
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actual.equals(spec.sha256Hex, ignoreCase = true)) {
+                        partFile.delete()
+                        throw IllegalStateException(
+                            "Model integrity check failed (SHA-256 mismatch). The download was deleted for your safety — please try again."
+                        )
+                    }
                 }
                 if (targetFile.exists()) targetFile.delete()
                 if (!partFile.renameTo(targetFile)) {

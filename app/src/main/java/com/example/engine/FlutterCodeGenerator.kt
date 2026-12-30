@@ -28,6 +28,7 @@ class FlutterCodeGenerator(
             "app/index.html" to runnableAppGenerator.generateStandaloneHtml(project, blueprint),
             "pubspec.yaml" to generatePubspec(packageSlug, project.description),
             "lib/main.dart" to generateMainDart(blueprint, project, architectModelName, coderModelName),
+            "lib/ui/generated_widgets.dart" to generateWidgetsDart(),
             "lib/data/local_sqlite_store.dart" to generateLocalDbDart(blueprint),
             "lib/data/postgres_dialect_adapter.dart" to generatePostgresAdapterDart(blueprint),
             "lib/ai/multi_model_router.dart" to generateMultiModelRouterDart(
@@ -36,9 +37,10 @@ class FlutterCodeGenerator(
                 embedModelName,
                 project.ragCollection
             ),
-            "lib/security/pqc_zkp_guard.dart" to generatePqcZkpDart(
+            "lib/security/build_integrity_guard.dart" to generateIntegrityGuardDart(
                 project.pqcSignedFingerprint,
-                project.zkpEnabled
+                project.zkpEnabled,
+                project.blueprintJson
             ),
             "db/schema_postgres.sql" to generatePostgresSchema(blueprint),
             "db/schema.sql" to generateSqlSchema(blueprint),
@@ -76,10 +78,9 @@ dependencies:
   flutter:
     sdk: flutter
   sqflite: ^2.4.1
+  path: ^1.9.0
   path_provider: ^2.1.5
   cryptography: ^2.7.0
-  # Plug-in local inference runtimes (llama_cpp_dart / tflite_flutter / onnxruntime)
-  # Configured for 100% offline execution on Android, iOS, macOS, Linux, and Windows.
 
 dev_dependencies:
   flutter_test:
@@ -99,19 +100,19 @@ flutter:
         val widgetsCode = blueprint.blocks.joinToString("\n          ") { block ->
             when (block.type) {
                 UiBlockType.HERO ->
-                    "_HeroCard(title: '${escapeDart(block.title)}', subtitle: '${escapeDart(block.subtitle)}'),"
+                    "HeroCard(title: '${escapeDart(block.title)}', subtitle: '${escapeDart(block.subtitle)}'),"
                 UiBlockType.METRIC_ROW ->
-                    "_MetricStrip(label: '${escapeDart(block.title)}', detail: '${escapeDart(block.subtitle)}'),"
+                    "MetricStrip(label: '${escapeDart(block.title)}', detail: '${escapeDart(block.subtitle)}'),"
                 UiBlockType.SQL_FORM ->
-                    "_SqlEntryForm(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', onInsert: _insertRecord),"
+                    "SqlEntryForm(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', onInsert: _insertRecord),"
                 UiBlockType.SQL_LIST ->
-                    "_SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records),"
+                    "SqlLiveTable(table: '${escapeDart(block.boundTable)}', title: '${escapeDart(block.title)}', records: _records),"
                 UiBlockType.LOCAL_AI_PANEL ->
-                    "_OfflineRagAgentCard(title: '${escapeDart(block.title)}', collection: '${escapeDart(block.boundCollection)}', router: _router),"
+                    "OfflineRagAgentCard(title: '${escapeDart(block.title)}', collection: '${escapeDart(block.boundCollection)}', router: _router),"
                 UiBlockType.PQC_ZKP_BADGE ->
-                    "_SecuritySealCard(pqcFingerprint: '${project.pqcSignedFingerprint.ifBlank { "PENDING_SIGN" }}', zkpEnabled: ${project.zkpEnabled}),"
+                    "SecuritySealCard(buildFingerprint: '${project.pqcSignedFingerprint.ifBlank { "unsigned-draft" }}', zkpEnabled: ${project.zkpEnabled}),"
                 UiBlockType.NOTE_CARD ->
-                    "_InfoBlock(title: '${escapeDart(block.title)}', body: '${escapeDart(block.subtitle)}'),"
+                    "InfoBlock(title: '${escapeDart(block.title)}', body: '${escapeDart(block.subtitle)}'),"
             }
         }
 
@@ -119,7 +120,8 @@ flutter:
 import 'package:flutter/material.dart';
 import 'data/local_sqlite_store.dart';
 import 'ai/multi_model_router.dart';
-import 'security/pqc_zkp_guard.dart';
+import 'security/build_integrity_guard.dart';
+import 'ui/generated_widgets.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -157,7 +159,7 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
     architectModel: '${escapeDart(architectModelName)}',
     coderModel: '${escapeDart(coderModelName)}',
   );
-  final PqcZkpGuard _security = PqcZkpGuard();
+  final BuildIntegrityGuard _security = const BuildIntegrityGuard();
   List<Map<String, Object?>> _records = const [];
 
   @override
@@ -184,11 +186,12 @@ class _SovereignHomeScreenState extends State<SovereignHomeScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.verified_user),
-            tooltip: 'Verify PQC + ZKP Integrity',
-            onPressed: () {
-              final ok = _security.verifyIntegrity();
+            tooltip: 'Verify embedded build integrity',
+            onPressed: () async {
+              final ok = await _security.verifyIntegrity();
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(ok ? 'PQC + ZKP Verified Offline' : 'Verification Failed')),
+                SnackBar(content: Text(ok ? 'Build integrity verified offline' : 'Integrity check failed — files may be corrupted')),
               );
             },
           ),
@@ -261,8 +264,12 @@ class LocalSqliteStore {
         embedModelName: String,
         ragCollection: String
     ): String = """
-/// Multi-model offline inference router supporting seamless local switching
-/// and local vector RAG grounding across Android, iOS, and Desktop via Flutter.
+/// Model-routing configuration holder for the exported project.
+///
+/// IMPORTANT: this is a routing stub, not an inference engine. No neural runtime is
+/// bundled into the generated export. To run real on-device inference, integrate a
+/// runtime such as litert_lm or llama.cpp inside [runOfflinePipeline] — the model
+/// names below are the ones selected in ForgeLocal when this project was generated.
 class MultiModelRouter {
   MultiModelRouter({
     required this.architectModel,
@@ -283,26 +290,371 @@ class MultiModelRouter {
   }
 
   Future<String> runOfflinePipeline(String prompt) async {
-    // 1. Retrieve Top-K local vectors from '$ragCollection' using ${'$'}embeddingModel
-    // 2. Plan architecture with ${'$'}architectModel
-    // 3. Synthesize target output with ${'$'}coderModel (100% on-device)
-    return '[${'$'}architectModel -> ${'$'}coderModel] Offline result for: ${'$'}prompt';
+    // Placeholder: wire your on-device inference runtime here.
+    return '[${'$'}architectModel -> ${'$'}coderModel] routing stub — no inference runtime integrated yet. Prompt: ${'$'}prompt';
   }
 }
 """.trimIndent()
 
-    private fun generatePqcZkpDart(fingerprint: String, zkpEnabled: Boolean): String = """
-/// Post-Quantum Cryptography (Ring-LWE Hybrid) + Schnorr NIZKP guard module.
-class PqcZkpGuard {
-  static const String kemSuite = 'RingLWE-KEM-q3329 + AES-256-GCM';
-  static const String buildSignature = '${fingerprint.ifBlank { "UNSIGNED_DRAFT" }}';
-  static const bool zeroKnowledgeEnabled = $zkpEnabled;
+    /**
+     * UI widgets referenced by the generated main.dart. These are real, self-contained
+     * Material implementations so the exported Flutter project compiles as-is.
+     */
+    private fun generateWidgetsDart(): String = """
+import 'package:flutter/material.dart';
+import '../ai/multi_model_router.dart';
 
-  bool verifyIntegrity() {
-    return buildSignature.isNotEmpty;
+/// Large welcome banner generated by ForgeLocal.
+class HeroCard extends StatelessWidget {
+  const HeroCard({super.key, required this.title, required this.subtitle});
+
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: theme.textTheme.headlineSmall),
+            if (subtitle.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(subtitle, style: theme.textTheme.bodyMedium),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact summary strip for key metrics or status lines.
+class MetricStrip extends StatelessWidget {
+  const MetricStrip({super.key, required this.label, required this.detail});
+
+  final String label;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Expanded(child: Text(label, style: theme.textTheme.titleSmall)),
+            Flexible(
+              child: Text(
+                detail,
+                style: theme.textTheme.bodySmall,
+                textAlign: TextAlign.end,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Simple entry form that inserts a record into the local SQLite store.
+class SqlEntryForm extends StatefulWidget {
+  const SqlEntryForm({
+    super.key,
+    required this.table,
+    required this.title,
+    required this.onInsert,
+  });
+
+  final String table;
+  final String title;
+  final Future<void> Function(String title, String tag) onInsert;
+
+  @override
+  State<SqlEntryForm> createState() => _SqlEntryFormState();
+}
+
+class _SqlEntryFormState extends State<SqlEntryForm> {
+  final TextEditingController _controller = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final value = _controller.text.trim();
+    if (value.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.onInsert(value, 'Gentle');
+      _controller.clear();
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              decoration: InputDecoration(
+                labelText: 'New entry',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle_outline),
+                  onPressed: _submit,
+                ),
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Live list of records read from the local SQLite store.
+class SqlLiveTable extends StatelessWidget {
+  const SqlLiveTable({
+    super.key,
+    required this.table,
+    required this.title,
+    required this.records,
+  });
+
+  final String table;
+  final String title;
+  final List<Map<String, Object?>> records;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (records.isEmpty)
+              Text('No entries yet — add your first one above.',
+                  style: theme.textTheme.bodySmall)
+            else
+              ...records.map(
+                (row) => ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${'$'}{row['title'] ?? ''}'),
+                  subtitle: Text('${'$'}{row['status'] ?? ''} · ${'$'}{row['priority'] ?? ''}'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Offline prompt card wired to the generated MultiModelRouter stub.
+///
+/// NOTE: the exported router is a routing placeholder only — it does not bundle a neural
+/// inference runtime. Integrate your preferred on-device runtime where indicated in
+/// ai/multi_model_router.dart.
+class OfflineRagAgentCard extends StatefulWidget {
+  const OfflineRagAgentCard({
+    super.key,
+    required this.title,
+    required this.collection,
+    required this.router,
+  });
+
+  final String title;
+  final String collection;
+  final MultiModelRouter router;
+
+  @override
+  State<OfflineRagAgentCard> createState() => _OfflineRagAgentCardState();
+}
+
+class _OfflineRagAgentCardState extends State<OfflineRagAgentCard> {
+  final TextEditingController _controller = TextEditingController();
+  String _answer = '';
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _ask() async {
+    final prompt = _controller.text.trim();
+    if (prompt.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final result = await widget.router.runOfflinePipeline(prompt);
+      if (mounted) setState(() => _answer = result);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.title, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              decoration: InputDecoration(
+                labelText: 'Ask offline',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.send),
+                  onPressed: _ask,
+                ),
+              ),
+              onSubmitted: (_) => _ask(),
+            ),
+            if (_answer.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(_answer, style: theme.textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Informational card surfacing build integrity metadata.
+class SecuritySealCard extends StatelessWidget {
+  const SecuritySealCard({
+    super.key,
+    required this.buildFingerprint,
+    required this.zkpEnabled,
+  });
+
+  final String buildFingerprint;
+  final bool zkpEnabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.shield_outlined),
+        title: const Text('Local build'),
+        subtitle: Text(
+          'Fingerprint: ${'$'}{buildFingerprint.length > 20 ? '${'$'}{buildFingerprint.substring(0, 20)}…' : buildFingerprint}',
+          style: theme.textTheme.bodySmall,
+        ),
+      ),
+    );
+  }
+}
+
+/// Plain informational text block.
+class InfoBlock extends StatelessWidget {
+  const InfoBlock({super.key, required this.title, required this.body});
+
+  final String title;
+  final String body;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: theme.textTheme.titleSmall),
+            if (body.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(body, style: theme.textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 """.trimIndent()
+
+    /**
+     * Honest build-integrity module: embeds the blueprint payload and its SHA-256 hash,
+     * and verifies at runtime that the embedded payload still matches. This is genuine
+     * tamper/corruption evidence for the embedded content — it is not a cryptographic
+     * signature and makes no post-quantum claims.
+     */
+    private fun generateIntegrityGuardDart(
+        fingerprint: String,
+        zkpEnabled: Boolean,
+        blueprintJson: String
+    ): String {
+        val payloadBase64 = android.util.Base64.encodeToString(
+            blueprintJson.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(blueprintJson.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return """
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
+
+/// Build-integrity metadata generated by ForgeLocal.
+///
+/// [verifyIntegrity] recomputes the SHA-256 of the embedded blueprint payload and
+/// compares it against the hash recorded at generation time. It detects corruption
+/// or tampering of the embedded content. It is a checksum self-check, not a digital
+/// signature.
+class BuildIntegrityGuard {
+  const BuildIntegrityGuard();
+
+  static const String embeddedBlueprintSha256 = '$hash';
+  static const String embeddedPayloadBase64 = '$payloadBase64';
+  static const String experimentalFingerprint = '${fingerprint.ifBlank { "unsigned-draft" }}';
+  static const bool zeroKnowledgeExperimentEnabled = $zkpEnabled;
+
+  Future<bool> verifyIntegrity() async {
+    final bytes = base64Decode(embeddedPayloadBase64);
+    final digest = await Sha256().hash(bytes);
+    final hex = digest.bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return hex == embeddedBlueprintSha256;
+  }
+}
+""".trimIndent()
+    }
 
     private fun generateSqlSchema(blueprint: AppBlueprint): String {
         val tables = blueprint.blocks
@@ -336,8 +688,8 @@ class PqcZkpGuard {
             .ifEmpty { listOf("tasks") }
 
         return buildString {
-            appendLine("-- ForgeLocal PostgreSQL 16 + pgvector Schema")
-            appendLine("-- Runs in ForgeLocal's built-in offline PostgreSQL engine or standalone PostgreSQL")
+            appendLine("-- ForgeLocal PostgreSQL-inspired schema (pgvector-style columns)")
+            appendLine("-- Written against PostgreSQL-flavored DDL; runs in ForgeLocal's on-device compatibility layer or can be adapted for a real PostgreSQL server")
             appendLine("CREATE EXTENSION IF NOT EXISTS vector;")
             appendLine("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
             appendLine()
@@ -366,7 +718,7 @@ class PqcZkpGuard {
 /// Cross-platform PostgreSQL + pgvector dialect adapter generated by ForgeLocal.
 /// Supports local offline PostgreSQL compatibility mode as well as direct PostgreSQL connections.
 class PostgresDialectAdapter {
-  static const String dialect = 'PostgreSQL 16 + pgvector';
+  static const String dialect = 'PostgreSQL-inspired (SQLite-backed)';
 
   String buildInsertReturningQuery({
     required String title,

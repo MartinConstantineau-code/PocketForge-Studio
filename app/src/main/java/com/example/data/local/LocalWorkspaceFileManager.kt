@@ -121,31 +121,43 @@ class LocalWorkspaceFileManager(private val context: Context) {
     suspend fun importModelFromSafUri(uri: Uri, fallbackName: String): ImportedModelArtifact =
         withContext(Dispatchers.IO) {
             val safeName = fallbackName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .ifBlank { "local_model_${System.currentTimeMillis()}.gguf" }
+                .ifBlank { "local_model_${System.currentTimeMillis()}.litertlm" }
             val dest = File(modelsRoot, safeName)
+            val stagingDest = File(modelsRoot, "$safeName.part")
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
             val headerBytes = ByteArray(16)
             var headerFilled = 0
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        if (headerFilled < headerBytes.size) {
-                            val toCopy = minOf(read, headerBytes.size - headerFilled)
-                            System.arraycopy(buffer, 0, headerBytes, headerFilled, toCopy)
-                            headerFilled += toCopy
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    stagingDest.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            if (headerFilled < headerBytes.size) {
+                                val toCopy = minOf(read, headerBytes.size - headerFilled)
+                                System.arraycopy(buffer, 0, headerBytes, headerFilled, toCopy)
+                                headerFilled += toCopy
+                            }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                            totalBytes += read
                         }
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
-                        totalBytes += read
-                        // Guard against copying multi-GB files synchronously while still hashing & staging real local weights
-                        if (totalBytes > 64L * 1024L * 1024L) break
                     }
+                } ?: throw IllegalStateException("Could not open the selected file")
+                if (totalBytes <= 0L) {
+                    throw IllegalStateException("The selected file is empty")
                 }
+                if (dest.exists()) dest.delete()
+                if (!stagingDest.renameTo(dest)) {
+                    stagingDest.copyTo(dest, overwrite = true)
+                    stagingDest.delete()
+                }
+            } catch (e: Exception) {
+                stagingDest.delete()
+                throw e
             }
 
             val sizeMb = ((totalBytes / (1024 * 1024)).toInt()).coerceAtLeast(1)
@@ -180,6 +192,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
         val ext = fileName.substringAfterLast('.', "").uppercase()
         return when (ext) {
             "TFLITE", "TASK", "LITERT" -> "LITERT"
+            "LITERTLM" -> "LITERTLM"
             "ONNX" -> "ONNX"
             else -> "GGUF"
         }
