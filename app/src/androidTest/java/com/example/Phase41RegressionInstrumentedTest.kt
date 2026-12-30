@@ -180,6 +180,40 @@ class Phase41RegressionInstrumentedTest {
         }
     }
 
+    @Test
+    fun proposalFilesRoundTripThroughDedicatedChannel() {
+        // P1-12: pending proposals are part of a complete backup and restore through
+        // the provenance-preserving channel, not as plain user files.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("PropsProj", "p", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            // Simulate a pending proposal in the workspace.
+            repo.fileManager.writeSingleFile(pid, "proposals/app/index.html", "<!-- proposed rewrite -->")
+            val bytes = repo.buildEncryptedBackupBytes("props-pw".toCharArray(), includeRecords = true)!!
+            repo.deleteProject(pid)
+            val report = repo.restoreEncryptedBackupBytes("props-pw".toCharArray(), bytes)
+            assertTrue("restore must succeed: ${report.errors}", report.errors.isEmpty())
+            val restored = repo.projects.first { list -> list.any { it.name == "PropsProj" } }
+                .first { it.name == "PropsProj" }
+            assertEquals(
+                "proposal content survives the round trip",
+                "<!-- proposed rewrite -->",
+                repo.readWorkspaceFile(restored.id, "proposals/app/index.html")
+            )
+            // Provenance stamp must exist: the restored proposal is known-generated,
+            // so future regeneration treats it as a reviewable proposal, not user content.
+            val stateDir = java.io.File(context.noBackupFilesDir, "generated/${restored.id}")
+            assertTrue(
+                "provenance stamps must be recreated",
+                stateDir.isDirectory && stateDir.listFiles()!!.isNotEmpty()
+            )
+            repo.deleteProject(restored.id)
+        }
+    }
+
     // ---------- P0-9: exactly-once durable operations ----------
 
     @Test
