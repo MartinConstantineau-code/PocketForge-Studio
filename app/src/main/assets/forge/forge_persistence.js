@@ -91,6 +91,7 @@
     var bridge = global.ForgeLocal || null;
     var hasBridge = !!bridge;
     var hasV2 = hasBridge && typeof bridge.addRecordV2 === "function";
+    var hasV3 = hasBridge && typeof bridge.addRecordV3 === "function";
     var records = [];
     var lastFailedOp = null;
     var listeners = [];
@@ -157,7 +158,22 @@
     function loadRecords() {
       if (hasBridge) {
         try {
-          var parsed = JSON.parse(bridge.listRecords(TABLE) || "[]");
+          var rawRows = null;
+          if (typeof bridge.listRecordsV2 === "function") {
+            // Structured read contract: ok=false means the read itself failed —
+            // never interpret it as an empty database.
+            var res = JSON.parse(bridge.listRecordsV2(TABLE) || "{}");
+            if (!res || res.ok !== true || !Array.isArray(res.rows)) {
+              setState(records.length ? "temporarily_unavailable" : "read_failed",
+                (res && res.message) || "read failed");
+              emit();
+              return records.slice();
+            }
+            rawRows = JSON.stringify(res.rows);
+          } else {
+            rawRows = bridge.listRecords(TABLE) || "[]";
+          }
+          var parsed = JSON.parse(rawRows);
           if (!validateRecords(parsed)) {
             // Bridge data malformed: preserve, do not treat as empty.
             setState(records.length ? "read_failed" : "invalid_data", "bridge data malformed");
@@ -272,8 +288,25 @@
       var operationId = opId || nextOpId();
       try {
         if (hasBridge) {
-          // Uncertain-outcome protection: if this logical operation already
-          // committed (ack lost), do not insert a duplicate.
+          if (hasV3) {
+            // Exactly-once: the operation id is persisted atomically with the
+            // insert on the native side, so a retried commit never duplicates
+            // and two legitimate identical entries remain independent.
+            var res3;
+            try {
+              res3 = parseResult(bridge.addRecordV3(TABLE, clean, tag || "Gentle", status || "Open", operationId));
+            } catch (e) {
+              return fail("bridge_exception", function () { return add(title, tag, status, operationId); });
+            }
+            if (!res3.ok) {
+              return fail(res3.error || "database", function () { return add(title, tag, status, operationId); }, res3.message);
+            }
+            loadRecords();
+            lastFailedOp = null;
+            return { ok: true, id: res3.id };
+          }
+          // Uncertain-outcome protection for pre-v3 bridges only: content
+          // matching is a heuristic, not proof — v3+ uses operation ids instead.
           var existing = alreadyAdded(null, clean, tag || "Gentle");
           if (opId && existing) {
             lastFailedOp = null;
@@ -334,13 +367,17 @@
       }
     }
 
-    function toggle(id, preStatus) {
+    function toggle(id, preStatus, opId) {
       if (!mutableState()) {
         return notReadyFailure();
       }
+      var operationId = opId || nextOpId();
       if (!guard("toggle")) return fail("unknown", null, "Another change is in progress.");
       try {
-        // Uncertain-outcome protection: if the previous attempt actually committed,
+        if (!hasV3) {
+        // Uncertain-outcome protection for pre-v3 bridges: if the previous
+        // attempt actually committed, the record is already flipped — do not
+        // toggle it back. v3+ uses persisted operation ids instead.
         // the record is already flipped — do not toggle it back.
         if (preStatus !== undefined) {
           loadRecords();
@@ -354,12 +391,27 @@
             }
           }
         }
+        }
         var currentStatus;
         for (var j = 0; j < records.length; j++) {
           if (Number(records[j].id) === Number(id)) { currentStatus = records[j].status; break; }
         }
-        var retry = function () { return toggle(id, currentStatus); };
+        var retry = function () { return toggle(id, currentStatus, operationId); };
         if (hasBridge) {
+          if (hasV3) {
+            var res3t;
+            try {
+              res3t = parseResult(bridge.toggleStatusV3(TABLE, Number(id), operationId));
+            } catch (e) {
+              return fail("bridge_exception", retry);
+            }
+            if (!res3t.ok) {
+              return fail(res3t.error || "database", retry, res3t.message);
+            }
+            loadRecords();
+            lastFailedOp = null;
+            return { ok: true, status: res3t.status };
+          }
           if (hasV2) {
             var res;
             try {
@@ -401,13 +453,14 @@
       }
     }
 
-    function remove(id, retried) {
+    function remove(id, retried, opId) {
       if (!mutableState()) {
         return notReadyFailure();
       }
+      var operationId = opId || nextOpId();
       if (!guard("remove")) return fail("unknown", null, "Another change is in progress.");
       try {
-        if (retried) {
+        if (retried && !hasV3) {
           // If the previous attempt committed, the record is already gone.
           loadRecords();
           var stillThere = records.some(function (r) { return Number(r.id) === Number(id); });
@@ -417,15 +470,29 @@
           }
         }
         if (hasBridge) {
+          if (hasV3) {
+            var res3d;
+            try {
+              res3d = parseResult(bridge.deleteRecordV3(TABLE, Number(id), operationId));
+            } catch (e) {
+              return fail("bridge_exception", function () { return remove(id, true, operationId); });
+            }
+            if (!res3d.ok) {
+              return fail(res3d.error || "database", function () { return remove(id, true, operationId); }, res3d.message);
+            }
+            loadRecords();
+            lastFailedOp = null;
+            return { ok: true };
+          }
           if (hasV2) {
             var res;
             try {
               res = parseResult(bridge.deleteRecordV2(TABLE, Number(id)));
             } catch (e) {
-              return fail("bridge_exception", function () { return remove(id, true); });
+              return fail("bridge_exception", function () { return remove(id, true, operationId); });
             }
             if (!res.ok) {
-              return fail(res.error || "database", function () { return remove(id, true); }, res.message);
+              return fail(res.error || "database", function () { return remove(id, true, operationId); }, res.message);
             }
             loadRecords();
             lastFailedOp = null;
@@ -436,7 +503,7 @@
             loadRecords();
             return { ok: true, legacy: true };
           } catch (e) {
-            return fail("bridge_exception", function () { return remove(id, true); });
+            return fail("bridge_exception", function () { return remove(id, true, operationId); });
           }
         }
         var original = records.slice();
@@ -445,7 +512,7 @@
         if (!write.ok) {
           records = original;
           emit();
-          return fail(write.error, function () { return remove(id, true); }, write.message);
+          return fail(write.error, function () { return remove(id, true, operationId); }, write.message);
         }
         emit();
         return { ok: true };
@@ -454,22 +521,38 @@
       }
     }
 
-    function clearCompleted() {
+    function clearCompleted(opId) {
       if (!mutableState()) {
         return notReadyFailure();
       }
+      var operationId = opId || nextOpId();
+      var retryClear = function () { return clearCompleted(operationId); };
       if (!guard("clear")) return fail("unknown", null, "Another change is in progress.");
       try {
         if (hasBridge) {
+          if (hasV3) {
+            var res3c;
+            try {
+              res3c = parseResult(bridge.clearCompletedV3(TABLE, operationId));
+            } catch (e) {
+              return fail("bridge_exception", retryClear);
+            }
+            if (!res3c.ok) {
+              return fail(res3c.error || "database", retryClear, res3c.message);
+            }
+            loadRecords();
+            lastFailedOp = null;
+            return { ok: true, affected: res3c.affected };
+          }
           if (hasV2) {
             var res;
             try {
               res = parseResult(bridge.clearCompletedV2(TABLE));
             } catch (e) {
-              return fail("bridge_exception", function () { return clearCompleted(); });
+              return fail("bridge_exception", retryClear);
             }
             if (!res.ok) {
-              return fail(res.error || "database", function () { return clearCompleted(); }, res.message);
+              return fail(res.error || "database", retryClear, res.message);
             }
             loadRecords();
             lastFailedOp = null;
@@ -480,7 +563,7 @@
             loadRecords();
             return { ok: true, legacy: true };
           } catch (e) {
-            return fail("bridge_exception", function () { return clearCompleted(); });
+            return fail("bridge_exception", retryClear);
           }
         }
         var original = records.slice();
@@ -491,7 +574,7 @@
         if (!write.ok) {
           records = original;
           emit();
-          return fail(write.error, function () { return clearCompleted(); }, write.message);
+          return fail(write.error, retryClear, write.message);
         }
         emit();
         return { ok: true };

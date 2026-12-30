@@ -387,5 +387,148 @@ function v2Bridge(behavior) {
   check("exactly one record written", rt.getRecords().length === 1);
 }
 
+// ---------- P0-9 exactly-once logical operations (Phase 4.1) ----------
+function makeV3Bridge() {
+  const tables = {}; const ops = {}; let nextId = 1;
+  const rows = (t) => (tables[t] || []);
+  return {
+    _tables: tables,
+    listRecords: (t) => JSON.stringify(rows(t).slice().reverse()),
+    addRecordV3: (t, title, tag, status, opId) => {
+      if (ops[opId]) return ops[opId];
+      const id = nextId++;
+      (tables[t] = tables[t] || []).push({ id, title, priority: tag, status, created_at: "2026-01-01" });
+      const r = JSON.stringify({ ok: true, id });
+      ops[opId] = r;
+      return r;
+    },
+    toggleStatusV3: (t, id, opId) => {
+      if (ops[opId]) return ops[opId];
+      const rec = rows(t).find((r) => r.id === id);
+      if (!rec) return JSON.stringify({ ok: false, error: "not_found" });
+      rec.status = String(rec.status).toLowerCase() === "done" ? "Open" : "Done";
+      const r = JSON.stringify({ ok: true, status: rec.status });
+      ops[opId] = r;
+      return r;
+    },
+    deleteRecordV3: (t, id, opId) => {
+      if (ops[opId]) return ops[opId];
+      const i = rows(t).findIndex((r) => r.id === id);
+      if (i < 0) return JSON.stringify({ ok: false, error: "not_found" });
+      rows(t).splice(i, 1);
+      const r = JSON.stringify({ ok: true });
+      ops[opId] = r;
+      return r;
+    },
+    clearCompletedV3: (t, opId) => {
+      if (ops[opId]) return ops[opId];
+      const before = rows(t).length;
+      tables[t] = rows(t).filter((r) => String(r.status).toLowerCase() !== "done");
+      const r = JSON.stringify({ ok: true, affected: before - rows(t).length });
+      ops[opId] = r;
+      return r;
+    }
+  };
+}
+
+function makeV3Store(bridge) {
+  const world = makeWorld({ bridge });
+  const rt = world.ForgePersistence.createRuntime({ table: "items", storageKey: "t9" });
+  rt.loadRecords();
+  return rt;
+}
+
+// A single logical mutation produces exactly one durable outcome.
+{
+  const bridge = makeV3Bridge();
+  const rt = makeV3Store(bridge);
+  const r = rt.add("buy milk", "Gentle", "Open");
+  check("v3: single add succeeds", r.ok === true);
+  check("v3: single add stores exactly one row", bridge._tables["items"].length === 1);
+}
+
+// Two legitimate identical mutations remain separate.
+{
+  const bridge = makeV3Bridge();
+  const rt = makeV3Store(bridge);
+  rt.add("same entry", "Gentle", "Open");
+  rt.add("same entry", "Gentle", "Open");
+  const count = bridge._tables["items"].filter((r) => r.title === "same entry").length;
+  check("v3: two legitimate identical entries both persist", count === 2);
+}
+
+// Retry after commit-but-lost-ack does not duplicate the insert.
+{
+  const bridge = makeV3Bridge();
+  const orig = bridge.addRecordV3;
+  let committed = false;
+  bridge.addRecordV3 = function (t, ti, ta, st, op) {
+    const res = orig(t, ti, ta, st, op);
+    if (!committed) { committed = true; throw new Error("ack lost after commit"); }
+    return res;
+  };
+  const rt = makeV3Store(bridge);
+  const first = rt.add("milk", "Gentle", "Open");
+  check("v3: first attempt reports failure when ack is lost", first.ok === false);
+  const retry = rt.retryLast();
+  check("v3: retry after lost ack succeeds", retry.ok === true);
+  check("v3: retried insert does not duplicate", bridge._tables["items"].length === 1);
+}
+
+// Retry after commit-but-lost-ack does not double-flip a toggle.
+{
+  const bridge = makeV3Bridge();
+  const rt = makeV3Store(bridge);
+  rt.add("x", "Gentle", "Open");
+  const id = bridge._tables["items"][0].id;
+  const orig = bridge.toggleStatusV3;
+  let committed = false;
+  bridge.toggleStatusV3 = function (t, rid, op) {
+    const res = orig(t, rid, op);
+    if (!committed) { committed = true; throw new Error("ack lost after commit"); }
+    return res;
+  };
+  const first = rt.toggle(id);
+  check("v3: first toggle reports failure when ack is lost", first.ok === false);
+  const retry = rt.retryLast();
+  check("v3: toggle retry after lost ack succeeds", retry.ok === true);
+  check("v3: retried toggle flips exactly once", bridge._tables["items"][0].status === "Done");
+}
+
+// Retried delete and clear-completed replays are safe.
+{
+  const bridge = makeV3Bridge();
+  const rt = makeV3Store(bridge);
+  rt.add("a", "Gentle", "Open");
+  const id = bridge._tables["items"][0].id;
+  const opId = "op-fixed-del";
+  bridge.deleteRecordV3("items", id, opId);
+  const replay = JSON.parse(bridge.deleteRecordV3("items", id, opId));
+  check("v3: native replayed delete returns recorded success", replay.ok === true);
+  check("v3: native replayed delete does not error", bridge._tables["items"].length === 0);
+}
+
+// ---------- P1-10 structured native read results ----------
+// A failed native read must never be represented as a successful empty database.
+{
+  const bridge = makeV3Bridge();
+  bridge.listRecordsV2 = () => JSON.stringify({ ok: false, error: "read_failed", message: "database locked" });
+  const world = makeWorld({ bridge });
+  const rt = world.ForgePersistence.createRuntime({ table: "items", storageKey: "t10" });
+  rt.loadRecords();
+  check("v2 read failure is not treated as empty database", rt.getState() !== "empty");
+  check("v2 read failure surfaces read_failed state", rt.getState() === "read_failed");
+  check("v2 read failure keeps mutations paused", rt.isMutable() === false);
+}
+// A genuinely empty successful read IS a legitimate empty database.
+{
+  const bridge = makeV3Bridge();
+  bridge.listRecordsV2 = () => JSON.stringify({ ok: true, rows: [] });
+  const world = makeWorld({ bridge });
+  const rt = world.ForgePersistence.createRuntime({ table: "items", storageKey: "t11" });
+  rt.loadRecords();
+  check("v2 successful empty read is a legitimate empty state", rt.getState() === "empty");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

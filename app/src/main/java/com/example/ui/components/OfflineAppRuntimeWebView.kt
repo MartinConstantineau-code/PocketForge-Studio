@@ -50,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 class OfflineAppJsBridge(
     val projectId: Long,
     private val onListRecords: (tableName: String) -> String,
+    private val onListRecordsV2: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onAddRecord: (tableName: String, title: String, tag: String, status: String) -> Long,
     private val onToggleStatus: (tableName: String, id: Long) -> String,
     private val onDeleteRecord: (tableName: String, id: Long) -> Boolean,
@@ -58,10 +59,21 @@ class OfflineAppJsBridge(
     private val onAddRecordResult: (tableName: String, title: String, tag: String, status: String) -> String = { _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onToggleStatusResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onDeleteRecordResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
-    private val onClearCompletedResult: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" }
+    private val onClearCompletedResult: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onAddRecordV3: (tableName: String, title: String, tag: String, status: String, opId: String) -> String = { _, _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onToggleStatusV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onDeleteRecordV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onClearCompletedV3: (tableName: String, opId: String) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" }
 ) {
     @JavascriptInterface
     fun listRecords(tableName: String): String = onListRecords(tableName)
+
+    /**
+     * Structured read (v2 contract): {"ok":true,"rows":[...]} or
+     * {"ok":false,"error":"read_failed",...} — a failed read is never an empty success.
+     */
+    @JavascriptInterface
+    fun listRecordsV2(tableName: String): String = onListRecordsV2(tableName)
 
     @JavascriptInterface
     fun addRecord(tableName: String, title: String, tag: String, status: String): Long =
@@ -96,6 +108,28 @@ class OfflineAppJsBridge(
 
     @JavascriptInterface
     fun clearCompletedV2(tableName: String): String = onClearCompletedResult(tableName)
+
+    /**
+     * Exactly-once variants (v3 contract): each carries a stable operation id reused
+     * across retries. The outcome is persisted atomically with the mutation itself,
+     * so a replayed operation returns its recorded result without duplicating,
+     * while two legitimate identical operations keep distinct ids.
+     */
+    @JavascriptInterface
+    fun addRecordV3(tableName: String, title: String, tag: String, status: String, opId: String): String =
+        onAddRecordV3(tableName, title, tag, status, opId)
+
+    @JavascriptInterface
+    fun toggleStatusV3(tableName: String, id: Long, opId: String): String =
+        onToggleStatusV3(tableName, id, opId)
+
+    @JavascriptInterface
+    fun deleteRecordV3(tableName: String, id: Long, opId: String): String =
+        onDeleteRecordV3(tableName, id, opId)
+
+    @JavascriptInterface
+    fun clearCompletedV3(tableName: String, opId: String): String =
+        onClearCompletedV3(tableName, opId)
 }
 
 /**
