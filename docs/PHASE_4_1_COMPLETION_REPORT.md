@@ -57,7 +57,7 @@ Fix: synchronous best-effort flush before cancellation — navigation can never 
 typed 10/100/799 ms before closing. Draft writes are small, atomic, idempotent. Backgrounding
 and rotation already flushed via `onCleared`.
 
-## 6. P0-9 — Exactly-once logical operations — VERIFIED FIXED at JS contract level and native durability (emulator CI green: run 52843206686); WebView integration test added
+## 6. P0-9 — Exactly-once logical operations — VERIFIED FIXED at JS contract level and native durability (emulator CI green: run 52843206686); WebView integration PASSING (run 52845781725)
 
 Both audit-confirmed defects reproduced: (a) retry after commit-but-lost-ack duplicated records;
 (b) content-matching was used as duplicate proof, meaning two legitimate identical entries could
@@ -69,8 +69,9 @@ Operation log durable across restarts, retention-capped at 10,000 per project.
 Evidence: 64/64 node regression tests pass including the ack-loss replay matrix (insert/toggle/
 delete/clear). Native durability: `exactlyOnceOperationsAreReplaySafeAndDurableAcrossRestart`,
 `interruptedSaveRetryRestartYieldsExactlyOneRecord` (scenario 3). Android WebView integration:
-the instrumented suite drives the same engine the bridge calls; direct WebView instrumentation
-is PARTIAL.
+`WebViewBridgeInstrumentedTest` drives the actual JavaScript-to-native-to-database pathway
+in a real WebView on emulator (CI green, run 52845781725): identical legitimate entries stay
+independent, replayed operation ids do not duplicate, replayed toggles do not double-flip.
 
 ## 7. P1-10 — Native read failure propagation — VERIFIED at JS contract level
 
@@ -133,7 +134,7 @@ weakening was introduced; the new instrumented tests run in the existing emulato
   on a clean Android 15 emulator, including the 1,001-row backup round trip, exact-value
   fidelity, exactly-once durability across restart, file creation, draft durability inside
   the debounce window, rapid project switching, interrupted-save and interrupted-restore
-  scenarios. The WebView integration test runs in the subsequent CI run.
+  scenarios. The WebView integration test passes in run 52845781725.
 
 ## 15. Release readiness
 
