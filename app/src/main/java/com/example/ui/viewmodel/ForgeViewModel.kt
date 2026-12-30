@@ -616,6 +616,37 @@ class ForgeViewModel(
         }
     }
 
+    fun rollbackRegeneration(projectId: Long) {
+        viewModelScope.launch {
+            try {
+                if (repository.rollbackRegeneration(projectId)) {
+                    refreshProjectFiles(projectId)
+                    postStatus("Workspace restored to the pre-regeneration snapshot.")
+                } else postStatus("No regeneration snapshot available yet.")
+            } catch (_: java.io.IOException) {
+                postStatus("Rollback failed. The workspace was left untouched.")
+            }
+        }
+    }
+
+    fun acceptProposal(projectId: Long, proposalPath: String) {
+        viewModelScope.launch {
+            if (repository.acceptProposal(projectId, proposalPath)) {
+                refreshProjectFiles(projectId)
+                postStatus("Proposal accepted — the live file now uses the alternative.")
+            } else postStatus("Proposal not found.")
+        }
+    }
+
+    fun rejectProposal(projectId: Long, proposalPath: String) {
+        viewModelScope.launch {
+            if (repository.rejectProposal(projectId, proposalPath)) {
+                refreshProjectFiles(projectId)
+                postStatus("Proposal rejected and archived in file history.")
+            } else postStatus("Proposal not found.")
+        }
+    }
+
     fun restorePreviousFile(projectId: Long, path: String, redo: Boolean = false) {
         viewModelScope.launch {
             if (repository.fileManager.restorePrevious(projectId, path, redo)) {

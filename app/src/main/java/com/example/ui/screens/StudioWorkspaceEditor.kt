@@ -919,16 +919,28 @@ private fun FlutterCodeEditorTab(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
-                    },
-                    enabled = !runtime.selectedFilePath.startsWith("proposals/"),
-                    modifier = Modifier.testTag("save_code_file_button")
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save File")
+                if (runtime.selectedFilePath.startsWith("proposals/")) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.acceptProposal(projectId, runtime.selectedFilePath) },
+                            modifier = Modifier.testTag("accept_proposal_button")
+                        ) { Text("Accept") }
+                        OutlinedButton(
+                            onClick = { viewModel.rejectProposal(projectId, runtime.selectedFilePath) },
+                            modifier = Modifier.testTag("reject_proposal_button")
+                        ) { Text("Reject") }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            viewModel.saveWorkspaceFile(projectId, runtime.selectedFilePath, editorText)
+                        },
+                        modifier = Modifier.testTag("save_code_file_button")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save File")
+                    }
                 }
             }
         }
@@ -1009,6 +1021,10 @@ private fun FilesAndBuildTab(
                 if (runtime.projectFiles.any { it.relativePath.startsWith("proposals/") }) {
                     Text("Edited files preserved. Review proposed replacements in proposals/ before exporting. Proposals are excluded from the ZIP.")
                 }
+                OutlinedButton(
+                    onClick = { viewModel.rollbackRegeneration(project.id) },
+                    modifier = Modifier.testTag("rollback_regeneration_button")
+                ) { Text("Undo last regeneration") }
                 if (runtime.appRuntimeOutdated) {
                     Text(
                         "This app's save layer predates the reliability fix: failed saves can be reported as successful. Tap Regenerate once to upgrade it — your hand-edits are preserved as proposals.",

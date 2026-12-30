@@ -90,6 +90,7 @@ class ForgeRepository(
     }
 
     suspend fun ensureSeededOfflineWorkspace() = withContext(Dispatchers.IO) {
+        fileManager.recoverInterruptedRegenerations()
         reconcileModelFiles()
         val seedPrefs = appContext.getSharedPreferences("forgelocal_seed_state", android.content.Context.MODE_PRIVATE)
         if (seedPrefs.getBoolean("initial_seed_written", false)) return@withContext
@@ -435,7 +436,7 @@ class ForgeRepository(
             coderModelName = coderName,
             embedModelName = embedName
         )
-        fileManager.writeProjectFiles(projectId, generated)
+        fileManager.stagedWriteProjectFiles(projectId, generated)
         generated
     }
 
@@ -449,6 +450,21 @@ class ForgeRepository(
     suspend fun saveRunnableAppHtml(projectId: Long, html: String) = withContext(Dispatchers.IO) {
         fileManager.writeSingleFile(projectId, "app/index.html", html)
     }
+
+    suspend fun rollbackRegeneration(projectId: Long): Boolean =
+        fileManager.rollbackRegeneration(projectId)
+
+    suspend fun hasRollbackSnapshot(projectId: Long): Boolean =
+        fileManager.hasRollbackSnapshot(projectId)
+
+    suspend fun acceptProposal(projectId: Long, proposalPath: String): Boolean =
+        fileManager.acceptProposal(projectId, proposalPath)
+
+    suspend fun rejectProposal(projectId: Long, proposalPath: String): Boolean =
+        fileManager.rejectProposal(projectId, proposalPath)
+
+    suspend fun recoverInterruptedRegenerations() =
+        fileManager.recoverInterruptedRegenerations()
 
     suspend fun getProjectSnapshot(projectId: Long): Pair<String, String>? = withContext(Dispatchers.IO) {
         val project = db.projectDao().getById(projectId) ?: return@withContext null
