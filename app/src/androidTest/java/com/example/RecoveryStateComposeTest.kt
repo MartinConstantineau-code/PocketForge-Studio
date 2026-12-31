@@ -37,7 +37,7 @@ class RecoveryStateComposeTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repo = com.example.di.AppContainer(context).repository
         val vm = ForgeViewModel(repo)
-        val pid = runBlocking { repo.createProject("CmpRecovery", "t", "Flutter", startBlank = true) }
+        val pid = runBlocking { repo.createProject("CmpRecovery", "t", "Flutter", startBlank = true).also { repo.syncProjectFiles(it) } }
         try {
             vm.openProject(pid)
 
@@ -96,7 +96,7 @@ class RecoveryStateComposeTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repo = com.example.di.AppContainer(context).repository
         val vm = ForgeViewModel(repo)
-        val pid = runBlocking { repo.createProject("CmpDiscard", "t", "Flutter", startBlank = true) }
+        val pid = runBlocking { repo.createProject("CmpDiscard", "t", "Flutter", startBlank = true).also { repo.syncProjectFiles(it) } }
         try {
             vm.openProject(pid)
             composeRule.setContent {
