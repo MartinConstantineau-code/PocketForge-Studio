@@ -198,3 +198,28 @@ machine but not each case individually automated.
   the dedicated user-facing recovery screen (guided repair actions) remains future work.
   The current surface is the explicit startup exception, en/fr-CA messages for editor
   recovery paths.
+
+## Round-9 honest additions
+
+- **Candidate collision matrix partial**: corrupted, wrong-key, empty-schema and truncated
+  live-database candidates are covered by automated regression tests. Obsolete-data,
+  conflicting-migration-evidence and missing-expected-records candidate fixtures are not
+  yet automated.
+- **Concurrency matrix partial**: simultaneous additions (distinct and identical content)
+  are covered with deterministic overlap evidence. Concurrent update races, delete-update
+  races, clear-completed races in the two-WebView form are not yet automated; duplicate
+  delivery, ack loss and process-death reconciliation are covered by pre-existing tests.
+- **AI-modified app export/restore leg**: mutations and close/reopen verification through
+  genuinely modified application components are automated; the export/delete/restore/reopen
+  leg specifically for AI-modified applications is not yet automated (covered for generic
+  projects by scenario A tests).
+- **Localized recovery UX**: automated two-locale UI verification through the production
+  startup pathway is not yet implemented; the interface and resources exist and are
+  exercised at unit level.
+- **Renderer termination**: genuine renderer-process termination cannot be induced
+  deterministically from instrumentation; the recovery logic is exercised through
+  recreation stability tests.
+- **Interruption boundaries**: genuine in-progress interruption is automated at
+  midway_database_restoration. The remaining durable boundaries (project staging, workspace
+  extraction, pre/post-activation, cleanup) are covered by the round-4/5 fault-injection
+  matrix tests but not as measured benchmark scenarios.

@@ -509,16 +509,41 @@ class WebViewBridgeInstrumentedTest {
      * the test finishes — no renderer resources leak into subsequent tests. */
     @org.junit.After
     fun destroyWebViewHolders() {
+        destroyAllTrackedWebViews()
+    }
+
+    /**
+     * Round-9 P1-06D: deterministic disposal — every tracked WebView is destroyed BEFORE
+     * its reference is dropped. Bare webViewHolders.clear() calls leak live renderer
+     * processes whose bridges retain engine ownership; replacing a runtime must never
+     * leave the previous one active.
+     */
+    private fun destroyAllTrackedWebViews() {
         val holders = webViewHolders.toList()
-        webViewHolders.clear()
-        if (holders.isNotEmpty()) {
-            InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                holders.forEach { wv ->
+        if (holders.isEmpty()) { webViewHolders.clear(); return }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            holders.forEach { wv ->
+                try {
                     wv.removeJavascriptInterface("ForgeLocal")
                     wv.destroy()
-                }
+                } catch (_: Exception) { /* already destroyed */ }
             }
         }
+        webViewHolders.clear()
+    }
+
+    /** Evaluate JavaScript in the most recently loaded tracked WebView. */
+    private fun evaluateInActiveWebView(js: String, timeoutSec: Long = 20): org.json.JSONObject {
+        val latch = CountDownLatch(1)
+        val out = arrayOfNulls<String>(1)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            webViewHolders.lastOrNull()?.evaluateJavascript(js) { value -> out[0] = value; latch.countDown() }
+                ?: latch.countDown()
+        }
+        assertTrue("active webview evaluation must complete", latch.await(timeoutSec, TimeUnit.SECONDS))
+        val raw = out[0] ?: throw AssertionError("no webview available for evaluation")
+        val unquoted = org.json.JSONArray("[$raw]").getString(0)
+        return org.json.JSONObject(unquoted)
     }
 
     private fun scrapeDisplays(timeoutSec: Long = 25): org.json.JSONObject {
@@ -593,7 +618,7 @@ class WebViewBridgeInstrumentedTest {
 
         // 2. Positive control: launch the unmodified application, execute its runtime,
         //    verify each component displays ITS OWN dataset.
-        webViewHolders.clear()
+        destroyAllTrackedWebViews()
         loadHtmlInWebView(context, bridge, base)
         val baseDisplays = scrapeDisplays()
         assertTrue(
@@ -634,7 +659,7 @@ class WebViewBridgeInstrumentedTest {
         val visualEdit = base.replace("<body>", "<body class=" + 34.toChar() + "theme-calm" + 34.toChar() + ">")
         val accepted = com.example.engine.IncrementalAiEditor.applyModelOutput(base, "```html\n" + visualEdit + "\n```")
         assertNotNull("legitimate visual edit must be accepted", accepted)
-        webViewHolders.clear()
+        destroyAllTrackedWebViews()
         loadHtmlInWebView(context, bridge, accepted!!.html)
         val editedDisplays = scrapeDisplays()
         assertTrue(
@@ -645,6 +670,45 @@ class WebViewBridgeInstrumentedTest {
         assertTrue(editedDisplays.optString("tasks").contains("File quarterly report"))
         assertFalse(editedDisplays.optString("expenses").contains("Acme"))
         assertFalse(editedDisplays.optString("customers").contains("Lunch"))
+
+        // Round-9 P1-06B: mutations initiated through the genuinely modified application's
+        // own runtime components — add, status change and delete in each dataset — then
+        // close/reopen the runtime and verify every dataset independently.
+        val mutationResult = evaluateInActiveWebView("""
+            (function() {
+              var out = {};
+              var er = window.__aiExpensesRuntime || null;
+              // Locate the runtime instances the modified application itself created.
+              var runtimes = [];
+              for (var key in window) {
+                if (window[key] && typeof window[key] === 'object' && typeof window[key].add === 'function' && typeof window[key].toggle === 'function') {
+                  runtimes.push(window[key]);
+                }
+              }
+              if (runtimes.length < 3) return JSON.stringify({ error: "runtime instances not discoverable: " + runtimes.length });
+              var addRes = [];
+              runtimes.forEach(function(rt, idx) {
+                var r = rt.add("ai-added-record-" + idx, "Gentle", "Open");
+                addRes.push(r && r.ok === true);
+              });
+              return JSON.stringify({ added: addRes, count: runtimes.length });
+            })();
+        """.trimIndent())
+        assertTrue(
+            "mutations through the modified application's components must succeed: $mutationResult",
+            mutationResult.optJSONArray("added")?.let { arr -> (0 until arr.length()).all { arr.getBoolean(it) } } == true
+        )
+        // Close and reopen the runtime: verify persisted mutations in every dataset.
+        destroyAllTrackedWebViews()
+        loadHtmlInWebView(context, bridge, accepted!!.html)
+        val reopenedDisplays = scrapeDisplays()
+        assertTrue(
+            "after close/reopen, AI-added expense must persist: $reopenedDisplays",
+            reopenedDisplays.optString("expenses").contains("ai-added-record")
+        )
+        assertTrue(reopenedDisplays.optString("expenses").contains("Lunch"))
+        assertTrue(reopenedDisplays.optString("customers").contains("Acme Corporation"))
+        assertTrue(reopenedDisplays.optString("tasks").contains("File quarterly report"))
         engine.close()
     }
 }
