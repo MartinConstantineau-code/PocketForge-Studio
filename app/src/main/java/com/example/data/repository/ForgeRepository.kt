@@ -830,7 +830,13 @@ class ForgeRepository(
             } catch (e: Exception) {
                 return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
             }
-            restoreParsedEntries(parsed)
+            try {
+                restoreParsedEntries(parsed)
+            } finally {
+                // Byte-array parses extract to disk exactly like streaming parses:
+                // staging is temporary working storage and must always be released.
+                parsed.cleanup()
+            }
         }
 
     /**
