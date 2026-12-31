@@ -116,7 +116,10 @@ legitimate identical user operations with distinct ids persist independently.
 **Regression tests.** `delimiterCollisionPayloadsProduceDistinctOperations` — the audit's
 exact A|B/C matrix, legitimate identical operations, true replay, unicode and empty fields.
 
-**Classification: VERIFIED.**
+**Classification: PARTIALLY VERIFIED** — the collision/conflict/replay/unicode matrix is
+verified on emulator; legacy pre-v2 fingerprint row comparison and the 10,000-operation
+retention-boundary replay are implemented (format-tagged comparison, post-commit pruning)
+but not executed as dedicated tests — honestly not claimed.
 
 ## P1-07 — AI storage-contract validation
 

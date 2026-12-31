@@ -65,3 +65,16 @@ Flutter compile with executable persistence verification.
 - Backup workspace-file contents are still assembled per-project in memory (bounded by
   workspace size, typically small); the records pipeline — the unbounded dimension —
   streams end to end.
+
+
+## Final corrective round — end-to-end scenario coverage update
+
+| Scenario | Coverage | Evidence |
+|---|---|---|
+| A — Disaster recovery | executed incl. adversarial filenames and substantial datasets | disasterRecoveryRoundTripWithAdversarialFilesAndRecords; adversarialUserFilesSurviveRegenerationBackupRestore; 1k/10k/100k record round trips |
+| B — Multiple independent runtimes | executed | twoIndependentWebViewInstances test family (real WebViews) |
+| C — Editor interruption and recovery | extended | draft persistence under failure injection, rapid close inside debounce, file/project switch protection, retry and explicit discard |
+| D — AI modification safety | extended | 11 typed-binding validation tests + 17 incremental editor tests, all executing production validation |
+| E — Deletion and migration lifecycle | extended | verified deletion (existing) + rollback cleanup convergence across restarts + migration retention ordering with obstruction |
+
+See PHASE_4_1_FINAL_CORRECTIVE_REPORT.md for per-finding classifications and honest limitations.
