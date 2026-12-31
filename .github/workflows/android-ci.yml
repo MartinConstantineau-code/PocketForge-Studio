@@ -133,6 +133,23 @@ jobs:
             benchmark-results.csv
             benchmark-results.json
             benchmark-collection-diagnostics/
+      - name: Download and independently validate published benchmark artifact
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: downloaded-benchmark-artifact
+      - name: Validate downloaded artifact matches validated evidence
+        if: always()
+        run: |
+          # Round-10 Stage F: the PUBLISHED artifact is independently re-validated after
+          # download — never assumed identical to what the pipeline wrote.
+          if [ -f downloaded-benchmark-artifact/benchmark-results.csv ]; then
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results.csv "$GITHUB_SHA"
+          else
+            echo "benchmark artifact missing after download — publication failure"
+            exit 1
+          fi
       - name: Upload instrumented test reports
         uses: actions/upload-artifact@v4
         if: always()
