@@ -58,3 +58,40 @@ Every injected failure point and its verified outcome. Tests live in
 | draft deletion suspended mid-operation with concurrent typing | CompletableDeferred barrier inside persistence operation | newer revision never lost (Tests A/B/E) |
 | binary/invalid-UTF-8 content through full backup workflow | adversarial byte fixtures | byte-exact or loud failure — caught real defect in byte-array parse path |
 | AI dataset-exchange attack with populated data | three populated datasets, swapped bindings | rejected; visual-only/rename accepted; data intact |
+
+## Round-5 additions
+
+### Genuine process-death matrix (host-orchestrated force-stop)
+
+| Checkpoint | Injection method | Expected outcome | Status |
+|---|---|---|---|
+| before pending persistence | suspend inside `persistPendingOp` entry, force-stop | no envelope, no record | implemented in `tools/process_death_test.sh` |
+| after pending persistence | suspend after envelope write, force-stop | envelope present, 0 committed, reconcile → exactly 1 | implemented |
+| before mutation | suspend inside transaction before mutation, force-stop | atomic rollback, reconcile → exactly 1 | implemented |
+| during transaction | suspend after mutation before commit, force-stop | SQLite rollback, reconcile → exactly 1 | implemented |
+| after commit before ack | suspend after COMMIT before return, force-stop | committed record survives, exactly 1, no duplication | implemented |
+| during ack handling | JS-layer boundary | covered by reconciliation replay matrix | architectural coverage |
+| before finalization | JS-layer boundary | covered by reconciliation replay matrix | architectural coverage |
+| during reconciliation | JS-layer boundary | covered by reconciliation replay matrix | architectural coverage |
+| ledger pruning | post-commit maintenance boundary | pruning failure never affects mutation outcome (structural try/catch documented) | structural |
+
+### Migration evidence matrix (round-5 P0-04)
+
+| Case | Evidence state | Required behavior | Coverage |
+|---|---|---|---|
+| pre-activation interruption, positive IN_PROGRESS evidence | PRE_ACTIVATION | plaintext restore proceeds | `interruptedMigrationStillRecoversBeforeCompletion` |
+| post-activation, completion marker present | ACTIVATED | never restore | `completedMigrationNeverResurrectsDeletedDatabase` |
+| no evidence at all | AMBIGUOUS | never silently restore | `migrationRecoveryWithoutAnyEvidenceDoesNotRestore` |
+| corrupted state file | AMBIGUOUS | never silently restore | structural (`restorationEvidence`) |
+| intent written, death before activation write | AMBIGUOUS | never silently restore | structural |
+| intent write failure | pre-irreversible abort | activation never attempted | structural (verified-write abort) |
+| post-activation state write failure | COMPLETION_EVIDENCE_PENDING | completion evidence pending, surfaced | structural |
+| dual evidence failure | ambiguous operational condition | surfaced, never silent | structural |
+
+### Editor concurrency (round-5 P0-03)
+
+| Scenario | Method | Coverage |
+|---|---|---|
+| file-list retrieval suspended during project switch | deterministic one-shot barrier inside real retrieval | `fileListSuspensionDuringProjectSwitchNeverPublishesStaleState` |
+| reversed save completion ordering | structurally impossible — all draft effects serialized through draftMutex | `draftOperationsSerializeThroughMutexPreventingReordering` |
+| superseded completion publishing | post-suspension revalidation (session/owner/project) | structural + the suspension test |
