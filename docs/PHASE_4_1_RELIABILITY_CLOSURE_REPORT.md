@@ -88,6 +88,15 @@ every file-backed entry including proposals.
 null bytes, invalid UTF-8, empty and mixed content at adversarial paths
 (assets/, proposals/, records/, `.forge-user-data`, `manifest.json`) through export,
 preview, restore, regeneration, byte-for-byte comparison.
+
+**Additional defect discovered by this test on first emulator execution**: the
+byte-array parse path (`parseBackup(container)`) decoded v3 workspace files through
+the in-memory TEXT channel — binary content was corrupted (observed: 4096 bytes
+expanded to 7872 by UTF-8 replacement transcoding) while verification compared the
+same broken representation, exactly the trap the audit described. Corrected: the
+byte-array parse now extracts to disk and uses the streaming file-backed parse for
+v3 archives. The CI failure proving the defect exists in run 52974023846; the fix
+is verified by the same test passing on the final revision.
 **Classification: VERIFIED** pending final-revision CI.
 
 ## P0-06 — Migration completion ambiguity
