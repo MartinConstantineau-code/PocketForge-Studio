@@ -118,29 +118,8 @@ jobs:
         with:
           name: benchmark-results
           path: benchmark-results.csv
-      - name: Constrained-memory benchmark execution
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          ram-size: 1024
-          emulator-options: -no-snapshot -no-boot-anim
-          disable-animations: true
-          # Genuine constrained execution: a 1GB-RAM emulator configuration. The
-          # benchmark assertions are the same production streaming workflow — an RSS
-          # threshold on a large-memory machine is not represented as equivalent.
-          script: |
-            adb shell dumpsys meminfo | head -5 || true
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement
-            adb pull /sdcard/Android/data/com.example/files/benchmark-results.csv benchmark-results-constrained.csv || true
-            cat benchmark-results-constrained.csv || true
-      - name: Upload constrained-memory benchmark measurements
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: benchmark-results-constrained
-          path: benchmark-results-constrained.csv
       - name: Process-death recovery verification (host-orchestrated)
+        if: always()
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -163,3 +142,27 @@ jobs:
             adb shell pm list packages | grep -c "com.example" || true
             chmod +x tools/process_death_test.sh
             tools/process_death_test.sh
+
+      - name: Constrained-memory benchmark execution
+        if: always()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          ram-size: 1024
+          emulator-options: -no-snapshot -no-boot-anim
+          disable-animations: true
+          # Genuine constrained execution: a 1GB-RAM emulator configuration. The
+          # benchmark assertions are the same production streaming workflow — an RSS
+          # threshold on a large-memory machine is not represented as equivalent.
+          script: |
+            adb shell dumpsys meminfo | head -5 || true
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement
+            adb pull /sdcard/Android/data/com.example/files/benchmark-results.csv benchmark-results-constrained.csv || true
+            cat benchmark-results-constrained.csv || true
+      - name: Upload constrained-memory benchmark measurements
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results-constrained
+          path: benchmark-results-constrained.csv
