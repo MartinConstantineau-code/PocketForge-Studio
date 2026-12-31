@@ -210,7 +210,7 @@ machine but not each case individually automated.
 - **Concurrency matrix status superseded in Round 10**: simultaneous additions,
   update/toggle races, delete races, clear-completed races, mixed operations and
   identity/payload collisions are now covered by a 12-scenario two-WebView structural
-  matrix, subject to final CI evidence. Broader AI/proposal/save-failure chaos matrices
+  matrix verified in exact-head CI. Broader AI/proposal/save-failure chaos matrices
   remain partial.
 - **AI-modified app export/restore leg**: mutations and close/reopen verification through
   genuinely modified application components are automated; the export/delete/restore/reopen
@@ -223,16 +223,16 @@ machine but not each case individually automated.
   deterministically from instrumentation; the recovery logic is exercised through
   recreation stability tests.
 - **Interruption-boundary status superseded in Round 10**: genuine host-orchestrated
-  process death is now implemented at seven restoration lifecycle boundaries, subject
-  to final CI evidence. These are correctness/recovery boundaries, not measured
+  process death is now implemented and exact-head-CI-verified at seven restoration
+  lifecycle boundaries. These are correctness/recovery boundaries, not measured
   performance benchmark scenarios.
 
 ## Round-10 honest additions
 
-- **Mid-restoration process-death matrix implemented, final CI pending**: genuine
-  host-orchestrated termination during backup restoration is implemented at seven
-  interruption boundaries and locally verified. Until the final emulator CI run passes
-  on the exact corrective head, it remains PARTIALLY VERIFIED rather than accepted evidence.
+- **Mid-restoration process-death matrix implemented and CI-verified**: genuine
+  host-orchestrated termination during backup restoration passed at seven interruption
+  boundaries in exact-head emulator CI. Emulator process death remains representative
+  rather than identical to every OEM power/thermal kill path.
 - **Full regression matrix for legacy binary backups incomplete**: byte-exact round-trip is
   verified for an all-byte-values binary asset through the v2→v3 chain; misleading extensions,
   nested binary proposals, large binaries and multi-entry mixed matrices are not yet executed.
@@ -242,11 +242,11 @@ machine but not each case individually automated.
 - **15-fixture database-identity matrix incomplete**: positive (matching provenance) and
   negative (unrelated single-table) fixtures are implemented; the remaining fixtures
   (truncated/wrong-key/multi-userdb variants) are partially covered by the round-9 matrix.
-- **Concurrency matrix expanded, final CI pending**: structural racing mutations now have
+- **Concurrency matrix expanded and CI-verified**: structural racing mutations now have
   a 12-scenario two-WebView matrix with production reconciliation and final envelope
   settlement. AI/proposal/save-failure matrices remain partially implemented as classified
   in docs/PHASE_4_1_ROUND10_CORRECTIVE_REPORT.md.
-- **Artifact download-and-validate implemented, final CI pending**: standard and constrained
+- **Artifact download-and-validate implemented and CI-verified**: standard and constrained
   benchmark artifacts are independently revalidated after download, including memory CSV/JSON
   companions, exact revision binding, negative-control sensitivity and scaling checks.
 - **Managed-memory measurement is an upper bound**: during-operation managed heap includes
