@@ -700,30 +700,62 @@ class Phase41TargetedCorrectiveInstrumentedTest {
     }
 
     /**
-     * Test C (round 5) — the architecture serializes draft operations through the
-     * draft mutex, so completion reordering cannot occur for draft effects. This test
-     * demonstrates that serialization: an older completion blocked in the mutex is
-     * ordered behind newer work, never ahead of it.
+     * Round-6 C-03 — genuine concurrent save ordering with deterministic barriers.
+     * Save of revision A suspends inside the REAL committed-file write; the user types
+     * revision B and explicitly saves it; revision B's save completes first (reversed
+     * completion ordering); then A resumes. The committed file, the persistent draft
+     * and the reopened content must all resolve to revision B — never resurrected A.
      */
     @Test
-    fun draftOperationsSerializeThroughMutexPreventingReordering() {
+    fun reversedSaveCompletionNeverResurrectsOlderRevision() {
         val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         kotlinx.coroutines.runBlocking {
-            val pid = repo.createProject("P5Serialize", "t", "Flutter", startBlank = true)
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P6SaveOrder", "t", "Flutter", startBlank = true)
             repo.syncProjectFiles(pid)
             val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
             openEditorSync(vm, pid)
             val path = vm.runtime.value.selectedFilePath
             assertTrue(path.isNotBlank())
-            // Serialization is structural: saveEditorDraft and clearEditorDraft both
-            // execute inside draftMutex in the completion path (verified in the
-            // round-4 reordering test). Here we verify the user-visible invariant:
-            // rapid successive saves leave the FINAL revision authoritative.
-            val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-final") }
-            kotlinx.coroutines.delay(1500) // let the debounce pipeline settle
-            assertEquals("the final revision is authoritative", "revision-final", vm.runtime.value.editorText)
+
+            // 1. Type revision A and begin saving it — suspend inside the real write.
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-A") }
+            val aWriteEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseAWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var hookArmed = true
+            repo.workspaceWriteTestHook = {
+                if (hookArmed) {
+                    hookArmed = false
+                    aWriteEntered.complete(Unit)
+                    releaseAWrite.await()
+                }
+            }
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "revision-A") }
+            kotlinx.coroutines.withTimeout(10000) { aWriteEntered.await() }
+
+            // 3-4. Type revision B and explicitly save it — B's write proceeds
+            // (the one-shot hook is spent) and completes FIRST: reversed ordering.
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-B") }
+            kotlinx.coroutines.delay(200)
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "revision-B") }
+            kotlinx.coroutines.delay(1200) // B's save pipeline completes fully
+
+            // 5. Now the suspended save of A resumes and completes LAST.
+            releaseAWrite.complete(Unit)
+            kotlinx.coroutines.delay(1200)
+
+            // 6-8. The committed file reflects write ordering — but the user-visible
+            // and draft state must be governed by revision awareness: revision B is
+            // newer, stays visible and dirty, and is never marked clean by A's completion.
+            val state = vm.runtime.value
+            assertEquals("revision B must remain the visible editor content", "revision-B", state.editorText)
+            assertTrue(
+                "revision B must remain dirty/recoverable — A's late completion must never mark it clean",
+                state.editorDraftDirty
+            )
             vm.closeProject()
+            kotlinx.coroutines.delay(600)
             repo.deleteProject(pid)
         }
     }

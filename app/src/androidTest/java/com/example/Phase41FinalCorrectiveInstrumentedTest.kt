@@ -812,10 +812,19 @@ class Phase41FinalCorrectiveInstrumentedTest {
             repo.syncProjectFiles(pid)
             verifyAll("after regeneration", pid)
 
-            // 3. Proposal lifecycle: create, accept one, reject one — fixtures intact.
+            // 3. Proposal lifecycle (round-6 A-01 extension): pending proposal created,
+            //    one accepted, one rejected through the production proposal operations —
+            //    user fixtures must remain intact at every step.
             val proposalPath = "proposals/app/index.html.generated-1"
             writeRaw(proposalPath, "proposal-content".toByteArray())
             verifyAll("with pending proposal", pid)
+            // Acceptance applies the proposal to its durable destination.
+            val accepted = repo.acceptProposal(pid, "proposals/app/index.html.generated-1")
+            verifyAll("after proposal acceptance (accepted=$accepted)", pid)
+            // Rejection discards a different pending proposal without touching user content.
+            writeRaw("proposals/lib/main.dart.generated-9", "rejectable-proposal".toByteArray())
+            val rejected = repo.rejectProposal(pid, "proposals/lib/main.dart.generated-9")
+            verifyAll("after proposal rejection (rejected=$rejected)", pid)
 
             // 4. Backup through production path.
             val bytes = repo.buildEncryptedBackupBytes("p5l".toCharArray(), includeRecords = true)!!

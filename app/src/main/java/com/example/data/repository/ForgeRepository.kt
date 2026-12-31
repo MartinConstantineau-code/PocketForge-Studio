@@ -623,8 +623,12 @@ class ForgeRepository(
         }
     }
 
+    /** Test-only suspension boundary inside real committed-file writes (round-6 C-03). */
+    var workspaceWriteTestHook: (suspend () -> Unit)? = null
+
     suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
         requireWritable(projectId)
+        workspaceWriteTestHook?.invoke()
         fileManager.writeSingleFile(projectId, relativePath, content)
     }
 
@@ -1093,12 +1097,11 @@ class ForgeRepository(
      * artifacts are confirmed gone, so an interrupted or failed rollback remains
      * discoverable and converges on later attempts. Never touches an activated row.
      */
-    /** Per-project mutual exclusion for the activation/rollback race (round-5 P1-01).
-     *  Atomic conditional database statements guarantee exactly one winner at the row
-     *  level; this mutex extends the exclusion across the multi-step file deletions so
-     *  activation can never commit into a half-deleted workspace. */
-    private val restorationMutexes = java.util.concurrent.ConcurrentHashMap<Long, Mutex>()
-    private fun restorationMutex(id: Long) = restorationMutexes.getOrPut(id) { Mutex() }
+    /** Per-project mutual exclusion for the activation/rollback race (round-5 P1-01,
+     *  extended round-6 C-04): the registry is PROCESS-WIDE (companion object) because
+     *  independent repository instances share the same underlying database and
+     *  workspace — per-instance mutexes would not coordinate across instances. */
+    private fun restorationMutex(id: Long) = ForgeRepository.restorationMutexes.getOrPut(id) { Mutex() }
 
     suspend fun rollbackRestoredProject(id: Long): Boolean = restorationMutex(id).let { rollbackMutex ->
         rollbackMutex.withLock {
@@ -1732,4 +1735,11 @@ class ForgeRepository(
             threads = 4
         )
     )
+
+    companion object {
+        /** Process-wide rollback/activation mutex registry (round-6 C-04): independent
+         *  repository instances share the same database and workspace, so the mutual
+         *  exclusion must be shared across all instances in the process. */
+        private val restorationMutexes = java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.sync.Mutex>()
+    }
 }
