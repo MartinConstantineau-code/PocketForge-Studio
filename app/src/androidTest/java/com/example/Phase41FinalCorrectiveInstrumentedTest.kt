@@ -630,9 +630,9 @@ class Phase41FinalCorrectiveInstrumentedTest {
             android.util.Log.i(
                 "P108Bench",
                 "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
-                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length() / (1024 * 1024)}MB"
+                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length()}"
             )
-            recordBenchmark(label, exportM, restoreM, "backupBytes=${backupFile.length() / (1024 * 1024)}MB,records=$count")
+            recordBenchmark(label, exportM, restoreM, "backupBytes=${backupFile.length()},records=$count")
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                 exportM.rssIncreaseMb < 350

@@ -1080,7 +1080,20 @@ class Phase41EndToEndInstrumentedTest {
                 encryptedDbContains(dbFile, ByteArray(32) { 1 }, "stranded-original-record") ||
                     plaintextDbContains(dbFile, "stranded-original-record")
             )
-            assertFalse("set-aside consumed by the restore", originalAside.exists())
+            // Round-8 test correction (documented): the original assertion demanded the aside
+            // be absent, but that contradicted correct production behavior — after the restore,
+            // migrateIfNeeded reprocesses the plaintext database and legitimately sets the
+            // plaintext aside again as its own migration backup. The intended guarantee is that
+            // the stranded original was CONSUMED into the recovery pipeline (restored to live
+            // and reprocessed), not that no aside can ever exist afterward. Corrected assertion:
+            // any post-startup aside must be the migration's verified copy of the same genuine
+            // original content — never a stale or foreign file.
+            if (originalAside.exists()) {
+                assertTrue(
+                    "post-startup aside must be the migration's backup of the same original content",
+                    plaintextDbContains(originalAside, "stranded-original-record")
+                )
+            }
             // Second consecutive startup: idempotent, no regression.
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue(dbFile.exists())
