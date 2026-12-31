@@ -151,5 +151,61 @@ class TestParseLogcat(unittest.TestCase):
         self.assertTrue(all("records" in r or "1k" in r for r in rows))
 
 
+def mem_row(scenario, rows, peak_increase, revision=REV):
+    # Managed baseline 1,000,000 and peak baseline+increase; native/RSS values small
+    # but logically consistent. Uncompressed estimate 70 bytes/row as in the benchmark.
+    estimate = int(rows) * 70
+    baseline = 1000000
+    peak = baseline + int(peak_increase)
+    return (f"{scenario},{rows},12345,{estimate},{baseline},{peak},{peak_increase},{baseline},0,"
+            f"2000000,2100000,100000,2000000,0,"
+            f"200000000,201000000,1000000,200000000,0,100,"
+            f"{revision},emu64,35,x86_64,512,standard")
+
+
+def complete_memory_rows():
+    return [
+        mem_row("streaming-export", "1001", 100000),
+        mem_row("streaming-export", "10000", 120000),
+        mem_row("streaming-export", "100001", 150000),
+        mem_row("buffering-negative-control", "100001", 20000000),
+    ]
+
+
+class TestMemoryValidation(unittest.TestCase):
+    def validate_memory(self, rows, header=C.EXPECTED_MEMORY_HEADER, rev=REV):
+        return C.validate_memory_rows(header, rows, expected_revision=rev)
+
+    def test_complete_memory_matrix_valid(self):
+        valid, errors = self.validate_memory(complete_memory_rows())
+        self.assertEqual(len(valid), 4)
+        self.assertEqual(errors, [])
+
+    def test_missing_largest_memory_measurement_rejected(self):
+        rows = [r for r in complete_memory_rows() if not r.startswith("streaming-export,100001,")]
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("100001" in e for e in errors))
+
+    def test_negative_control_below_budget_rejected(self):
+        rows = complete_memory_rows()
+        rows[-1] = mem_row("buffering-negative-control", "100001", 100000)
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("sensitivity" in e or "negative control" in e for e in errors), errors)
+
+    def test_memory_revision_mismatch_rejected(self):
+        rows = complete_memory_rows()
+        rows[0] = mem_row("streaming-export", "1001", 100000, revision="stale999")
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("revision mismatch" in e for e in errors), errors)
+
+    def test_memory_peak_below_baseline_rejected(self):
+        bad = mem_row("streaming-export", "1001", 100000).split(",")
+        bad[5] = "900000"  # peak below baseline while increase claims otherwise
+        rows = complete_memory_rows()
+        rows[0] = ",".join(bad)
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("logical memory violation" in e for e in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

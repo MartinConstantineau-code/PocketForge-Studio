@@ -925,13 +925,17 @@ class ForgeRepository(
                 var activated = false
                 try {
                     maybeInjectFault("before_project_insertion")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_project_insertion")
                     newId = insertRestoredProject(entry)
                     maybeInjectFault("after_project_insertion")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_project_insertion")
                     // Durable lifecycle journal: recorded BEFORE any mutation so an
                     // interrupted restore is rolled back on next startup.
                     maybeInjectFault("before_journal_creation")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_journal_creation")
                     restoreJournal.beginRestore(newId!!, entry.name)
                     maybeInjectFault("after_journal_creation")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_journal_creation")
                     // Write files into the fresh workspace. No scaffold is generated:
                     // the workspace starts empty and receives exactly the backed-up files.
                     // Internal proposal files go through their dedicated restoration
@@ -977,7 +981,10 @@ class ForgeRepository(
                             }
                         }
                         fileIndex++
-                        if (fileIndex == workspacePaths.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
+                        if (fileIndex == workspacePaths.size / 2 + 1) {
+                            maybeInjectFault("midway_workspace_restoration")
+                            com.example.data.local.MutationTestCheckpoints.hit("midway_workspace_restoration")
+                        }
                     }
                     // P1-02: restore durable proposal destination metadata before activation —
                     // filenames alone are ambiguous when legitimate originals end in .generated-N.
@@ -1022,7 +1029,10 @@ class ForgeRepository(
                             // (hundreds of rows genuinely inserted inside the transaction).
                             val threshold = restoreFaultInjectionRowThreshold
                             com.example.data.local.UserSqlEngine.midwayRowFaultInjector = { rows ->
-                                if (rows >= threshold) throw InjectedRestoreFault("midway_database_restoration")
+                                if (rows >= threshold) {
+                                    com.example.data.local.MutationTestCheckpoints.hit("midway_database_restoration")
+                                    throw InjectedRestoreFault("midway_database_restoration")
+                                }
                             }
                         }
                         val stats = try {
@@ -1038,6 +1048,7 @@ class ForgeRepository(
                                 declaredRows += invArr.getJSONObject(i).getLong("rowCount")
                             }
                             maybeInjectFault("during_inventory_verification")
+                            com.example.data.local.MutationTestCheckpoints.hit("during_inventory_verification")
                             if (declaredRows != stats.rows) {
                                 throw java.io.IOException(
                                     "Record verification failed: backup declares $declaredRows rows, restored ${stats.rows}"
@@ -1049,6 +1060,7 @@ class ForgeRepository(
                         restoreLegacyRecordsIntoPreview(newId, entry.legacyRecords)
                     }
                     maybeInjectFault("before_activation")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_activation")
                     // Activation is the atomic commit point of the restoration lifecycle:
                     // the row becomes visible exactly once, and the restored counter
                     // increments only after that commit is durable.
@@ -1065,8 +1077,10 @@ class ForgeRepository(
                         restored++
                     }
                     maybeInjectFault("after_activation")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_activation")
                     restoreJournal.finish(newId!!)
                     maybeInjectFault("during_cleanup")
+                    com.example.data.local.MutationTestCheckpoints.hit("during_cleanup")
                 } catch (e: Exception) {
                     if (activated) {
                         // Post-activation failure: the project IS durably restored and

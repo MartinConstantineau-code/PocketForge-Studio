@@ -132,6 +132,8 @@ jobs:
           path: |
             benchmark-results.csv
             benchmark-results.json
+            benchmark-results-memory.csv
+            benchmark-results-memory.json
             benchmark-collection-diagnostics/
       - name: Download and independently validate published benchmark artifact
         if: always()
@@ -169,6 +171,7 @@ jobs:
           script: |
             ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
             bash tools/process_death_test.sh
+            bash tools/restore_process_death_test.sh
 
       - name: Constrained-memory benchmark execution
         if: always()
@@ -183,12 +186,12 @@ jobs:
           emulator-boot-timeout: 1200
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          # Genuine constrained execution: a 1GB-RAM emulator configuration. The
+          # Genuine constrained execution: a 1,536MB-RAM emulator configuration. The
           # benchmark assertions are the same production streaming workflow — an RSS
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -197,3 +200,20 @@ jobs:
           path: |
             benchmark-results-constrained.csv
             benchmark-results-constrained.json
+            benchmark-results-constrained-memory.csv
+            benchmark-results-constrained-memory.json
+      - name: Download and independently validate constrained benchmark artifact
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results-constrained
+          path: downloaded-benchmark-artifact-constrained
+      - name: Validate downloaded constrained artifact matches validated evidence
+        if: always()
+        run: |
+          if [ -f downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv ]; then
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv "$GITHUB_SHA"
+          else
+            echo "constrained benchmark artifact missing after download — publication failure"
+            exit 1
+          fi

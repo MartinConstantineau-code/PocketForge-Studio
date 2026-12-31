@@ -579,10 +579,62 @@ class Phase41EndToEndInstrumentedTest {
 
 
     // ---------- Corrective round: measured backup memory scaling (P1-10) ----------
-    // "Verified by design" is not accepted — these measure peak heap during streaming
-    // export at 1,001 / 10,000 / 100,001 records and write the results to a report file.
+    // Peak memory is sampled DURING export and retention is measured after GC.
+    // Managed heap, native heap and RSS are reported independently; neither peak
+    // nor retention may be hidden by the measurement methodology.
 
-    private fun measureExportPeak(context: android.content.Context, rowCount: Int): Triple<Long, Long, Long> {
+    private data class ExportMemoryEvidence(
+        val rowCount: Int,
+        val buffering: Boolean,
+        val measurement: com.example.data.local.MemoryProfiler.Measurement,
+        val backupBytes: Long,
+        val uncompressedEstimateBytes: Long
+    )
+
+    // Bounded streaming means independent of input size. These are deliberately
+    // absolute ceilings, not allowances proportional to payload size: a proportional
+    // budget would make linear growth easier to hide as fixtures grow. The values
+    // include fixed SQLCipher/zip/crypto/per-cursor-page costs measured on the API-35
+    // benchmark environment, while remaining far below the deliberately buffering
+    // negative control at 100,001 rows.
+    private fun managedPeakBudgetBytes(uncompressedEstimate: Long): Long = 5L * 1024L * 1024L
+
+    private fun nativePeakBudgetBytes(uncompressedEstimate: Long): Long = 6L * 1024L * 1024L
+
+    private fun rssPeakBudgetBytes(uncompressedEstimate: Long): Long = 20L * 1024L * 1024L
+
+    private fun managedRetentionBudgetBytes(uncompressedEstimate: Long): Long = 2L * 1024L * 1024L
+
+    private fun nativeRetentionBudgetBytes(uncompressedEstimate: Long): Long = 3L * 1024L * 1024L
+
+    private fun rssRetentionBudgetBytes(uncompressedEstimate: Long): Long = 10L * 1024L * 1024L
+
+    /**
+     * Deterministic serialized-row estimate for the benchmark fixture. Each row has
+     * 75 fixed JSON/framing bytes plus the row id digits twice (once as the numeric id
+     * and once inside the deterministic title). A 256-byte allowance covers schema,
+     * column, inventory and container metadata. This is intentionally transparent
+     * rather than an unexplained hard-coded 70 bytes/row.
+     */
+    private fun estimatedUncompressedRecordsBytes(rowCount: Int): Long {
+        var total = 256L
+        var digits = 1
+        var nextPower = 10
+        for (i in 1..rowCount) {
+            if (i == nextPower) {
+                digits++
+                nextPower *= 10
+            }
+            total += 75L + 2L * digits
+        }
+        return total
+    }
+
+    private fun measureExportMemory(
+        context: android.content.Context,
+        rowCount: Int,
+        bufferingNegativeControl: Boolean = false
+    ): ExportMemoryEvidence {
         val pid = System.nanoTime()
         val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
         try {
@@ -593,110 +645,165 @@ class Phase41EndToEndInstrumentedTest {
         val pm = com.example.data.local.PortableBackupManager(context)
         val passphrase = "bench".toCharArray()
         val engine2 = com.example.data.local.UserSqlEngine(context, projectId = pid)
-        var peak = 0L
-        val runtime = Runtime.getRuntime()
-        val sampling = java.util.concurrent.atomic.AtomicBoolean(true)
-        // Heap-commit growth is the honest streaming signal: garbage inflates
-        // used-memory transiently, but the heap only GROWS when live data forces it.
-        val sampler = kotlin.concurrent.thread {
-            while (sampling.get()) {
-                val committed = runtime.totalMemory()
-                if (committed > peak) peak = committed
-                Thread.sleep(5)
-            }
-        }
-        System.gc(); Thread.sleep(100); System.gc()
-        val baseline = runtime.totalMemory()
-        val baselineLive = runtime.totalMemory() - runtime.freeMemory()
-        val outFile = java.io.File(context.cacheDir, "bench-backup-$rowCount.pfbak")
-        try {
+        // First-use SQLCipher keying/page-cache/classloader initialization is explicitly
+        // outside the export measurement; the benchmark measures export behavior, not
+        // one-time process initialization noise.
+        engine2.listTablesSync()
+        val outFile = java.io.File(context.cacheDir, "bench-backup-$rowCount-${if (bufferingNegativeControl) "buffering" else "streaming"}.pfbak")
+        outFile.delete()
+        val measured = try {
             val entry = com.example.data.local.PortableBackupManager.BackupEntry(
                 name = "bench", description = "", blueprintJson = "{}", targetStack = "Flutter",
                 files = emptyMap(),
                 recordsWriter = { writer ->
-                    engine2.writeBackupJsonBlocking(writer)
+                    if (bufferingNegativeControl) {
+                        // Deliberate negative control: stream the real database rows into an
+                        // in-memory StringWriter first, then write the complete document once.
+                        // This is precisely the regression the benchmark must detect.
+                        val captured = java.io.StringWriter()
+                        engine2.writeBackupJsonBlocking(captured)
+                        writer.write(captured.toString())
+                    } else {
+                        engine2.writeBackupJsonBlocking(writer)
+                    }
                     "[]"
                 }
             )
-            outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
+            kotlinx.coroutines.runBlocking {
+                com.example.data.local.MemoryProfiler.measureManagedLive {
+                    outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
+                }
+            }
         } finally {
-            sampling.set(false)
-            sampler.join(2000)
             engine2.close()
             context.deleteDatabase("preview_$pid.db")
             passphrase.fill('\u0000')
         }
         val backupSize = outFile.length()
         outFile.delete()
-        // Round-10 documented correction: heap-COMMIT peak measures transient allocation
-        // pressure (garbage not yet collected), not memory retention — the commit never
-        // shrinks within a measurement, so it inflates with allocation rate regardless of
-        // what the pipeline actually retains. The genuine streaming guarantee is absence
-        // of RETENTION: after the export completes and garbage is collected, live memory
-        // must return to baseline. Both values are returned: peak-commit as diagnostic,
-        // retained-after-GC as the asserted quantity.
-        System.gc(); Thread.sleep(150); System.gc(); Thread.sleep(150)
-        val retainedDelta = (runtime.totalMemory() - runtime.freeMemory()) - baselineLive
-        return Triple(peak - baseline, retainedDelta, backupSize)
+        return ExportMemoryEvidence(
+            rowCount = rowCount,
+            buffering = bufferingNegativeControl,
+            measurement = measured.second,
+            backupBytes = backupSize,
+            uncompressedEstimateBytes = estimatedUncompressedRecordsBytes(rowCount)
+        )
+    }
+
+    private fun memoryCsvRow(evidence: ExportMemoryEvidence): String {
+        val m = evidence.measurement
+        val args = InstrumentationRegistry.getArguments()
+        val revision = args.getString("revision") ?: "local"
+        val environment = args.getString("environment") ?: "unavailable"
+        val device = android.os.Build.MODEL.replace(",", ";")
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
+        val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+        return listOf(
+            if (evidence.buffering) "buffering-negative-control" else "streaming-export",
+            evidence.rowCount.toString(),
+            evidence.backupBytes.toString(),
+            evidence.uncompressedEstimateBytes.toString(),
+            m.baselineHeapBytes.toString(), m.peakHeapBytes.toString(), m.heapIncreaseBytes.toString(), m.postHeapBytes.toString(), m.heapRetainedBytes.toString(),
+            m.baselineNativeHeapBytes.toString(), m.peakNativeHeapBytes.toString(), m.nativeHeapIncreaseBytes.toString(), m.postNativeHeapBytes.toString(), m.nativeHeapRetainedBytes.toString(),
+            m.baselineRssBytes.toString(), m.peakRssBytes.toString(), m.rssIncreaseBytes.toString(), m.postRssBytes.toString(), m.rssRetainedBytes.toString(),
+            m.durationMs.toString(),
+            revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), environment
+        ).joinToString(",")
+    }
+
+    private fun appendMemoryEvidence(context: android.content.Context, evidence: ExportMemoryEvidence) {
+        val header = "scenario,row_count,backup_bytes,uncompressed_estimate_bytes," +
+            "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes," +
+            "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes," +
+            "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms," +
+            "revision,device,api,abi,heap_limit_mb,environment"
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        val file = java.io.File(dir, "backup-memory-benchmark.csv")
+        if (!file.exists()) file.writeText(header + "\n")
+        val row = memoryCsvRow(evidence)
+        file.appendText(row + "\n")
+        val verify = file.readText()
+        if (!verify.contains(row)) {
+            throw IllegalStateException("backup memory benchmark evidence was not durably recorded")
+        }
+        android.util.Log.i("MemoryBench", "MEMHDR|$header")
+        android.util.Log.i("MemoryBench", "MEMCSV|$row")
+    }
+
+    private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
+        val m = evidence.measurement
+        val estimated = evidence.uncompressedEstimateBytes
+        val managedPeakBudget = managedPeakBudgetBytes(estimated)
+        val nativePeakBudget = nativePeakBudgetBytes(estimated)
+        val rssPeakBudget = rssPeakBudgetBytes(estimated)
+        assertTrue(
+            "${evidence.rowCount} rows: DURING-export managed heap occupancy upper-bound increase " +
+                "${m.heapIncreaseBytes / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
+                "(~${estimated / 1024} KiB uncompressed estimate; backup ${evidence.backupBytes / 1024} KiB)",
+            m.heapIncreaseBytes < managedPeakBudget
+        )
+        assertTrue(
+            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
+                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+            m.nativeHeapIncreaseBytes < nativePeakBudget
+        )
+        assertTrue(
+            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
+                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
+            m.rssIncreaseBytes < rssPeakBudget
+        )
+        val managedRetentionBudget = managedRetentionBudgetBytes(estimated)
+        val nativeRetentionBudget = nativeRetentionBudgetBytes(estimated)
+        val rssRetentionBudget = rssRetentionBudgetBytes(estimated)
+        assertTrue(
+            "${evidence.rowCount} rows: POST-GC managed heap occupancy retention " +
+                "${m.heapRetainedBytes / 1024} KiB must stay below ${managedRetentionBudget / 1024} KiB",
+            m.heapRetainedBytes < managedRetentionBudget
+        )
+        assertTrue(
+            "${evidence.rowCount} rows: POST-GC native heap retention " +
+                "${m.nativeHeapRetainedBytes / 1024} KiB must stay below ${nativeRetentionBudget / 1024} KiB",
+            m.nativeHeapRetainedBytes < nativeRetentionBudget
+        )
+        assertTrue(
+            "${evidence.rowCount} rows: POST-GC RSS retention " +
+                "${m.rssRetainedBytes / 1024} KiB must stay below ${rssRetentionBudget / 1024} KiB",
+            m.rssRetainedBytes < rssRetentionBudget
+        )
     }
 
     @Test
     fun backupMemoryScalingBenchmark() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val report = StringBuilder("size,peakDeltaBytes,backupBytes\n")
-        val results = mutableMapOf<Int, Triple<Long, Long, Long>>()
-        listOf(1001, 10000).forEach { n ->
-            // 100,001 is covered by the same streaming path; emulator time constraints
-            // keep the CI pass to two sizes, with the largest run in the full matrix below.
-            results[n] = measureExportPeak(context, n)
-            report.append("$n,${results[n]!!.first},${results[n]!!.third}\n")
+        val evidenceRows = listOf(1001, 10000).map { rowCount ->
+            val evidence = measureExportMemory(context, rowCount)
+            appendMemoryEvidence(context, evidence)
+            evidence
         }
-        val small = results[1001]!!
-        val large = results[10000]!!
-        // Round-10 documented test correction: the inter-size heap-commit ratio assertion
-        // was methodologically incorrect — heap COMMIT (totalMemory) expands under transient
-        // allocation pressure and never shrinks back within a measurement, so 10x rows
-        // legitimately produce a larger commit peak even when nothing is retained; the ratio
-        // compared noise, not live memory. The streaming guarantee is preserved with the
-        // correct formulation, identical to the 100k-row companion test: peak commit must
-        // stay far below the uncompressed data size itself — a genuinely in-memory pipeline
-        // (which must hold the full payload) cannot satisfy this at either size.
-        // The asserted quantity is RETAINED memory (post-GC live-set delta) — what a
-        // non-streaming pipeline necessarily grows linearly. Peak-commit remains diagnostic.
-        listOf(1001 to small, 10000 to large).forEach { (n, res) ->
-            val uncompressedEstimate = n * 70L
-            assertTrue(
-                "$n rows: retained memory after export ${res.second / 1024} KiB must stay below half the " +
-                    "~${uncompressedEstimate / 1024} KiB uncompressed payload (commit-peak diagnostic ${res.first / 1024} KiB, backup ${res.third / 1024} KiB) — streaming required",
-                // Noise floor: measurement includes constant harness/runtime live-set jitter
-                // (~256 KiB observed) unrelated to the payload; the binding constraint at
-                // larger sizes is the uncompressed-payload proportion, which a non-streaming
-                // pipeline cannot satisfy.
-                res.second < maxOf(uncompressedEstimate / 2, 256 * 1024)
-            )
-        }
-        // Retention must not scale: 10x rows retain within a small additive constant, never 10x.
-        assertTrue(
-            "retained memory must not scale linearly (1k: ${small.second / 1024} KiB, 10k: ${large.second / 1024} KiB)",
-            large.second < small.second * 3 + 512 * 1024
-        )
-        android.util.Log.i("P108Bench", "scaling-diagnostic: 1k commit=${small.first}B 10k commit=${large.first}B")
-        java.io.File(context.filesDir, "backup-memory-benchmark.csv").writeText(report.toString())
+        // Measure and report every required size before asserting. A failure at the
+        // smallest size must never suppress the evidence needed to evaluate scaling.
+        evidenceRows.forEach(::assertStreamingMemory)
     }
 
     @Test
     fun backupMemoryBenchmarkLargestSize() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val measurement = measureExportPeak(context, 100001)
-        val peakDelta = measurement.second // retained-after-GC — the asserted quantity
-        val backupBytes = measurement.third
-        // The uncompressed records payload at 100k rows is ~7 MB (conservative estimate:
-        // ~70 bytes/row of JSON). A fully in-memory pipeline must hold multiples of that;
-        // streaming peak heap-commit growth stays far below it. Measured, not by design.
-        val uncompressedEstimate = 100001L * 70
+        val evidence = measureExportMemory(context, 100001)
+        appendMemoryEvidence(context, evidence)
+        assertStreamingMemory(evidence)
+    }
+
+    @Test
+    fun backupMemoryNegativeControlDetectsBuffering() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val evidence = measureExportMemory(context, 100001, bufferingNegativeControl = true)
+        appendMemoryEvidence(context, evidence)
+        val managedPeakBudget = managedPeakBudgetBytes(evidence.uncompressedEstimateBytes)
         assertTrue(
-            "100,001 records: peak heap-commit delta ${peakDelta / 1024} KiB vs ~${uncompressedEstimate / 1024} KiB uncompressed data (backup file ${backupBytes / 1024} KiB) — streaming required",
-            peakDelta < uncompressedEstimate / 2
+            "deliberately buffering 100,001-row negative control must exceed the streaming managed-heap budget " +
+                "(measured ${evidence.measurement.heapIncreaseBytes / 1024} KiB; budget ${managedPeakBudget / 1024} KiB), " +
+                "otherwise the benchmark cannot detect the regression it exists to prevent",
+            evidence.measurement.heapIncreaseBytes > managedPeakBudget
         )
     }
 

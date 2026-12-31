@@ -24,6 +24,14 @@ EXPECTED_HEADER = ("scenario,export_baseline_heap_bytes,export_peak_heap_bytes,e
                    "backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,"
                    "expected_outcome,actual_outcome,extra")
 APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv"
+MEM_APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/backup-memory-benchmark.csv"
+MEM_MARKER_ROW = "MEMCSV|"
+MEM_MARKER_HDR = "MEMHDR|"
+EXPECTED_MEMORY_HEADER = ("scenario,row_count,backup_bytes,uncompressed_estimate_bytes,"
+    "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes,"
+    "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes,"
+    "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms,"
+    "revision,device,api,abi,heap_limit_mb,environment")
 DIAG_DIR = "benchmark-collection-diagnostics"
 
 
@@ -46,6 +54,172 @@ def parse_logcat(text):
         if r is not None:
             rows.append(r)
     return header, rows
+
+
+def parse_memory_logcat(text):
+    header = None
+    rows = []
+    for line in text.splitlines():
+        h = extract_record(line, MEM_MARKER_HDR)
+        if h is not None and header is None:
+            header = h
+            continue
+        r = extract_record(line, MEM_MARKER_ROW)
+        if r is not None:
+            rows.append(r)
+    return header, rows
+
+
+# Must mirror Phase41RegressionInstrumentedTest exactly. These are absolute
+# bounded-streaming ceilings, deliberately not proportional to payload size.
+def memory_peak_budget(estimate):
+    return 5 * 1024 * 1024
+
+
+def memory_native_peak_budget(estimate):
+    return 6 * 1024 * 1024
+
+
+def memory_rss_peak_budget(estimate):
+    return 20 * 1024 * 1024
+
+
+def memory_managed_retention_budget(estimate):
+    return 2 * 1024 * 1024
+
+
+def memory_native_retention_budget(estimate):
+    return 3 * 1024 * 1024
+
+
+def memory_rss_retention_budget(estimate):
+    return 10 * 1024 * 1024
+
+
+def validate_memory_rows(header, rows, expected_revision=None):
+    """Validate dedicated during-export memory measurements.
+
+    The memory artifact is independently mandatory: post-GC retention alone cannot
+    prove bounded peak memory, and the buffering control must prove the budget detects
+    the regression it exists to prevent.
+    """
+    errors = []
+    if header is None:
+        errors.append("missing memory header record")
+        header = EXPECTED_MEMORY_HEADER
+    if header.strip() != EXPECTED_MEMORY_HEADER:
+        errors.append(f"unsupported memory schema: {header!r}")
+    names = EXPECTED_MEMORY_HEADER.split(",")
+    nfields = len(names)
+    valid = []
+    seen = {}
+    numeric_fields = [n for n in names if n not in ("scenario", "revision", "device", "abi", "environment")]
+    for raw in rows:
+        try:
+            fields = next(csv.reader(io.StringIO(raw)))
+        except csv.Error as e:
+            errors.append(f"malformed memory CSV record: {raw!r}: {e}")
+            continue
+        if len(fields) != nfields:
+            errors.append(f"truncated or overlong memory record ({len(fields)} fields): {raw!r}")
+            continue
+        rec = dict(zip(names, fields))
+        bad = False
+        for nf in numeric_fields:
+            try:
+                v = float(rec[nf])
+                if v != v:  # NaN
+                    raise ValueError("NaN")
+            except ValueError:
+                errors.append(f"invalid numerical memory field {nf} in {rec.get('scenario')!r}: {rec[nf]!r}")
+                bad = True
+                break
+        if bad:
+            continue
+        for base, peak in (
+            ("baseline_managed_heap_bytes", "peak_managed_heap_bytes"),
+            ("baseline_native_heap_bytes", "peak_native_heap_bytes"),
+            ("baseline_rss_bytes", "peak_rss_bytes"),
+        ):
+            if float(rec[peak]) < float(rec[base]):
+                errors.append(f"logical memory violation in {rec['scenario']!r}/{rec['row_count']}: {peak} below {base}")
+                bad = True
+                break
+        if bad:
+            continue
+        if expected_revision:
+            if rec["revision"] == "local":
+                errors.append(f"literal 'local' revision in memory record {rec['scenario']!r}/{rec['row_count']}")
+                continue
+            if rec["revision"] != expected_revision:
+                errors.append(f"memory revision mismatch in {rec['scenario']!r}/{rec['row_count']}: {rec['revision']} != {expected_revision}")
+                continue
+        if not rec["device"] or not rec["abi"] or rec["abi"] == "unknown":
+            errors.append(f"missing device/ABI memory metadata in {rec['scenario']!r}/{rec['row_count']}")
+            continue
+        key = (rec["scenario"], rec["row_count"])
+        if key in seen:
+            if seen[key] == raw:
+                continue
+            errors.append(f"conflicting duplicate memory measurement for {key!r}")
+            continue
+        seen[key] = raw
+        valid.append((fields, rec))
+
+    by_key = {(r["scenario"], r["row_count"]): r for _, r in valid}
+    for rows_required in ("1001", "10000", "100001"):
+        if ("streaming-export", rows_required) not in by_key:
+            errors.append(f"missing mandatory streaming-export memory measurement for {rows_required} rows")
+    control = by_key.get(("buffering-negative-control", "100001"))
+    if control is None:
+        errors.append("missing mandatory buffering negative-control memory measurement for 100001 rows")
+    else:
+        budget = memory_peak_budget(control["uncompressed_estimate_bytes"])
+        if float(control["peak_managed_heap_increase_bytes"]) <= budget:
+            errors.append("buffering negative control did not exceed the streaming managed-peak budget — benchmark sensitivity unproven")
+
+    for row_count in ("1001", "10000", "100001"):
+        streaming = by_key.get(("streaming-export", row_count))
+        if streaming is None:
+            continue
+        checks = (
+            ("peak_managed_heap_increase_bytes", memory_peak_budget, "managed-peak"),
+            ("peak_native_heap_increase_bytes", memory_native_peak_budget, "native-peak"),
+            ("peak_rss_increase_bytes", memory_rss_peak_budget, "rss-peak"),
+            ("managed_heap_retained_bytes", memory_managed_retention_budget, "managed-retention"),
+            ("native_heap_retained_bytes", memory_native_retention_budget, "native-retention"),
+            ("rss_retained_bytes", memory_rss_retention_budget, "rss-retention"),
+        )
+        for field, budget_fn, label in checks:
+            if float(streaming[field]) >= budget_fn(streaming["uncompressed_estimate_bytes"]):
+                errors.append(f"streaming {row_count}-row measurement violates its {label} budget")
+
+    small = by_key.get(("streaming-export", "1001"))
+    large = by_key.get(("streaming-export", "100001"))
+    if small is not None and large is not None:
+        # Scaling guard: fixed startup/page-cache costs may dominate the smallest
+        # fixture, but native/RSS peak growth across a 100x row-count increase must
+        # remain tightly bounded. Managed heap is reported but not used as the primary
+        # scaling proof because it includes GC-timing artifacts even in correct code.
+        native_limit = 2.0 * float(small["peak_native_heap_increase_bytes"]) + 1024 * 1024
+        rss_limit = 2.0 * float(small["peak_rss_increase_bytes"]) + 4 * 1024 * 1024
+        if float(large["peak_native_heap_increase_bytes"]) > native_limit:
+            errors.append("streaming native peak scales with row count beyond the bounded-export tolerance")
+        if float(large["peak_rss_increase_bytes"]) > rss_limit:
+            errors.append("streaming RSS peak scales with row count beyond the bounded-export tolerance")
+    return valid, errors
+
+
+def write_memory_artifacts(valid, out_csv, out_json):
+    fields_list = [f for f, _ in valid]
+    recs = [r for _, r in valid]
+    with open(out_csv, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(EXPECTED_MEMORY_HEADER.split(","))
+        w.writerows(fields_list)
+    with open(out_json, "w") as fh:
+        json.dump({"header": EXPECTED_MEMORY_HEADER.split(","), "measurements": recs}, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
 
 
 def validate_rows(header, rows, expected_revision=None):
@@ -258,6 +432,31 @@ def main():
         print(f"note: {len(errors)} malformed record(s) rejected:", file=sys.stderr)
         for e in errors[:10]:
             print(f"  - {e}", file=sys.stderr)
+
+    mem_header, mem_rows = parse_memory_logcat(logcat_text)
+    mem_channel = "logcat"
+    if not mem_rows:
+        pull = subprocess.run(["adb", "pull", MEM_APP_FILES, out_csv + ".memory.raw"],
+                              capture_output=True, text=True, timeout=120)
+        if pull.returncode == 0 and os.path.isfile(out_csv + ".memory.raw"):
+            with open(out_csv + ".memory.raw", newline="") as fh:
+                content = fh.read()
+            lines = content.splitlines()
+            if lines:
+                mem_header = lines[0]
+                mem_rows = [ln for ln in lines[1:] if ln.strip()]
+                mem_channel = "file"
+            os.remove(out_csv + ".memory.raw")
+    mem_valid, mem_errors = validate_memory_rows(mem_header, mem_rows, expected_revision)
+    mem_base = out_csv.rsplit(".csv", 1)[0] + "-memory"
+    if mem_errors or not mem_valid:
+        preserve_diagnostics(logcat_text, "memory evidence failure: " + "; ".join(mem_errors[:20]))
+        print("BENCHMARK EVIDENCE FAILURE: backup memory evidence missing or invalid", file=sys.stderr)
+        for e in mem_errors[:20]:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
+    write_memory_artifacts(mem_valid, mem_base + ".csv", mem_base + ".json")
+    print(f"collected {len(mem_valid)} backup memory records via {mem_channel} channel -> {mem_base}.csv + {mem_base}.json")
     return 0
 
 

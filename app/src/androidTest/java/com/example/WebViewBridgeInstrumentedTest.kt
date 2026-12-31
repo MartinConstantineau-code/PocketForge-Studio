@@ -453,6 +453,227 @@ class WebViewBridgeInstrumentedTest {
         }
     }
 
+    /**
+     * Round-10 concurrency completion matrix: overlapping operations across two live,
+     * independent WebView runtimes for every mutation kind and the principal collision
+     * combinations. Operation A is verifiably parked inside the durable persistence
+     * boundary before B is dispatched; final database state is then validated against
+     * the legal serialized outcomes. The test never assumes a scheduling order where
+     * the platform does not define one, but it rejects duplication, resurrection,
+     * impossible state, lost envelopes and incomplete operations.
+     */
+    @Test
+    fun concurrentOperationMatrixMaintainsStructuralExactlyOnceInvariants() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.nanoTime()
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        val holders = arrayOfNulls<WebView>(2)
+        try {
+            val ready = arrayOf(CountDownLatch(1), CountDownLatch(1))
+            for (instance in 0 until 2) {
+                val bridge = makeBridge(context, engine, pid)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val wv = WebView(context)
+                    holders[instance] = wv
+                    wv.settings.javaScriptEnabled = true
+                    wv.addJavascriptInterface(bridge, "ForgeLocal")
+                    wv.evaluateJavascript(persistenceJs + "\n'persistence-ready';") { ready[instance].countDown() }
+                }
+            }
+            assertTrue("both persistence runtimes must initialize", ready[0].await(20, TimeUnit.SECONDS) && ready[1].await(5, TimeUnit.SECONDS))
+
+            fun unwrap(value: String?): org.json.JSONObject {
+                assertNotNull("WebView operation returned no result", value)
+                return org.json.JSONObject(org.json.JSONArray("[" + value + "]").getString(0))
+            }
+
+            fun evalSync(instance: Int, js: String): org.json.JSONObject {
+                val latch = CountDownLatch(1)
+                val out = arrayOfNulls<String>(1)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    holders[instance]?.evaluateJavascript(js) { value -> out[0] = value; latch.countDown() }
+                }
+                assertTrue("WebView evaluation must complete", latch.await(20, TimeUnit.SECONDS))
+                return unwrap(out[0])
+            }
+
+            fun dispatch(instance: Int, js: String): Pair<CountDownLatch, Array<String?>> {
+                val latch = CountDownLatch(1)
+                val out = arrayOfNulls<String>(1)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    holders[instance]?.evaluateJavascript(js) { value -> out[0] = value; latch.countDown() }
+                }
+                return latch to out
+            }
+
+            fun rows(table: String): org.json.JSONArray = org.json.JSONArray(engine.queryTableRecordsJsonSync(table, 200))
+
+            fun rowId(table: String, title: String): Long {
+                val arr = rows(table)
+                for (i in 0 until arr.length()) {
+                    val r = arr.getJSONObject(i)
+                    if (r.getString("title") == title) return r.getString("id").toLong()
+                }
+                throw AssertionError("seed row '$title' missing in $table: $arr")
+            }
+
+            fun countTitle(arr: org.json.JSONArray, title: String): Int {
+                var count = 0
+                for (i in 0 until arr.length()) if (arr.getJSONObject(i).getString("title") == title) count++
+                return count
+            }
+
+            fun statusOf(arr: org.json.JSONArray, title: String): String? {
+                for (i in 0 until arr.length()) {
+                    val r = arr.getJSONObject(i)
+                    if (r.getString("title") == title) return r.getString("status")
+                }
+                return null
+            }
+
+            fun invocation(instance: Int, call: String): String =
+                "(function(){var res=window.__rt$instance.$call; return JSON.stringify({ok: res && res.ok === true, error: res && res.error || null, message: res && res.message || ''});})()"
+
+            fun initRuntime(instance: Int, table: String) {
+                val init = evalSync(instance, """
+                    (function() {
+                      window.__rt$instance = window.ForgePersistence.createRuntime({ table: "$table", storageKey: "$table" });
+                      window.__rt$instance.loadRecords();
+                      return JSON.stringify({ ready: true });
+                    })();
+                """.trimIndent())
+                assertTrue("runtime $instance must bind table $table", init.getBoolean("ready"))
+            }
+
+            fun runScenario(
+                index: Int,
+                seeds: List<Pair<String, String>>,
+                opA: (Map<String, Long>) -> String,
+                opB: (Map<String, Long>) -> String,
+                validate: (org.json.JSONArray, org.json.JSONObject, org.json.JSONObject) -> Unit
+            ) {
+                val table = "cmx$index"
+                val ids = mutableMapOf<String, Long>()
+                seeds.forEachIndexed { seedIndex, seed ->
+                    val seeded = engine.addRecordV3Sync(table, seed.first, "Gentle", seed.second, "cmx-seed-$index-$seedIndex")
+                    assertTrue("seed ${seed.first} in scenario $index must commit: ${seeded.message}", seeded.ok)
+                    ids[seed.first] = rowId(table, seed.first)
+                }
+                initRuntime(0, table)
+                initRuntime(1, table)
+                com.example.data.local.MutationTestCheckpoints.armPause("before_pending_persistence")
+                val (latchA, outA) = dispatch(0, invocation(0, opA(ids)))
+                val arrived = com.example.data.local.MutationTestCheckpoints.pauseArrived?.await(15, TimeUnit.SECONDS) == true
+                assertTrue("scenario $index operation A must verifiably enter the persistence boundary", arrived)
+                assertFalse("scenario $index operation A must remain in flight while parked", latchA.await(150, TimeUnit.MILLISECONDS))
+                val (latchB, outB) = dispatch(1, invocation(1, opB(ids)))
+                com.example.data.local.MutationTestCheckpoints.disarmPause()
+                assertTrue("scenario $index operation A must complete", latchA.await(20, TimeUnit.SECONDS))
+                assertTrue("scenario $index operation B must complete", latchB.await(20, TimeUnit.SECONDS))
+                val resultA = unwrap(outA[0])
+                val resultB = unwrap(outB[0])
+                // A genuine race may honestly report an uncertain outcome. Recovery is
+                // part of the production contract: reconciliation through each runtime
+                // must settle committed evidence exactly once or retry uncommitted work
+                // with its original identity before final state is judged.
+                evalSync(0, "(function(){window.__rt0.reconcilePendingOps(); return JSON.stringify({reconciled:true});})()")
+                evalSync(1, "(function(){window.__rt1.reconcilePendingOps(); return JSON.stringify({reconciled:true});})()")
+                validate(rows(table), resultA, resultB)
+                val pendingAfter = org.json.JSONArray(engine.listPendingOpsJson())
+                assertEquals(
+                    "scenario $index must settle every durable pending envelope after production reconciliation: $pendingAfter",
+                    0, pendingAfter.length()
+                )
+            }
+
+            // 1. Simultaneous distinct additions.
+            runScenario(1, emptyList(),
+                { "add('s1-a','Gentle','Open')" }, { "add('s1-b','Gentle','Open')" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(1, countTitle(arr, "s1-a")); assertEquals(1, countTitle(arr, "s1-b"))
+            }
+            // 2. Simultaneous identical visible content: independent identities both persist.
+            runScenario(2, emptyList(),
+                { "add('s2-same','Gentle','Open')" }, { "add('s2-same','Gentle','Open')" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(2, countTitle(arr, "s2-same"))
+            }
+            // 3. Two toggles of one record: both execute exactly once; net state returns to Open.
+            runScenario(3, listOf("s3-target" to "Open"),
+                { ids -> "toggle(${ids.getValue("s3-target")})" }, { ids -> "toggle(${ids.getValue("s3-target")})" }) { arr, a, b ->
+                assertTrue("both toggles must succeed: $a / $b", a.getBoolean("ok") && b.getBoolean("ok"))
+                assertEquals("Open", statusOf(arr, "s3-target"))
+            }
+            // 4. Toggles of distinct records both commit.
+            runScenario(4, listOf("s4-a" to "Open", "s4-b" to "Open"),
+                { ids -> "toggle(${ids.getValue("s4-a")})" }, { ids -> "toggle(${ids.getValue("s4-b")})" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals("Done", statusOf(arr, "s4-a")); assertEquals("Done", statusOf(arr, "s4-b"))
+            }
+            // 5. Two deletes of one row: exactly one can win; row is absent and never resurrected.
+            runScenario(5, listOf("s5-victim" to "Open"),
+                { ids -> "remove(${ids.getValue("s5-victim")})" }, { ids -> "remove(${ids.getValue("s5-victim")})" }) { arr, _, _ ->
+                // The seeded row was verified present before the race; its disappearance
+                // after reconciliation proves one delete committed. There is no legitimate
+                // final state in which both independent deletes can produce additional rows.
+                assertEquals(0, countTitle(arr, "s5-victim"))
+            }
+            // 6. Deletes of distinct rows both commit.
+            runScenario(6, listOf("s6-a" to "Open", "s6-b" to "Open"),
+                { ids -> "remove(${ids.getValue("s6-a")})" }, { ids -> "remove(${ids.getValue("s6-b")})" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(0, countTitle(arr, "s6-a")); assertEquals(0, countTitle(arr, "s6-b"))
+            }
+            // 7. Concurrent clear-completed operations: no resurrection, open rows preserved.
+            runScenario(7, listOf("s7-done" to "Done", "s7-open" to "Open"),
+                { "clearCompleted()" }, { "clearCompleted()" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(0, countTitle(arr, "s7-done")); assertEquals(1, countTitle(arr, "s7-open"))
+            }
+            // 8. Add racing clear-completed: an Open addition survives; prior Done row is removed.
+            runScenario(8, listOf("s8-done" to "Done"),
+                { "add('s8-new','Gentle','Open')" }, { "clearCompleted()" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(1, countTitle(arr, "s8-new")); assertEquals(0, countTitle(arr, "s8-done"))
+            }
+            // 9. Toggle racing clear-completed on one Done row: either legal serialization is
+            // accepted, but the row may never remain Done or become corrupted/duplicated.
+            runScenario(9, listOf("s9-victim" to "Done"),
+                { ids -> "toggle(${ids.getValue("s9-victim")})" }, { "clearCompleted()" }) { arr, _, _ ->
+                val count = countTitle(arr, "s9-victim")
+                assertTrue("toggle/clear race may only produce absent or one Open row", count == 0 || (count == 1 && statusOf(arr, "s9-victim") == "Open"))
+            }
+            // 10. Delete racing toggle on one Open row: delete always wins a legal serialization.
+            runScenario(10, listOf("s10-victim" to "Open"),
+                { ids -> "remove(${ids.getValue("s10-victim")})" }, { ids -> "toggle(${ids.getValue("s10-victim")})" }) { arr, a, _ ->
+                assertTrue("the delete operation itself must succeed", a.getBoolean("ok"))
+                assertEquals(0, countTitle(arr, "s10-victim"))
+            }
+            // 11. Delete and clear-completed on distinct rows both commit.
+            runScenario(11, listOf("s11-open" to "Open", "s11-done" to "Done"),
+                { ids -> "remove(${ids.getValue("s11-open")})" }, { "clearCompleted()" }) { arr, a, b ->
+                assertTrue(a.getBoolean("ok")); assertTrue(b.getBoolean("ok"))
+                assertEquals(0, countTitle(arr, "s11-open")); assertEquals(0, countTitle(arr, "s11-done"))
+            }
+            // 12. Delete and clear-completed on the same Done row: the row disappears exactly once.
+            runScenario(12, listOf("s12-victim" to "Done"),
+                { ids -> "remove(${ids.getValue("s12-victim")})" }, { "clearCompleted()" }) { arr, _, b ->
+                assertTrue("clear-completed must remain well-formed", b.getBoolean("ok"))
+                assertEquals(0, countTitle(arr, "s12-victim"))
+            }
+        } finally {
+            com.example.data.local.MutationTestCheckpoints.disarmPause()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                holders.forEach { wv ->
+                    wv?.removeJavascriptInterface("ForgeLocal")
+                    wv?.destroy()
+                }
+            }
+            engine.close()
+        }
+    }
+
     // ---------- Round 7 F-03 test C: repeated runtime creation ----------
 
     /**

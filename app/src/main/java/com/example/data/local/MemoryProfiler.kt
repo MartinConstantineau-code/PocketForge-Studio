@@ -3,12 +3,17 @@ package com.example.data.local
 /**
  * Peak working-memory measurement for backup/restore benchmarks (P1-08).
  *
- * Committed-heap snapshots (Runtime.totalMemory) under-report real pressure: they
- * miss native allocations and the moments between samples. This sampler polls both
- * the managed heap AND the process resident set size (VmRSS from /proc/self/status)
- * on a background thread for the duration of a measured operation, retaining the
- * peak of each. Benchmarks report baseline, peak increase and duration separately
- * for export, preview and restoration.
+ * The sampler records three different signals because no single Android memory
+ * value answers the streaming question:
+ * - managed occupied heap (Runtime total-free), an upper bound that can include not-yet-collected garbage;
+ * - native heap allocated bytes, which exposes CursorWindow/native allocations;
+ * - process VmRSS, which is noisy but captures total resident memory pressure.
+ *
+ * Peaks are sampled during the operation. Post-operation values are measured after
+ * a GC/settle delay so callers can distinguish transient occupancy from retention.
+ * The during-operation managed value remains an occupancy upper bound, not a precise
+ * live-object measurement; native heap and RSS are required corroborating evidence.
+ * Neither value is hidden: both are reported to benchmark evidence.
  */
 object MemoryProfiler {
 
@@ -17,18 +22,55 @@ object MemoryProfiler {
         val peakHeapBytes: Long,
         val baselineRssBytes: Long,
         val peakRssBytes: Long,
-        val durationMs: Long
+        val durationMs: Long,
+        val postHeapBytes: Long = 0L,
+        val baselineNativeHeapBytes: Long = 0L,
+        val peakNativeHeapBytes: Long = 0L,
+        val postNativeHeapBytes: Long = 0L,
+        val postRssBytes: Long = 0L
     ) {
         val heapIncreaseBytes: Long get() = peakHeapBytes - baselineHeapBytes
         val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
+        val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
+        val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
+        val nativeHeapRetainedBytes: Long get() = postNativeHeapBytes - baselineNativeHeapBytes
+        val rssRetainedBytes: Long get() = postRssBytes - baselineRssBytes
         val heapIncreaseMb: Long get() = heapIncreaseBytes / (1024 * 1024)
         val rssIncreaseMb: Long get() = rssIncreaseBytes / (1024 * 1024)
+        val nativeHeapIncreaseMb: Long get() = nativeHeapIncreaseBytes / (1024 * 1024)
     }
 
+    // Reused by the sampler thread so /proc measurement does not itself become the
+    // dominant managed allocation source inside the measured operation.
+    private val rssBuffer = object : ThreadLocal<ByteArray>() {
+        override fun initialValue(): ByteArray = ByteArray(4096)
+    }
+
+    private val rssMarker = byteArrayOf('V'.code.toByte(), 'm'.code.toByte(), 'R'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), ':'.code.toByte())
+
     private fun rssBytes(): Long = runCatching {
-        java.io.File("/proc/self/status").readLines()
-            .firstOrNull { it.startsWith("VmRSS:") }
-            ?.replace(Regex("[^0-9]"), "")?.toLong()?.times(1024) ?: 0L
+        val buf = rssBuffer.get()
+        val n = java.io.RandomAccessFile("/proc/self/status", "r").use { it.read(buf) }
+        if (n <= 0) return@runCatching 0L
+        val marker = rssMarker
+        var i = 0
+        while (i + marker.size < n) {
+            var matches = true
+            for (j in marker.indices) if (buf[i + j] != marker[j]) { matches = false; break }
+            if (matches) break
+            i++
+        }
+        if (i + marker.size >= n) return@runCatching 0L
+        i += marker.size
+        while (i < n && (buf[i] == ' '.code.toByte() || buf[i] == '\t'.code.toByte())) i++
+        var value = 0L
+        var seen = false
+        while (i < n && buf[i] >= '0'.code.toByte() && buf[i] <= '9'.code.toByte()) {
+            value = value * 10 + (buf[i] - '0'.code.toByte())
+            seen = true
+            i++
+        }
+        if (seen) value * 1024 else 0L
     }.getOrDefault(0L)
 
     private fun heapBytes(): Long {
@@ -36,34 +78,81 @@ object MemoryProfiler {
         return rt.totalMemory() - rt.freeMemory()
     }
 
-    /** Measure peak memory pressure of [block] with 25 ms sampling. */
-    suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> {
-        System.gc()
-        Thread.sleep(50)
+    private fun nativeHeapBytes(): Long = runCatching {
+        android.os.Debug.getNativeHeapAllocatedSize()
+    }.getOrDefault(0L)
+
+    private fun settleGc() {
+        repeat(2) {
+            System.gc()
+            Thread.sleep(75)
+        }
+    }
+
+    /**
+     * Measure peak memory pressure of [block]. Ten-millisecond sampling is a
+     * reproducibility trade-off: fine enough to catch sustained streaming peaks,
+     * coarse enough that /proc reads do not dominate the operation being measured.
+     */
+    suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
+        measureInternal(periodicManagedGc = false, block)
+
+    /**
+     * Measure with periodic managed GC during the operation. Android heap occupancy
+     * otherwise mixes live objects with not-yet-collected garbage, making allocation
+     * rate look like memory growth. This variant is used only by the backup streaming
+     * benchmark where the managed-live/native distinction is part of the acceptance
+     * methodology; existing benchmark callers retain the unmodified measurement path.
+     */
+    suspend fun <T> measureManagedLive(block: suspend () -> T): Pair<T, Measurement> =
+        measureInternal(periodicManagedGc = true, block)
+
+    private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
+        settleGc()
         val baselineHeap = heapBytes()
+        val baselineNativeHeap = nativeHeapBytes()
         val baselineRss = rssBytes()
         val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
+        val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(baselineNativeHeap)
         val peakRss = java.util.concurrent.atomic.AtomicLong(baselineRss)
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
         val sampler = Thread {
+            var nextGcAt = System.currentTimeMillis() + 100
             while (running.get()) {
+                if (periodicManagedGc && System.currentTimeMillis() >= nextGcAt) {
+                    System.gc()
+                    nextGcAt = System.currentTimeMillis() + 100
+                }
                 peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
                 peakRss.updateAndGet { maxOf(it, rssBytes()) }
-                Thread.sleep(25)
+                Thread.sleep(10)
             }
         }
         sampler.isDaemon = true
         val start = System.currentTimeMillis()
         sampler.start()
+        val result: T
+        val duration: Long
         try {
-            val result = block()
-            val duration = System.currentTimeMillis() - start
-            return result to Measurement(
-                baselineHeap, peakHeap.get(), baselineRss, peakRss.get(), duration
-            )
+            result = block()
+            duration = System.currentTimeMillis() - start
         } finally {
             running.set(false)
-            sampler.join(200)
+            sampler.join(300)
         }
+        settleGc()
+        return result to Measurement(
+            baselineHeapBytes = baselineHeap,
+            peakHeapBytes = peakHeap.get(),
+            baselineRssBytes = baselineRss,
+            peakRssBytes = peakRss.get(),
+            durationMs = duration,
+            postHeapBytes = heapBytes(),
+            baselineNativeHeapBytes = baselineNativeHeap,
+            peakNativeHeapBytes = peakNativeHeap.get(),
+            postNativeHeapBytes = nativeHeapBytes(),
+            postRssBytes = rssBytes()
+        )
     }
 }

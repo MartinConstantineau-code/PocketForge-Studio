@@ -43,7 +43,10 @@ data class SqlOpResult(
         val obj = org.json.JSONObject()
         obj.put("ok", ok)
         if (id >= 0) obj.put("id", id)
-        if (affected > 0) obj.put("affected", affected)
+        // Zero is a meaningful affected-row count for idempotent maintenance operations
+        // such as a second concurrent clear-completed. Omitting zero makes a successful
+        // acknowledgement structurally indistinguishable from an uncertain outcome.
+        if (ok) obj.put("affected", affected)
         if (status.isNotBlank()) obj.put("status", status)
         if (!ok) {
             obj.put("error", error.name.lowercase())
@@ -72,6 +75,10 @@ data class SqlOpResult(
                 name.contains("SQLiteFull") || "sqlite_full" in msg || "database or disk is full" in msg ||
                     "no space left" in msg || "out of memory" in msg -> SqlOpError.STORAGE
                 name.startsWith("SQLite") || name.contains("SQLException") -> SqlOpError.DATABASE
+                // A missing row is an authoritative negative database outcome, not an
+                // unknown commit state. Without this classification, racing deletes can
+                // never settle their recovery envelope even though nothing committed.
+                "record not found" in msg || "no matching record" in msg -> SqlOpError.DATABASE
                 else -> SqlOpError.UNKNOWN
             }
         }
@@ -1075,7 +1082,7 @@ class UserSqlEngine(
     fun deleteRecordV3Sync(tableName: String, id: Long, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            executeIdempotent(opId, tableName, "delete", listOf<Any?>(tableName, id), { affected ->
+            val json = executeIdempotent(opId, tableName, "delete", listOf<Any?>(tableName, id), { affected ->
                 SqlOpResult(ok = true, affected = affected as Int).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -1085,7 +1092,12 @@ class UserSqlEngine(
                 if (affected == 0) throw IllegalArgumentException("Record not found")
                 affected
             }
-            SqlOpResult(ok = true)
+            val obj = org.json.JSONObject(json)
+            // The structured acknowledgement must carry the affected-row count the
+            // JavaScript protocol requires. Omitting it makes even a committed delete
+            // indistinguishable from an uncertain outcome and needlessly preserves
+            // recovery envelopes.
+            SqlOpResult(ok = true, affected = obj.optInt("affected"))
         } catch (e: Exception) {
             SqlOpResult.failure(SqlOpResult.classify(e), e.message ?: "")
         }
@@ -1196,33 +1208,67 @@ class UserSqlEngine(
                     json.name("rows").beginArray()
                     try {
                         val quoted = "\"" + table.replace("\"", "\"\"") + "\""
-                        // WITHOUT ROWID tables have no rowid to order by; ordering is a
-                        // determinism nicety, never a correctness requirement.
-                        val orderByRowid = ddl?.contains("WITHOUT ROWID") != true
-                        val selectSql = if (orderByRowid) "SELECT * FROM $quoted ORDER BY rowid" else "SELECT * FROM $quoted"
-                        db.rawQuery(selectSql, null).use { cursor ->
-                            val colCount = cursor.columnCount
-                            while (cursor.moveToNext()) {
-                                rowCount++
-                            UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
-                                json.beginArray()
-                                for (i in 0 until colCount) {
-                                    when (cursor.getType(i)) {
-                                        android.database.Cursor.FIELD_TYPE_NULL -> json.nullValue()
-                                        android.database.Cursor.FIELD_TYPE_INTEGER -> json.value(cursor.getLong(i))
-                                        android.database.Cursor.FIELD_TYPE_FLOAT -> json.value(cursor.getDouble(i))
-                                        android.database.Cursor.FIELD_TYPE_BLOB -> {
-                                            json.beginObject()
-                                            json.name("$"+"blob").value(
-                                                android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP)
-                                            )
-                                            json.endObject()
-                                        }
-                                        else -> json.value(cursor.getString(i))
+                        // Rowid-keyset pagination keeps only one bounded batch in the SQLCipher
+                        // cursor window. A single long-lived cursor makes native memory grow
+                        // with result-set size on sqlcipher-android even though the Java loop
+                        // itself is streaming. WITHOUT ROWID tables and exotic tables that
+                        // shadow every SQLite rowid alias retain the compatibility scan below.
+                        val isRowidTable = ddl?.contains("WITHOUT ROWID") != true
+                        val rowidAlias = if (isRowidTable) {
+                            listOf("rowid", "_rowid_", "oid").firstOrNull { alias ->
+                                columns.none { it.equals(alias, ignoreCase = true) }
+                            }
+                        } else null
+
+                        fun writeRow(cursor: android.database.Cursor, columnOffset: Int) {
+                            json.beginArray()
+                            for (i in columnOffset until cursor.columnCount) {
+                                when (cursor.getType(i)) {
+                                    android.database.Cursor.FIELD_TYPE_NULL -> json.nullValue()
+                                    android.database.Cursor.FIELD_TYPE_INTEGER -> json.value(cursor.getLong(i))
+                                    android.database.Cursor.FIELD_TYPE_FLOAT -> json.value(cursor.getDouble(i))
+                                    android.database.Cursor.FIELD_TYPE_BLOB -> {
+                                        json.beginObject()
+                                        json.name("$"+"blob").value(
+                                            android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP)
+                                        )
+                                        json.endObject()
+                                    }
+                                    else -> json.value(cursor.getString(i))
+                                }
+                            }
+                            json.endArray()
+                        }
+
+                        if (rowidAlias != null) {
+                            val quotedAlias = "\"" + rowidAlias + "\""
+                            val batchSize = 500
+                            var lastRowid: Long? = null
+                            while (true) {
+                                val where = if (lastRowid == null) "" else " WHERE $quotedAlias > ?"
+                                val args = if (lastRowid == null) null else arrayOf(lastRowid.toString())
+                                val pageSql = "SELECT $quotedAlias, * FROM $quoted$where ORDER BY $quotedAlias LIMIT $batchSize"
+                                var pageRows = 0
+                                db.rawQuery(pageSql, args).use { cursor ->
+                                    while (cursor.moveToNext()) {
+                                        pageRows++
+                                        rowCount++
+                                        lastRowid = cursor.getLong(0)
+                                        UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
+                                        writeRow(cursor, 1)
+                                        if (rowCount % 500 == 0L) writer.flush()
                                     }
                                 }
-                                json.endArray()
-                                if (rowCount % 500 == 0L) writer.flush()
+                                if (pageRows < batchSize) break
+                            }
+                        } else {
+                            db.rawQuery("SELECT * FROM $quoted", null).use { cursor ->
+                                while (cursor.moveToNext()) {
+                                    rowCount++
+                                    UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
+                                    writeRow(cursor, 0)
+                                    if (rowCount % 500 == 0L) writer.flush()
+                                }
                             }
                         }
                     } catch (e: Exception) {
