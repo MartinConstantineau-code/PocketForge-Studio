@@ -871,6 +871,121 @@ class Phase41EndToEndInstrumentedTest {
         }
     }
 
+    // ---------- Round-7 F-02: ACTUAL startup sequence regression matrix ----------
+
+    /**
+     * Drives the real startup coordinator end-to-end. The pre-F-02 ordering destroyed
+     * recovery evidence inside migration processing before the recovery decision —
+     * these tests prove the corrected ordering through the production pathway, each
+     * with at least two consecutive startup attempts.
+     */
+    @Test
+    fun startupSequenceInterruptedActivationCompletesThroughCoordinator() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_startupcoord1.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val temp = java.io.File(dbFile.parentFile, dbName + ".migration-tmp")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        val originalAside = java.io.File(dbFile.parentFile, dbName + ".migrated-plaintext")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); originalAside.delete()
+            temp.writeBytes(ByteArray(100) { 7 })
+            stateFile.writeText("ACTIVATION_INTENT|" + System.currentTimeMillis())
+            // First startup: controlled recovery completes the interrupted activation.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue("validated destination must be live after coordinator startup", dbFile.exists())
+            assertFalse("temp consumed", temp.exists())
+            // Second consecutive startup: stable, no regression.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(dbFile.exists())
+        } finally {
+            dbFile.delete(); temp.delete(); stateFile.delete(); originalAside.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun startupSequenceAmbiguousEvidenceHaltsAndPreservesAcrossRestarts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_startupcoord2.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            backup.writeBytes(ByteArray(16) + "plaintext".toByteArray())
+            stateFile.writeText("GARBAGE-CORRUPTED")
+            // Two consecutive startup attempts: both must halt recovery-required, and
+            // the recovery material must survive BOTH — never destroyed by startup itself.
+            repeat(2) { attempt ->
+                var halted = false
+                try {
+                    com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+                } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                    halted = true
+                }
+                assertTrue("startup attempt $attempt must halt recovery-required", halted)
+                assertTrue("recovery material must survive startup attempt $attempt", backup.isFile)
+                assertFalse("no empty replacement may appear", dbFile.exists())
+            }
+        } finally {
+            dbFile.delete(); backup.delete(); stateFile.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun startupSequenceUnwindsPreActivationInterruption() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_startupcoord3.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        val originalAside = java.io.File(dbFile.parentFile, dbName + ".migrated-plaintext")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            // Activation never completed: original set aside, no validated destination,
+            // pre-activation evidence (IN_PROGRESS).
+            originalAside.writeBytes(ByteArray(64) { 3 })
+            stateFile.writeText("IN_PROGRESS|" + System.currentTimeMillis())
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue("original must be restored to live path", dbFile.exists())
+            assertFalse("set-aside consumed", originalAside.exists())
+            // Second startup stable.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(dbFile.exists())
+        } finally {
+            dbFile.delete(); stateFile.delete(); originalAside.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun startupSequenceFreshInstallAndIntentionalDeletionProceed() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_startupcoord4.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete(); marker.delete()
+            // Fresh install: two consecutive startups proceed without exception.
+            repeat(2) {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            }
+            // Intentional deletion with completion proof also proceeds.
+            backup.writeBytes(ByteArray(16) + "plaintext".toByteArray())
+            marker.writeText(System.currentTimeMillis().toString())
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+        } finally {
+            dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
     // ---------- Corrective round: Scenario A — disaster recovery with adversarial files ----------
 
     @Test

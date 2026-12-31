@@ -41,16 +41,31 @@ class ProcessDeathTest {
     private fun evaluateInWebView(context: android.content.Context, bridge: Any, script: String, timeoutSec: Long = 30): org.json.JSONObject {
         val latch = CountDownLatch(1)
         var resultJson: String? = null
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            val webView = android.webkit.WebView(context)
-            webView.settings.javaScriptEnabled = true
-            webView.addJavascriptInterface(bridge, "ForgeLocal")
-            webView.evaluateJavascript(script) { value ->
-                resultJson = value
-                latch.countDown()
+        // Round-7 F-03: the WebView is owned by this evaluation and deterministically
+        // destroyed afterward — unreleased WebViews accumulate renderer memory pressure
+        // across the suite and were the structural cause of renderer termination.
+        val holder = arrayOfNulls<android.webkit.WebView>(1)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val webView = android.webkit.WebView(context)
+                holder[0] = webView
+                webView.settings.javaScriptEnabled = true
+                webView.addJavascriptInterface(bridge, "ForgeLocal")
+                webView.evaluateJavascript(script) { value ->
+                    resultJson = value
+                    latch.countDown()
+                }
+            }
+            assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
+        } finally {
+            val wv = holder[0]
+            if (wv != null) {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    wv.removeJavascriptInterface("ForgeLocal")
+                    wv.destroy()
+                }
             }
         }
-        assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
         assertNotNull("WebView returned no result", resultJson)
         val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
         return org.json.JSONObject(unwrapped)

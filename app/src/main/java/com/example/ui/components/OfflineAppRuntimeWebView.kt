@@ -174,7 +174,8 @@ fun OfflineAppRuntimeWebView(
     allowParentScrollIntercept: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    androidx.compose.runtime.key(bridge.projectId) {
+    val rendererGeneration = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.key(bridge.projectId, rendererGeneration.intValue) {
         val injectedHtml = remember(htmlContent, darkTheme) {
             if (darkTheme && htmlContent.contains("<body>")) {
                 htmlContent.replaceFirst("<body>", "<body class=\"dark\">")
@@ -184,6 +185,7 @@ fun OfflineAppRuntimeWebView(
         }
 
         val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
 
         DisposableEffect(Unit) {
             onDispose {
@@ -224,6 +226,30 @@ fun OfflineAppRuntimeWebView(
                             request: WebResourceRequest?
                         ): Boolean {
                             // Block all external navigations inside offline generated apps
+                            return true
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
+                            // Round-7 F-03: explicit renderer termination handling with
+                            // diagnostics. Returning true means the application handles
+                            // the termination — the dead WebView must never be used again.
+                            val crashed = detail?.didCrash() == true
+                            val mem = Runtime.getRuntime()
+                            android.util.Log.w(
+                                "OfflineRuntime",
+                                "WebView renderer gone for project ${bridge.projectId}: " +
+                                    "crashed=$crashed pid=${android.os.Process.myPid()} " +
+                                    "heapUsedMb=${(mem.totalMemory() - mem.freeMemory()) / (1024 * 1024)} " +
+                                    "— recreating runtime; durable operations reconcile from encrypted storage"
+                            )
+                            view?.removeJavascriptInterface("ForgeLocal")
+                            view?.destroy()
+                            if (webViewHolder[0] === view) webViewHolder[0] = null
+                            // Trigger full recreation of the runtime WebView.
+                            rendererGeneration.intValue += 1
                             return true
                         }
                     }

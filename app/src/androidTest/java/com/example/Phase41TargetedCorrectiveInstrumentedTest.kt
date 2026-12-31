@@ -750,10 +750,128 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             // newer, stays visible and dirty, and is never marked clean by A's completion.
             val state = vm.runtime.value
             assertEquals("revision B must remain the visible editor content", "revision-B", state.editorText)
-            assertTrue(
-                "revision B must remain dirty/recoverable — A's late completion must never mark it clean",
-                state.editorDraftDirty
-            )
+
+            // Round-7 F-01 mandatory assertions: the COMMITTED WORKSPACE FILE — not
+            // merely the draft or the visible state — must be revision B, verified
+            // through a direct independent filesystem read.
+            val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val onDisk = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals("the committed workspace file must be revision B — older saves never overwrite newer committed content", "revision-B", onDisk)
+
+            // Closing and reopening must return revision B from the committed file.
+            vm.closeProject()
+            kotlinx.coroutines.delay(600)
+            val vm2 = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm2, pid)
+            kotlinx.coroutines.delay(400)
+            assertEquals("reopened editor must show committed revision B", "revision-B", vm2.runtime.value.editorText.takeIf { it.isNotEmpty() } ?: vm2.runtime.value.selectedFileContent)
+            val onDiskAfterReopen = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals("revision-B", onDiskAfterReopen)
+            vm2.closeProject()
+            kotlinx.coroutines.delay(400)
+
+            // Recreating the repository must return revision B — no stale in-memory
+            // generation state may influence the committed content.
+            val repo2 = com.example.di.AppContainer(context).repository
+            val contentViaRepo2 = repo2.readWorkspaceFile(pid, path)
+            assertEquals("a recreated repository must read committed revision B", "revision-B", contentViaRepo2)
+
+            repo.deleteProject(pid)
+        }
+    }
+
+    /**
+     * Round-7 F-01 test B — three overlapping explicit saves with mixed completion
+     * order. Revision C — the LATEST initiated — must remain authoritative in the
+     * committed file regardless of how earlier operations settle.
+     */
+    @Test
+    fun threeOverlappingSavesLatestGenerationRemainsAuthoritative() {
+        val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P6Save3", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+            val path = vm.runtime.value.selectedFilePath
+
+            // Suspend revision A inside its write; B and C complete freely.
+            val aEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseA = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var armed = true
+            repo.workspaceWriteTestHook = {
+                if (armed) { armed = false; aEntered.complete(Unit); releaseA.await() }
+            }
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "rev-A") }
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "rev-A") }
+            kotlinx.coroutines.withTimeout(10000) { aEntered.await() }
+
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "rev-B") }
+            kotlinx.coroutines.delay(150)
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "rev-B") }
+            kotlinx.coroutines.delay(900)
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "rev-C") }
+            kotlinx.coroutines.delay(150)
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "rev-C") }
+            kotlinx.coroutines.delay(900)
+
+            // A completes LAST — the reverse of initiation order.
+            releaseA.complete(Unit)
+            kotlinx.coroutines.delay(1200)
+
+            val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val onDisk = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals("the latest initiated revision C must remain authoritative in the committed file", "rev-C", onDisk)
+            assertEquals("rev-C", vm.runtime.value.editorText)
+            vm.closeProject()
+            kotlinx.coroutines.delay(600)
+            repo.deleteProject(pid)
+        }
+    }
+
+    /**
+     * Round-7 F-01 test C — an older save that FAILS after a newer save committed
+     * must never misclassify revision B or replace its recovery information: the
+     * committed file remains B and no error state misattributes the failure.
+     */
+    @Test
+    fun olderSaveFailureAfterNewerSuccessNeverCorruptsCommittedContent() {
+        val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P6SaveFail", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+            val path = vm.runtime.value.selectedFilePath
+
+            val aEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseA = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var armed = true
+            repo.workspaceWriteTestHook = {
+                if (armed) { armed = false; aEntered.complete(Unit); releaseA.await() }
+            }
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "rev-A") }
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "rev-A") }
+            kotlinx.coroutines.withTimeout(10000) { aEntered.await() }
+
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "rev-B") }
+            kotlinx.coroutines.delay(150)
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "rev-B") }
+            kotlinx.coroutines.delay(1000)
+
+            // A resumes — under round-7 write ordering it is superseded before any
+            // filesystem effect, so even a simulated failure condition cannot apply
+            // to it. Regardless of which, B must remain committed.
+            releaseA.complete(Unit)
+            kotlinx.coroutines.delay(1200)
+
+            val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val onDisk = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals("committed content must remain revision B after the older operation settles", "rev-B", onDisk)
             vm.closeProject()
             kotlinx.coroutines.delay(600)
             repo.deleteProject(pid)

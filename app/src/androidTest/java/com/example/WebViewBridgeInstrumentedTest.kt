@@ -23,16 +23,30 @@ class WebViewBridgeInstrumentedTest {
     private fun evaluateInWebView(context: android.content.Context, bridge: Any, script: String, timeoutSec: Long = 30): org.json.JSONObject {
         val latch = CountDownLatch(1)
         var resultJson: String? = null
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            val webView = WebView(context)
-            webView.settings.javaScriptEnabled = true
-            webView.addJavascriptInterface(bridge, "ForgeLocal")
-            webView.evaluateJavascript(script) { value ->
-                resultJson = value
-                latch.countDown()
+        // Round-7 F-03: deterministic WebView ownership — destroyed after use so
+        // repeated evaluations cannot accumulate renderer memory pressure.
+        val holder = arrayOfNulls<WebView>(1)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val webView = WebView(context)
+                holder[0] = webView
+                webView.settings.javaScriptEnabled = true
+                webView.addJavascriptInterface(bridge, "ForgeLocal")
+                webView.evaluateJavascript(script) { value ->
+                    resultJson = value
+                    latch.countDown()
+                }
+            }
+            assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
+        } finally {
+            val wv = holder[0]
+            if (wv != null) {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    wv.removeJavascriptInterface("ForgeLocal")
+                    wv.destroy()
+                }
             }
         }
-        assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
         assertNotNull("WebView returned no result", resultJson)
         val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
         return org.json.JSONObject(unwrapped)
@@ -294,6 +308,22 @@ class WebViewBridgeInstrumentedTest {
     }
 
     private val webViewHolders = java.util.Collections.synchronizedList(mutableListOf<WebView>())
+
+    /** Round-7 F-03: every WebView created for HTML workflow tests is destroyed when
+     * the test finishes — no renderer resources leak into subsequent tests. */
+    @org.junit.After
+    fun destroyWebViewHolders() {
+        val holders = webViewHolders.toList()
+        webViewHolders.clear()
+        if (holders.isNotEmpty()) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                holders.forEach { wv ->
+                    wv.removeJavascriptInterface("ForgeLocal")
+                    wv.destroy()
+                }
+            }
+        }
+    }
 
     private fun scrapeDisplays(timeoutSec: Long = 25): org.json.JSONObject {
         // Poll the live DOM until all three components have rendered content — the

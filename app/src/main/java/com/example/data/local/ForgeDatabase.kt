@@ -63,35 +63,11 @@ abstract class ForgeDatabase : RoomDatabase() {
                     // completion evidence triggers immediate repair while plaintext
                     // leftovers still exist, and migration failures surface loudly rather
                     // than proceeding into an ambiguous state.
-                    try {
-                        val migrationReport = LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, passphrase)
-                        if (migrationReport.completionEvidencePending) {
-                            android.util.Log.w(
-                                "ForgeDatabase",
-                                "Migration completion evidence pending — attempting evidence repair at startup"
-                            )
-                            LegacyDatabaseMigration.enforceRetentionPolicy(context.applicationContext)
-                        }
-                    } catch (e: IllegalStateException) {
-                        // Migration failure is explicit: the original database is preserved
-                        // and the error message names recovery material. Rethrowing prevents
-                        // opening an ambiguous database state silently.
-                        throw e
-                    }
-                    // Round-6 C-01: ambiguous migration evidence must never proceed into
-                    // silent empty-database creation. Controlled recovery completes or
-                    // unwinds an interrupted activation with positive evidence; anything
-                    // genuinely unresolved halts startup in a recovery-required state
-                    // that survives restarts until resolved.
-                    val recovered = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext)
-                    if (!recovered || LegacyDatabaseMigration.isRecoveryRequired(context.applicationContext)) {
-                        throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
-                            "Your data needs recovery before the app can safely start. " +
-                                "Migration evidence is ambiguous and recovery material is preserved — " +
-                                "nothing has been deleted or replaced. Please reinstall or contact support " +
-                                "rather than clearing app data, which would destroy the recovery material."
-                        )
-                    }
+                    // Round-7 F-02: one authoritative startup coordinator — recovery
+                    // evaluation before migration, cleanup and initialization.
+                    com.example.data.local.DatabaseStartupCoordinator.prepareStartup(
+                        context.applicationContext, passphrase
+                    )
                     Room.databaseBuilder(
                         context.applicationContext,
                         ForgeDatabase::class.java,

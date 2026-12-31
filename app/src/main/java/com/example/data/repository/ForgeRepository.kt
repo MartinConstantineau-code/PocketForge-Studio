@@ -626,11 +626,59 @@ class ForgeRepository(
     /** Test-only suspension boundary inside real committed-file writes (round-6 C-03). */
     var workspaceWriteTestHook: (suspend () -> Unit)? = null
 
-    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+    /** Round-7 F-01: outcome of an explicit workspace save. */
+    enum class SaveOutcome { COMMITTED, SUPERSEDED }
+
+    /**
+     * Round-7 F-01: authoritative write ordering for explicit workspace saves.
+     *
+     * Every explicit save carries a monotonically increasing generation assigned at
+     * save INITIATION (user-intent order), never at write-execution time. Writes are
+     * serialized per (project, file) through a process-wide mutex; inside the critical
+     * section a write whose generation is not newer than the highest already-committed
+     * generation for that file is SUPERSEDED and performs no filesystem effect at all.
+     *
+     * This protects the actual persisted file — including the final replacement —
+     * regardless of asynchronous completion order: when revision A's save is suspended
+     * mid-operation while revision B's save commits, A's later resumption can never
+     * replace B's newer committed content, delete its draft or report false success.
+     *
+     * The registries are process-wide (companion) so independent repository instances
+     * coordinate — matching the round-6 C-04 rollback/activation design. Generations
+     * do not need cross-process durability because in-flight asynchronous saves die
+     * with the process that initiated them.
+     */
+    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String): SaveOutcome {
+        return saveWorkspaceFile(projectId, relativePath, content, nextSaveGeneration())
+    }
+
+    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String, generation: Long): SaveOutcome {
         requireWritable(projectId)
         workspaceWriteTestHook?.invoke()
-        fileManager.writeSingleFile(projectId, relativePath, content)
+        val key = "$projectId:$relativePath"
+        return saveWriteMutex(key).withLock {
+            val committed = committedSaveGenerations[key] ?: Long.MIN_VALUE
+            if (generation <= committed) {
+                SaveOutcome.SUPERSEDED
+            } else {
+                fileManager.writeSingleFile(projectId, relativePath, content)
+                committedSaveGenerations[key] = generation
+                SaveOutcome.COMMITTED
+            }
+        }
     }
+
+    /** Monotonically ordered save generation — process-wide so ordering reflects
+     * initiation order across every editor and repository instance. Callers that
+     * launch asynchronous work MUST capture the generation synchronously at user
+     * intent time (before launching), so ordering reflects user action order rather
+     * than coroutine scheduling order. */
+    fun assignSaveGeneration(): Long = saveGenerationCounter.incrementAndGet()
+
+    private fun nextSaveGeneration(): Long = saveGenerationCounter.incrementAndGet()
+
+    private fun saveWriteMutex(key: String): kotlinx.coroutines.sync.Mutex =
+        saveWriteMutexes.getOrPut(key) { kotlinx.coroutines.sync.Mutex() }
 
     /** Create a new workspace file, failing rather than overwriting an existing one. */
     suspend fun createWorkspaceFile(projectId: Long, relativePath: String, content: String) {
@@ -1737,6 +1785,9 @@ class ForgeRepository(
     )
 
     companion object {
+        private val saveWriteMutexes = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+        private val committedSaveGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val saveGenerationCounter = java.util.concurrent.atomic.AtomicLong(0)
         /** Process-wide rollback/activation mutex registry (round-6 C-04): independent
          *  repository instances share the same database and workspace, so the mutual
          *  exclusion must be shared across all instances in the process. */

@@ -289,7 +289,10 @@ object LegacyDatabaseMigration {
         passphrase: ByteArray,
         dbName: String = MAIN_DB_NAME
     ): MigrationReport {
-        enforceRetentionPolicy(context, dbName)
+        // Round-7 F-02: NO destructive cleanup, evidence rewriting or recovery-material
+        // deletion happens here. The startup coordinator (ForgeDatabase) evaluates
+        // durable evidence and resolves recovery BEFORE migration is ever invoked, and
+        // retention cleanup runs only after every recovery decision is complete.
         val dbFile = context.getDatabasePath(dbName)
         val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
         val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
@@ -310,15 +313,18 @@ object LegacyDatabaseMigration {
                 RestorationEvidence.ACTIVATED,
                 RestorationEvidence.AMBIGUOUS,
                 RestorationEvidence.EVIDENCE_FAILURE -> {
-                    // Do not restore. The live database is missing while evidence is
-                    // ambiguous or proves activation — silently restoring plaintext
-                    // could resurrect deliberately deleted data. Surface as an explicit
-                    // operational condition instead of silent resurrection.
-                    persistMigrationState(dbFile, dbName, MigrationState.COMPLETION_EVIDENCE_PENDING)
+                    // Do not restore — and do NOT rewrite the durable evidence either
+                    // (round-7 F-02): overwriting ACTIVATION_INTENT or corrupted state
+                    // here would invalidate exactly the information the recovery
+                    // coordinator needs to make a safe decision. The evidence is
+                    // preserved; the startup coordinator surfaces the condition.
                 }
             }
         }
-        if (temp.exists()) temp.delete()
+        // Round-7 F-02: the temporary encrypted destination is recovery material.
+        // It is never deleted here — when migration legitimately reprocesses a
+        // plaintext original it replaces the temp inside the copy step itself, and
+        // disposition in every other state belongs to the recovery coordinator.
         if (!dbFile.isFile) return MigrationReport(migrated = false, tablesCopied = 0, rowsCopied = 0, backupPath = null)
         if (!isPlaintextSqlite(dbFile)) return MigrationReport(false, 0, 0, null)
 

@@ -1132,11 +1132,16 @@ class ForgeViewModel(
         val saveSession = editorSessionCounter
         val saveRevision = editorRevision
         val savedContent = content
+        // Round-7 F-01: generation captured synchronously at user intent time so that
+        // write ordering reflects action order even when coroutine scheduling reorders
+        // execution. A save initiated earlier NEVER overwrites one initiated later.
+        val saveGeneration = repository.assignSaveGeneration()
         editorDebounceJob?.cancel()
         draftWriteTokens.remove("$projectId:$relativePath")
         viewModelScope.launch {
+            val saveOutcome: com.example.data.repository.ForgeRepository.SaveOutcome
             try {
-                repository.saveWorkspaceFile(projectId, relativePath, savedContent)
+                saveOutcome = repository.saveWorkspaceFile(projectId, relativePath, savedContent, saveGeneration)
             } catch (_: java.io.IOException) {
                 // 2. Failure path: only touch UI state if this save is still current.
                 if (saveSession == editorSessionCounter &&
@@ -1158,6 +1163,11 @@ class ForgeViewModel(
                 }
                 return@launch
             }
+            // Round-7 F-01: a superseded save performed NO filesystem effect — it must
+            // also perform no state effect: no draft deletion, no draft recreation, no
+            // undo clearing, no ownership change, no success reporting. The newer save
+            // is fully authoritative.
+            if (saveOutcome == com.example.data.repository.ForgeRepository.SaveOutcome.SUPERSEDED) return@launch
             // 3. Post-suspend revalidation: a delayed save must never mutate an editor
             // session that has moved on (other file, other project, or closed editor).
             if (saveSession != editorSessionCounter) return@launch
