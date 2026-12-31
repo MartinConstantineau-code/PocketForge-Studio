@@ -86,11 +86,14 @@ Honest list, as of the Phase 3 hardening.
 3. **Constrained-memory benchmark**: the CI emulator has a fixed memory profile;
    the low-memory configuration is approximated by peak-RSS assertions rather than
    a physically constrained device. 100MB/100k benchmarks do execute fully.
-4. **Generated-app runtime strings**: the JS runtime messages inside generated apps
+4. **Snackbar status messages** (postStatus) are English-only; the dedicated recovery
+   banner and backup outcome strings are fully localized en/fr-CA. Full string
+   extraction of transient status messages is roadmap work.
+5. **Generated-app runtime strings**: the JS runtime messages inside generated apps
    are English-only (the studio UI is bilingual). Localizing generated output is
    roadmap work, documented rather than silently partial.
-5. **Compose UI verification of the cleanup-pending banner**: the state wiring is
+6. **Compose UI verification of the cleanup-pending banner**: the state wiring is
    unit-verified; pixel-level Compose instrumentation is not implemented.
-6. **Proposal intent metadata does not survive backup/restore** as metadata —
+7. **Proposal intent metadata does not survive backup/restore** as metadata —
    the `.generated-N` naming convention carries the same information across backups,
    so behavior is preserved; the metadata file itself is internal state.
