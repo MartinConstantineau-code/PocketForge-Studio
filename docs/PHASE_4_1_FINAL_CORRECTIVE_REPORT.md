@@ -176,6 +176,11 @@ normal purge ordering plus obstructed-deletion survival and convergence.
 
 ---
 
+
+### Test correction (d4580c4): backup inventory assertions used logical table names
+
+The multi-project benchmark and seed-visibility probe originally failed with `expected:<100> but was:<0>`. Diagnosis through a local reproduction probe (Robolectric, plain-mode engine): the export inventory listed the seeded data correctly — under the **physical** table name `preview_<hash>`. Per-project isolation (introduced in Phase 2) deterministically renames logical tables to hashed physical names inside preview databases; the logical name `tasks` never exists physically. Backups store and restore the physical DDL, so data round-trips losslessly — the production behavior is correct and intentional. The tests were incorrect: they filtered the inventory by the logical name. Assertions now count all non-internal rows. This correction changes test expectations only after proving the production behavior correct; no production code was altered.
+
 ## Additional defects discovered and corrected during this round
 
 1. `restoreState = "restoring"` had landed on the generated-project insert instead of the

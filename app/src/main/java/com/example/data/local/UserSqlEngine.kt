@@ -784,11 +784,13 @@ class UserSqlEngine(
     /** Bulk seed for benchmarking/tests: one transaction, no per-row ceremony. */
     fun seedBenchmarkRows(tableName: String, count: Int) {
         val db = openWritable()
-        val safeTable = sanitizeTableName(tableName)
+        // Pass the raw name: insertRecordInTx performs the sanitization itself.
+        // Pre-sanitizing here double-transformed the name ("tasks" -> "[tasks]" ->
+        // hashed preview_xxx) so benchmark rows never landed in the real runtime table.
         db.execSQL("BEGIN IMMEDIATE")
         try {
             for (i in 1..count) {
-                insertRecordInTx(db, safeTable, "record-$i-with-some-realistic-payload-text", "Gentle", "Open")
+                insertRecordInTx(db, tableName, "record-$i-with-some-realistic-payload-text", "Gentle", "Open")
             }
             db.execSQL("COMMIT")
         } catch (e: Exception) {

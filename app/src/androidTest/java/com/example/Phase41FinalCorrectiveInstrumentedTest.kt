@@ -458,7 +458,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 val o = inv.getJSONObject(i)
                 if (o.getString("table") == "tasks") declared += o.getLong("rowCount")
             }
-            assertEquals("seeded rows must be visible to the export inventory", 100L, declared)
+            assertEquals(
+                "seeded rows must be visible to the export inventory (errors=" + parsed.checksumErrors +
+                    " rawInv=" + entry.recordInventoryJson?.take(300) + " entries=" + parsed.entries.size + ")",
+                100L, declared
+            )
             assertNotNull("records payload must exist", entry.recordsJson)
             repo.deleteProject(pid)
         }
