@@ -86,6 +86,14 @@ The latest corrective revision closes three central round-10 gaps rather than do
 
 Local evidence is positive but is not a substitute for final commit-linked CI evidence. Until the final emulator workflow completes on the exact corrective head, these rows remain PARTIALLY VERIFIED rather than VERIFIED.
 
+A first full CI run on the corrective implementation exposed two further evidence defects rather than being hidden:
+
+1. the 100,001-row managed-heap upper bound exceeded the 5 MiB budget by only 28 KiB in the contaminated full-suite process. Investigation showed the record JSON pipeline emitted many tiny unbuffered fragments into compression/encryption. Production export was corrected with a bounded 32 KiB plaintext buffer and a smaller 100-row keyset batch. Local 100,001-row managed occupancy then measured approximately 2.9 MiB while the deliberately buffering control remained approximately 20 MiB. No budget or assertion was loosened.
+2. benchmark rows were bound to GitHub's ephemeral pull-request merge SHA rather than the reviewed PR head. The workflow now explicitly binds instrumentation and downloaded-artifact validation to `github.event.pull_request.head.sha` (falling back to `github.sha` outside pull requests).
+
+The collector was also corrected to publish parseable memory evidence even when that evidence violates a budget. Failed measurements must remain inspectable; independent artifact validation still rejects them.
+
+
 ## Concurrency execution-model investigation (P1-08, documentation)
 
 The audit required an accurate account of why operation B never completed while operation A

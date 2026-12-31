@@ -449,14 +449,19 @@ def main():
             os.remove(out_csv + ".memory.raw")
     mem_valid, mem_errors = validate_memory_rows(mem_header, mem_rows, expected_revision)
     mem_base = out_csv.rsplit(".csv", 1)[0] + "-memory"
+    # Failure evidence is still evidence: publish every structurally parseable memory
+    # row before returning failure. Suppressing a failed measurement would make CI
+    # artifacts less informative and could hide the magnitude or pattern of a regression.
+    # Independent downloaded-artifact validation remains responsible for rejecting it.
+    if mem_valid:
+        write_memory_artifacts(mem_valid, mem_base + ".csv", mem_base + ".json")
+        print(f"collected {len(mem_valid)} backup memory records via {mem_channel} channel -> {mem_base}.csv + {mem_base}.json")
     if mem_errors or not mem_valid:
         preserve_diagnostics(logcat_text, "memory evidence failure: " + "; ".join(mem_errors[:20]))
         print("BENCHMARK EVIDENCE FAILURE: backup memory evidence missing or invalid", file=sys.stderr)
         for e in mem_errors[:20]:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    write_memory_artifacts(mem_valid, mem_base + ".csv", mem_base + ".json")
-    print(f"collected {len(mem_valid)} backup memory records via {mem_channel} channel -> {mem_base}.csv + {mem_base}.json")
     return 0
 
 

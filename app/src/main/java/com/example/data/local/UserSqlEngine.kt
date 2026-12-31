@@ -1242,7 +1242,7 @@ class UserSqlEngine(
 
                         if (rowidAlias != null) {
                             val quotedAlias = "\"" + rowidAlias + "\""
-                            val batchSize = 500
+                            val batchSize = 100
                             var lastRowid: Long? = null
                             while (true) {
                                 val where = if (lastRowid == null) "" else " WHERE $quotedAlias > ?"
