@@ -852,7 +852,9 @@ class UserSqlEngine(
         try {
             val db = openWritable()
             ensurePendingTable(db)
-            db.execSQL("DELETE FROM _forge_pending WHERE op_id = ?", arrayOf(opId))
+            val stmt = db.compileStatement("DELETE FROM _forge_pending WHERE op_id = ?")
+            stmt.bindString(1, opId)
+            stmt.executeUpdateDelete()
         } catch (_: Exception) { }
     }
 
@@ -868,11 +870,11 @@ class UserSqlEngine(
                         put("result", org.json.JSONObject(c.getString(0)))
                     }.toString()
                 } else {
-                    "{"committed":false}"
+                    "{\"committed\":false}"
                 }
             }
         } catch (_: Exception) {
-            "{"committed":false}"
+            "{\"committed\":false}"
         }
     }
 

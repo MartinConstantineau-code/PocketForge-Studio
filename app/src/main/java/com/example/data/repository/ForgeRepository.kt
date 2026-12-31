@@ -1036,7 +1036,10 @@ class ForgeRepository(
         try {
             if (cleanupLedger.faultInjection == "workspace") throw java.io.IOException("injected cleanup fault at workspace")
             val res = fileManager.deleteProjectStorage(id)
-            if (!(res.workspaceGone && res.historyGone && res.generatedStateGone && res.snapshotsGone && res.stagingGone)) complete = false
+            // Verified per-category: workspace, history, generated state, snapshots,
+            // staging, trash, rollback staging AND editor drafts — evidence is only
+            // released when every category is confirmed gone.
+            if (!res.complete) complete = false
         } catch (_: Exception) { complete = false }
         // 2. preview database and sidecar files.
         try {

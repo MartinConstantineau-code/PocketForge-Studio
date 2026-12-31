@@ -339,6 +339,56 @@ class Phase41StorageContractTest {
  */
 class IncrementalAiEditorStorageContractTest {
 
+    private fun doc(body: String): String =
+        "<!DOCTYPE html><html><head><title>t</title></head><body>$body</body></html>"
+
+    private fun twoRuntimeSrc(tableA: String, keyA: String, tableB: String, keyB: String, varA: String = "tasksStore", varB: String = "notesStore"): String =
+        "<script>var $varA = ForgePersistence.createRuntime({ table: '$tableA', storageKey: '$keyA' });" +
+        "var $varB = ForgePersistence.createRuntime({ table: '$tableB', storageKey: '$keyB' });</script>"
+
+    @org.junit.Test
+    fun `role exchange across two runtimes is rejected`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val exchanged = doc(twoRuntimeSrc("notes", "notes-key", "tasks", "tasks-key"))
+        val reason = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, exchanged)
+        org.junit.Assert.assertTrue("expected reassignment rejection, got: $reason", reason != null && reason.contains("reassignment"))
+    }
+
+    @org.junit.Test
+    fun `identical bindings in both pass validation`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        org.junit.Assert.assertNull(com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, existing))
+    }
+
+    @org.junit.Test
+    fun `runtime reordering with same component names passes`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val reordered = doc(twoRuntimeSrc("notes", "notes-key", "tasks", "tasks-key", varA = "notesStore", varB = "tasksStore"))
+        // notesStore still binds notes, tasksStore still binds tasks — positions swapped, ownership unchanged
+        org.junit.Assert.assertNull("reorder with stable component ownership must pass",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, reordered))
+    }
+
+    @org.junit.Test
+    fun `variable rename with same positions passes`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val renamed = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key", varA = "taskList", varB = "noteList"))
+        org.junit.Assert.assertNull("pure rename must pass",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, renamed))
+    }
+
+    @org.junit.Test
+    fun `removing one copy of an identical duplicate binding passes`() {
+        val duplicated = doc(
+            "<script>var a = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });" +
+            "var b = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });</script>"
+        )
+        val single = doc("<script>var a = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });</script>")
+        org.junit.Assert.assertNull("collapsing an exact duplicate changes no data relationship",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(duplicated, single))
+    }
+
+
     private fun appWithRuntime(tableExpr: String, keyExpr: String, extra: String = ""): String =
         """<!DOCTYPE html><html><head></head><body><div id="app"></div>
         <script src="forge_persistence.js"></script>

@@ -107,7 +107,9 @@ data class WorkspaceRuntimeState(
      *  "saved" — committed or clean; "unsaved" — dirty, not yet written;
      *  "recoverable_draft" — durable draft exists; "failed" — write failed,
      *  content still in editor; "conflicted" — draft conflicts with newer committed revision. */
-    val editorPersistenceState: String = "saved"
+    val editorPersistenceState: String = "saved",
+    /** A restoration completed but its cleanup is still pending — surfaced until resolved. */
+    val restoreCleanupPending: Boolean = false
 )
 
 class ForgeViewModel(
@@ -1312,15 +1314,27 @@ class ForgeViewModel(
         viewModelScope.launch {
             val report = repository.restoreEncryptedBackup(passphrase, uri)
             passphrase.fill('\u0000')
+            // Cleanup warnings are user-visible: a restore whose rollback/cleanup
+            // remains pending is never reported as ordinary complete success.
+            // Pending cleanup is discoverable — it retries automatically on every
+            // application start and is reported until it converges.
             postStatus(
                 when {
                     report.errors.isNotEmpty() && report.restoredProjects == 0 ->
                         "Restore failed: ${report.errors.first()}"
                     report.errors.isNotEmpty() ->
                         "Restored ${report.restoredProjects} app(s); some entries were skipped: ${report.errors.first()}"
+                    report.cleanupWarnings.isNotEmpty() ->
+                        "Restored ${report.restoredProjects} app(s), but cleanup of one restoration is incomplete " +
+                            "(${report.cleanupWarnings.size} warning(s)). No data is at risk — leftover recovery files " +
+                            "are cleaned up automatically on the next app start. If this message persists, contact support."
                     else -> "Restored ${report.restoredProjects} app(s) from the encrypted backup."
                 }
             )
+            // Record pending cleanup for post-restart discoverability.
+            if (report.cleanupWarnings.isNotEmpty()) {
+                _runtime.update { it.copy(restoreCleanupPending = true) }
+            }
         }
     }
 

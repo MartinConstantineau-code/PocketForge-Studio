@@ -35,7 +35,10 @@ object LegacyDatabaseMigration {
         val migrated: Boolean,
         val tablesCopied: Int,
         val rowsCopied: Long,
-        val backupPath: String?
+        val backupPath: String?,
+        /** True when migration activated but the completion marker could not be
+         *  written — recovery evidence is incomplete and must be repaired on startup. */
+        val completionEvidencePending: Boolean = false
     )
 
     /**
@@ -92,10 +95,18 @@ object LegacyDatabaseMigration {
         // verified gone, so nothing can resurrect; the next startup retries.
     }
 
-    /** Record successful migration completion for the retention policy clock. */
-    private fun stampMigrationCompleted(dbFile: File, dbName: String) {
-        runCatching {
+    /** Record successful migration completion for the retention policy clock.
+     *  Returns false when the evidence could not be persisted — callers must treat
+     *  that as an explicit state (completion evidence pending), never silence it:
+     *  the marker's absence has multiple meanings, so a failed write is reported and
+     *  the evidence-repair path in enforceRetentionPolicy recreates it on startup
+     *  while plaintext leftovers still exist. */
+    private fun stampMigrationCompleted(dbFile: File, dbName: String): Boolean {
+        return try {
             File(dbFile.parentFile, dbName + MARKER_SUFFIX).writeText(System.currentTimeMillis().toString())
+            File(dbFile.parentFile, dbName + MARKER_SUFFIX).isFile
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -173,9 +184,9 @@ object LegacyDatabaseMigration {
                 originalAside.renameTo(dbFile)
                 throw IllegalStateException("Could not activate the encrypted database. Original restored.")
             }
-            stampMigrationCompleted(dbFile, dbName)
+            val stamped = stampMigrationCompleted(dbFile, dbName)
             val totalRows = inventory.values.sum()
-            return MigrationReport(true, inventory.size, totalRows, backup.absolutePath)
+            return MigrationReport(true, inventory.size, totalRows, backup.absolutePath, completionEvidencePending = !stamped)
         } catch (e: Exception) {
             temp.delete()
             if (!dbFile.exists() && backup.isFile) backup.copyTo(dbFile, overwrite = true)

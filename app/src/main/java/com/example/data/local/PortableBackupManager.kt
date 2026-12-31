@@ -401,11 +401,18 @@ class PortableBackupManager(private val context: Context) {
         }
     }
 
-    /** Sweep interrupted extraction staging areas older than one hour (crash leftovers). */
+    /** Sweep interrupted restoration staging older than one hour (crash leftovers).
+     *  Covers both the extraction directories and the decrypted temporary ZIP files.
+     *  The one-hour age guard ensures cleanup can never remove an artifact belonging
+     *  to an active import or restoration operation. */
     fun sweepStaleExtractions() {
+        val cutoff = System.currentTimeMillis() - 3600_000L
         context.cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("pf-extract-") }
-            ?.filter { System.currentTimeMillis() - it.lastModified() > 3600_000L }
+            ?.filter { it.lastModified() < cutoff }
             ?.forEach { it.deleteRecursively() }
+        context.cacheDir.listFiles { f -> f.isFile && f.name.startsWith("pf-restore") && f.name.endsWith(".zip") }
+            ?.filter { it.lastModified() < cutoff }
+            ?.forEach { it.delete() }
     }
 
     /**

@@ -312,13 +312,43 @@ object IncrementalAiEditor {
             if (unresolvable.isNotEmpty()) {
                 return "storage binding cannot be verified (dynamic or computed): explicit migration review required"
             }
-            // Pair-exact comparison: the table/key ASSOCIATION must survive, not just
-            // the identifiers. Exchanging a table with a storage key across runtimes
-            // passes flat string comparison but corrupts data routing.
-            val candidatePairs = candidateTyped.map { it.table to it.storageKey }.toSet()
-            val missingPairs = existingTyped.filter { (it.table to it.storageKey) !in candidatePairs }
-            if (missingPairs.isNotEmpty()) {
-                return "storage binding removed: ${missingPairs.map { "${it.table}/${it.storageKey}" }.joinToString()}"
+            // Semantic role preservation (P1-07): the table/key association must survive
+            // PER COMPONENT, not merely as a flattened set. Two runtimes exchanging their
+            // complete storage configurations keep the same pair set while connecting each
+            // component to the wrong existing data. A binding is preserved when the candidate
+            // contains the same pair under a compatible identity — same component name OR
+            // same ordinal position — so legitimate renames and reorderings pass while
+            // role exchanges are rejected. Exact duplicate bindings collapse first:
+            // removing one copy of an identical binding changes no data relationship.
+            fun dedupe(bs: List<StorageBinding>): List<StorageBinding> {
+                val seen = mutableSetOf<Triple<String?, String?, String?>>()
+                return bs.filter { seen.add(Triple(it.table, it.storageKey, it.component)) }
+            }
+            val existingRoles = dedupe(existingTyped)
+            val candidateRoles = dedupe(candidateTyped)
+            // Pairs shared by multiple components in the EXISTING document already route
+            // all those components to the same underlying data — identity is meaningless
+            // for them, so any surviving binding of that pair preserves every relationship.
+            val sharedPairs = existingRoles.groupBy { it.pair }.filter { it.value.size > 1 }.keys
+            val unassigned = existingRoles.filter { existing ->
+                if (existing.pair in sharedPairs) {
+                    candidateRoles.none { it.pair == existing.pair }
+                } else {
+                    candidateRoles.none { cand ->
+                        cand.pair == existing.pair &&
+                            (cand.component != null && cand.component == existing.component ||
+                                cand.instanceIndex == existing.instanceIndex)
+                    }
+                }
+            }
+            if (unassigned.isNotEmpty()) {
+                val candidatePairs = candidateRoles.map { it.pair }.toSet()
+                val fullyMissing = unassigned.filter { it.pair !in candidatePairs }
+                return if (fullyMissing.isNotEmpty()) {
+                    "storage binding removed: ${fullyMissing.map { "${it.table}/${it.storageKey}" }.joinToString()}"
+                } else {
+                    "storage role reassignment suspected: a runtime would connect to different existing data — explicit migration review required"
+                }
             }
             val existingRuntime = executableStorageBindings(existingHtml)
             val candidateRuntime = executableStorageBindings(candidate)
@@ -449,8 +479,9 @@ object IncrementalAiEditor {
      * relationship — a rewrite exchanging the table of one runtime with the storage
      * key of another would pass flat validation while corrupting data routing (P1-07).
      */
-    data class StorageBinding(val table: String?, val storageKey: String?, val instanceIndex: Int) {
+    data class StorageBinding(val table: String?, val storageKey: String?, val instanceIndex: Int, val component: String? = null) {
         val unresolved: Boolean get() = table == null || storageKey == null
+        val pair: Pair<String?, String?> get() = table to storageKey
     }
 
     /**
@@ -490,8 +521,8 @@ object IncrementalAiEditor {
     }
 
     /** Extract balanced-brace object literal bodies of every createRuntime({...}) call. */
-    private fun createRuntimeArgBodies(code: String): List<String> {
-        val bodies = mutableListOf<String>()
+    private fun createRuntimeArgBodies(code: String): List<Pair<Int, String>> {
+        val bodies = mutableListOf<Pair<Int, String>>()
         var searchFrom = 0
         while (true) {
             val idx = code.indexOf("createRuntime", searchFrom)
@@ -516,10 +547,20 @@ object IncrementalAiEditor {
                 }
                 i++
             }
-            if (end > openBrace) bodies.add(code.substring(openBrace + 1, end))
+            if (end > openBrace) bodies.add(idx to code.substring(openBrace + 1, end))
             searchFrom = if (end > 0) end else idx + 1
         }
         return bodies
+    }
+
+    /** The variable a createRuntime result is assigned to, when statically visible
+     *  immediately before the call. Null for inline/unassigned runtimes. */
+    private fun assignedComponentName(code: String, callPosition: Int): String? {
+        val windowStart = maxOf(0, callPosition - 160)
+        val window = code.substring(windowStart, callPosition).trimEnd()
+        val m = Regex("(?:const|let|var)\\s+([A-Za-z0-9_]+)\\s*=\\s*(?:ForgePersistence\\s*\\.)?$")
+            .find(window)
+        return m?.groupValues?.get(1)
     }
 
     /**
@@ -559,10 +600,10 @@ object IncrementalAiEditor {
         val constants = mutableMapOf<String, String>()
         constRe.findAll(code).forEach { m -> constants[m.groupValues[1]] = m.groupValues[2] }
         val bindings = mutableListOf<StorageBinding>()
-        createRuntimeArgBodies(code).forEachIndexed { index, args ->
+        createRuntimeArgBodies(code).forEachIndexed { index, (position, args) ->
             val table = extractBindingValue(args, "table", constants)
             val key = extractBindingValue(args, "storageKey", constants)
-            bindings.add(StorageBinding(table, key, index))
+            bindings.add(StorageBinding(table, key, index, assignedComponentName(code, position)))
         }
         return bindings
     }
