@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Pull-request CI must execute the reviewed head itself, not only the
+          # ephemeral merge commit represented by GITHUB_SHA.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -109,6 +112,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Pull-request CI must execute the reviewed head itself, not only the
+          # ephemeral merge commit represented by GITHUB_SHA.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
