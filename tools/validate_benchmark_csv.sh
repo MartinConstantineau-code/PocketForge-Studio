@@ -42,9 +42,12 @@ try:
 except Exception as e:
     print(f"BENCHMARK EVIDENCE VALIDATION FAILED: unparseable CSV: {e}", file=sys.stderr)
     sys.exit(1)
-required_cols = ["scenario","export_peak_heap_mb","export_peak_rss_mb","export_ms",
-                 "restore_peak_heap_mb","restore_peak_rss_mb","restore_ms",
-                 "revision","device","api","abi","heap_limit_mb"]
+required_cols = ["scenario","export_baseline_heap_bytes","export_peak_heap_bytes","export_heap_increase_bytes",
+                 "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms",
+                 "restore_baseline_heap_bytes","restore_peak_heap_bytes","restore_heap_increase_bytes",
+                 "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms",
+                 "backup_bytes","record_count","revision","device","api","abi","heap_limit_mb","environment",
+                 "expected_outcome","actual_outcome"]
 if not rows:
     errors.append("no measurement rows present")
 else:
@@ -59,11 +62,20 @@ else:
         elif sc in seen_scenarios:
             errors.append(f"row {i}: duplicate contradictory measurement for scenario {sc!r}")
         seen_scenarios.add(sc)
-        for c in ["export_peak_heap_mb","export_peak_rss_mb","export_ms",
-                  "restore_peak_heap_mb","restore_peak_rss_mb","restore_ms","api","heap_limit_mb"]:
+        for c in ["export_baseline_heap_bytes","export_peak_heap_bytes","export_heap_increase_bytes",
+                  "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms",
+                  "restore_baseline_heap_bytes","restore_peak_heap_bytes","restore_heap_increase_bytes",
+                  "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms",
+                  "api","heap_limit_mb"]:
             v = (r.get(c) or "").strip()
             if not re.fullmatch(r"-?\d+(\.\d+)?", v):
                 errors.append(f"row {i} ({sc or '?'}): column {c} is not numeric: {v!r}")
+        for c in ["backup_bytes","record_count"]:
+            v = (r.get(c) or "").strip()
+            # "unavailable" is the documented explicit representation of a missing
+            # measurement — a numeric zero is never acceptable as a stand-in.
+            if v != "unavailable" and not re.fullmatch(r"\d+(\.\d+)?", v):
+                errors.append(f"row {i} ({sc or '?'}): column {c} is neither numeric nor explicitly unavailable: {v!r}")
         # Measurement ranges: negative durations or absurd memory values are contradictory.
         for c in ["export_ms", "restore_ms"]:
             try:
@@ -136,8 +148,8 @@ else:
                 cr, jr = csv_by_scenario[sc], json_by_scenario[sc]
                 if (jr.get("revision") or "") != (cr.get("revision") or ""):
                     errors.append(f"{sc}: CSV/JSON revision disagreement")
-                for col in ["export_peak_heap_mb","export_peak_rss_mb","export_ms",
-                            "restore_peak_heap_mb","restore_peak_rss_mb","restore_ms"]:
+                for col in ["export_heap_increase_bytes","export_rss_increase_bytes","export_ms",
+                            "restore_heap_increase_bytes","restore_rss_increase_bytes","restore_ms"]:
                     try:
                         if float(str(jr.get(col))) != float(str(cr.get(col))):
                             errors.append(f"{sc}: CSV/JSON numerical disagreement in {col}")

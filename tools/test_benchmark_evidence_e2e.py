@@ -7,8 +7,7 @@ import sys
 import tempfile
 import unittest
 
-HDR = ("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,"
-       "restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra")
+HDR = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
 SCENARIOS = ["1k-records", "10k-records", "100k-records", "100mb-workspace",
              "many-small-files", "ten-project-recovery", "binary-workspace-content",
              "legacy-import", "interrupted-restoration-retry", "insufficient-storage-pressure"]
@@ -16,7 +15,8 @@ REV = "abc123def456"
 
 
 def row(sc, revision=REV, extra=""):
-    return f"{sc},3,3,597,3,3,938,{revision},emu64,35,arm64-v8a,512,{extra}"
+    return (f"{sc},1000,2000,1000,5000,6000,1000,597,1000,2000,1000,5000,6000,1000,938,"
+            f"12345,1000,{revision},emu64,35,arm64-v8a,512,standard,pass,pass,{extra}")
 
 
 def csv_text(rows, header=HDR):

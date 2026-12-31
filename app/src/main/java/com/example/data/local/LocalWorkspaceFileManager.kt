@@ -51,7 +51,17 @@ class LocalWorkspaceFileManager(private val context: Context) {
     private fun digest(text: String) = MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
+    /**
+     * Round-9 P1-06: controlled filesystem failure injection for production-path testing.
+     * When armed by instrumentation, the write genuinely fails with an IOException at the
+     * persistence boundary — exercising the real failure propagation, not a simulation.
+     * Inert in production (nullable, never set by application code).
+     */
+    @Volatile
+    var writeFaultInjector: (() -> Unit)? = null
+
     private fun atomicWrite(target: File, text: String) {
+        writeFaultInjector?.invoke()
         val parent = requireNotNull(target.parentFile)
         parent.mkdirs()
         // Temp files live in internal storage, never inside the editable workspace:

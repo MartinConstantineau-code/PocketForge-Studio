@@ -17,9 +17,12 @@ import sys
 
 MARKER_ROW = "BENCHCSV|"
 MARKER_HDR = "BENCHHDR|"
-EXPECTED_HEADER = ("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,"
-                   "restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,"
-                   "device,api,abi,heap_limit_mb,extra")
+EXPECTED_HEADER = ("scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,"
+                   "export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,"
+                   "restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,"
+                   "restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,"
+                   "backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,"
+                   "expected_outcome,actual_outcome,extra")
 APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv"
 DIAG_DIR = "benchmark-collection-diagnostics"
 
@@ -66,15 +69,32 @@ def validate_rows(header, rows, expected_revision=None):
             errors.append(f"truncated or overlong record ({len(fields)} fields): {raw!r}")
             continue
         rec = dict(zip(EXPECTED_HEADER.split(","), fields))
-        for numfield in ("export_peak_heap_mb", "export_peak_rss_mb", "export_ms",
-                         "restore_peak_heap_mb", "restore_peak_rss_mb", "restore_ms",
+        numeric_failed = False
+        for numfield in ("export_baseline_heap_bytes", "export_peak_heap_bytes", "export_heap_increase_bytes",
+                         "export_baseline_rss_bytes", "export_peak_rss_bytes", "export_rss_increase_bytes", "export_ms",
+                         "restore_baseline_heap_bytes", "restore_peak_heap_bytes", "restore_heap_increase_bytes",
+                         "restore_baseline_rss_bytes", "restore_peak_rss_bytes", "restore_rss_increase_bytes", "restore_ms",
                          "api", "heap_limit_mb"):
             try:
                 float(rec[numfield])
             except ValueError:
                 errors.append(f"invalid numerical field {numfield} in {rec.get('scenario')!r}: {rec[numfield]!r}")
+                numeric_failed = True
                 break
-        else:
+        # backup_bytes / record_count may be the explicit literal "unavailable" — never zero-filled.
+        if not numeric_failed:
+            for optfield in ("backup_bytes", "record_count"):
+                v = rec.get(optfield, "")
+                if v != "unavailable":
+                    try:
+                        float(v)
+                    except ValueError:
+                        errors.append(f"invalid numerical field {optfield} in {rec.get('scenario')!r}: {v!r}")
+                        numeric_failed = True
+                        break
+        if numeric_failed:
+            continue
+        if True:
             if not rec["abi"] or rec["abi"] == "unknown":
                 errors.append(f"missing ABI in {rec.get('scenario')!r}")
                 continue

@@ -148,8 +148,10 @@ class Phase41TargetedCorrectiveInstrumentedTest {
                 suffixed
             )
             assertEquals("unknown occupant", java.io.File(dir, "proposals/app/index.html").readText())
-            // Accepting the suffixed proposal must write to the ORIGINAL destination.
-            fm.acceptProposal(pid, suffixed!!)
+            // Round-9 P1-06C: acceptance outcome asserted DIRECTLY — not embedded in labels.
+            val acceptanceResult = fm.acceptProposal(pid, suffixed!!)
+            assertTrue("proposal acceptance must report success explicitly", acceptanceResult)
+            assertFalse("accepted proposal file must be removed", java.io.File(dir, suffixed).exists())
             assertEquals(
                 "accepted proposal content must land at the intended destination",
                 "<html><body>generated v3</body></html>",
@@ -158,6 +160,22 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             assertFalse(
                 "no destination may ever contain the collision suffix",
                 java.io.File(dir, "app/index.html.generated-1").exists()
+            )
+
+            // Round-9 P1-06C: rejection lifecycle — successful rejection reported explicitly,
+            // rejected destination unchanged, proposal removed.
+            fm.stagedWriteProjectFiles(pid, mapOf("app/index.html" to "<html><body>generated v4</body></html>"))
+            val filesAfter = dir.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+            val rejectable = filesAfter.firstOrNull { it.contains("proposals/") && it.contains(".generated-") }
+            assertNotNull("a fresh proposal must exist for rejection: $filesAfter", rejectable)
+            val destinationBefore = java.io.File(dir, "app/index.html").readText()
+            val rejectionResult = fm.rejectProposal(pid, rejectable!!)
+            assertTrue("proposal rejection must report success explicitly", rejectionResult)
+            assertFalse("rejected proposal file must be removed", java.io.File(dir, rejectable).exists())
+            assertEquals(
+                "rejection must never modify the destination",
+                destinationBefore, java.io.File(dir, "app/index.html").readText()
             )
             repo.deleteProject(pid)
         }
@@ -877,6 +895,74 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             repo.deleteProject(pid)
         }
     }
+    /**
+     * Round-9 P1-06 — genuine workspace I/O failure injection. The atomic write is made
+     * to fail with a real IOException at the production persistence boundary (not a
+     * simulation of failure timing). Verifies: the failure actually occurs, committed
+     * filesystem content is never corrupted, the editor content survives, and after the
+     * failure condition clears a retry succeeds — with reopening and full repository
+     * recreation confirming the final committed bytes.
+     */
+    @Test
+    fun genuineIoFailureDuringSaveNeverCorruptsCommittedContent() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P9IoFail", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val path = "app/index.html"
+
+            // Establish committed baseline content.
+            val baselineOutcome = repo.saveWorkspaceFile(pid, path, "committed-baseline")
+            assertEquals(
+                com.example.data.repository.ForgeRepository.SaveOutcome.COMMITTED, baselineOutcome)
+            val onDiskBefore = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals("committed-baseline", onDiskBefore)
+
+            // Arm a GENUINE filesystem failure at the production atomic-write boundary.
+            var injectionFired = false
+            repo.fileManager.writeFaultInjector = {
+                injectionFired = true
+                throw java.io.IOException("injected storage failure: simulated I/O error at atomic write boundary")
+            }
+            var failureSurfaced = false
+            try {
+                repo.saveWorkspaceFile(pid, path, "content-that-must-never-commit")
+            } catch (e: java.io.IOException) {
+                failureSurfaced = true
+            } catch (e: Exception) {
+                failureSurfaced = true // any surfaced failure — never silent
+            }
+            repo.fileManager.writeFaultInjector = null
+
+            assertTrue("the injected failure must actually occur at the write boundary", injectionFired)
+            assertTrue("the write failure must surface — silent failure is prohibited", failureSurfaced)
+
+            // Committed filesystem integrity: the partial write must never have landed.
+            val onDiskAfter = java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            assertEquals(
+                "committed content must be intact after the failed write — never corrupted or truncated",
+                "committed-baseline", onDiskAfter
+            )
+
+            // After the failure condition clears, a retry through the same path succeeds.
+            val retryOutcome = repo.saveWorkspaceFile(pid, path, "recovered-content")
+            assertEquals(
+                com.example.data.repository.ForgeRepository.SaveOutcome.COMMITTED, retryOutcome)
+            assertEquals(
+                "recovered-content",
+                java.io.File(context.filesDir, "workspaces/project_$pid/$path").readText()
+            )
+
+            // Repository recreation (restart equivalent) reproduces the committed bytes.
+            val repo2 = com.example.di.AppContainer(context).repository
+            val reread = repo2.readWorkspaceFile(pid, path)
+            assertEquals("reopening after recreation must read committed bytes", "recovered-content", reread)
+            repo2.deleteProject(pid)
+        }
+    }
+
     /**
      * Round-6 C-02 — deterministic superseded file switch. File A has unsaved content;
      * the switch to B suspends inside REAL draft persistence; the user then switches

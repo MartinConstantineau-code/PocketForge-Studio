@@ -15,7 +15,8 @@ REV = "abc123def456"
 
 def row(scenario, revision=REV, device="sdk_gphone64_arm64", abi="arm64-v8a",
         extra="", export_ms="597", restore_ms="938"):
-    return (f"{scenario},3,3,{export_ms},3,3,{restore_ms},{revision},{device},35,{abi},512,{extra}")
+    return (f"{scenario},1000,2000,1000,5000,6000,1000,{export_ms},1000,2000,1000,5000,6000,1000,{restore_ms},"
+            f"12345,1000,{revision},{device},35,{abi},512,standard,pass,pass,{extra}")
 
 
 def logcat_line(record, marker=C.MARKER_ROW):

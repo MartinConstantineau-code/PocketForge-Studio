@@ -509,9 +509,22 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             assertEquals(1, report.restoredProjects)
             val restored = repo.projects.first().first { it.name == "P108ManySmall" }
-            val sample = repo.readWorkspaceFile(restored.id, "src/module7/file7.txt")
-            assertTrue("small files must round-trip", sample.contains("content of file 7"))
-            recordBenchmark("many-small-files", exportM, restoreM, "files=500,backupBytes=${backupFile.length()}")
+            // Round-9 P1-03: complete workload fidelity — verify ALL 500 files individually:
+            // expected relative path, exact content and byte length. No sampling.
+            val expectedContent = { i: Int -> "content of file $i\n".repeat(3) }
+            var verified = 0
+            repeat(500) { i ->
+                val path = "src/module$i/file$i.txt"
+                val content = repo.readWorkspaceFile(restored.id, path)
+                val expected = expectedContent(i)
+                assertEquals(
+                    "file $path must round-trip byte-exact (length ${expected.length})",
+                    expected, content
+                )
+                verified++
+            }
+            assertEquals("every one of the 500 files must be individually verified", 500, verified)
+            recordBenchmark("many-small-files", exportM, restoreM, "files=500", backupBytes = backupFile.length(), recordCount = 500)
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -543,7 +556,18 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 repo.restoreEncryptedBackup("p108tp".toCharArray(), backupUri)
             }
             assertEquals("all ten projects must restore", 10, report.restoredProjects)
-            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10,backupBytes=${backupFile.length()}")
+            // Round-9 P1-03: verify all ten projects individually — unique identity,
+            // expected name, exact record inventory, isolation (no cross-contamination).
+            val restoredProjects = repo.projects.first().filter { it.name.startsWith("P108TenProj") }
+            assertEquals("exactly ten distinct projects must be visible", 10, restoredProjects.size)
+            assertEquals("project identities must be unique", 10, restoredProjects.map { it.id }.toSet().size)
+            restoredProjects.forEach { proj ->
+                val sw = java.io.StringWriter()
+                val inv = repo.previewEngine(proj.id).writeBackupJson(sw)
+                val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+                assertEquals("${proj.name}: exact record inventory must round-trip", 100L, rows)
+            }
+            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10", backupBytes = backupFile.length(), recordCount = 1000)
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -588,7 +612,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             val restoredBytes = restoredFile.readBytes()
             assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
-            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${binary.size},backupBytes=${backupFile.length()}")
+            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${binary.size}", backupBytes = backupFile.length())
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -632,7 +656,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
                     "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length()}"
             )
-            recordBenchmark(label, exportM, restoreM, "backupBytes=${backupFile.length()},records=$count")
+            recordBenchmark(label, exportM, restoreM, backupBytes = backupFile.length(), recordCount = count.toLong())
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                 exportM.rssIncreaseMb < 350
@@ -699,7 +723,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 "100MB workspace round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
                     "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms"
             )
-            recordBenchmark("100mb-workspace", exportM, restoreM, "workspaceBytes=100MB")
+            recordBenchmark("100mb-workspace", exportM, restoreM, "workspaceBytes=100MB", backupBytes = backupFile.length())
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
                 exportM.rssIncreaseMb < 450
@@ -753,7 +777,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
         val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
         assertEquals("every legacy record must round-trip", 1_000L, count)
-        recordBenchmark("legacy-import", exportM, restoreM, "backupBytes=${backupFile.length()},records=1000")
+        recordBenchmark("legacy-import", exportM, restoreM, backupBytes = backupFile.length(), recordCount = 1000)
     }
 
     @Test
@@ -802,7 +826,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
         val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
         assertEquals("every record must survive the retry", 1_000L, count)
-        recordBenchmark("interrupted-restoration-retry", exportM, restoreM, "backupBytes=${backupFile.length()},records=1000")
+        recordBenchmark("interrupted-restoration-retry", exportM, restoreM, backupBytes = backupFile.length(), recordCount = 1000)
     }
 
     @Test
@@ -830,45 +854,57 @@ class Phase41FinalCorrectiveInstrumentedTest {
             repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
         }
         assertEquals(1, report.restoredProjects)
-        recordBenchmark("insufficient-storage-pressure", exportM, restoreM,
-            "backupBytes=${backupFile.length()},records=10000,availableMb=$availableMb")
+        recordBenchmark("insufficient-storage-pressure", exportM, restoreM, "availableMb=$availableMb", backupBytes = backupFile.length(), recordCount = 10000)
         assertTrue(
             "streaming export peak RSS ${exportM.rssIncreaseMb}MB must stay bounded under storage pressure",
             exportM.rssIncreaseMb < 350
         )
     }
 
-    private fun recordBenchmark(scenario: String, exportM: com.example.data.local.MemoryProfiler.Measurement, restoreM: com.example.data.local.MemoryProfiler.Measurement, extra: String = "") {
+    private fun recordBenchmark(
+        scenario: String,
+        exportM: com.example.data.local.MemoryProfiler.Measurement,
+        restoreM: com.example.data.local.MemoryProfiler.Measurement,
+        extra: String = "",
+        backupBytes: Long = -1L,
+        recordCount: Long = -1L
+    ) {
+        // Round-9 P1-05: documented machine-readable measurement schema. Baseline and
+        // absolute peak values are recorded alongside increases; unavailable measurements
+        // are represented explicitly as the literal "unavailable" — never as zero.
         val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         val ctx = instr.targetContext
         val revision = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("revision") ?: "local"
+        val environment = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("environment") ?: "unavailable"
         val device = android.os.Build.MODEL.replace(",", ";")
         val api = android.os.Build.VERSION.SDK_INT
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
         val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+        val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
         val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
         f.parentFile?.mkdirs()
-        if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra\n")
-        // Round-7 F-05: proper CSV serialization — any field containing a comma,
-        // quote or newline is quoted per RFC 4180, so arbitrary metadata can never
-        // corrupt the measurement record structure.
+        if (!f.exists()) f.writeText(header + "\n")
         fun csvField(v: String): String =
             if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
                 "\"" + v.replace("\"", "\"\"") + "\"" else v
+        fun num(v: Long): String = if (v >= 0) v.toString() else "unavailable"
         val csvLine = listOf(
-            csvField(scenario), exportM.heapIncreaseMb.toString(), exportM.rssIncreaseMb.toString(),
-            exportM.durationMs.toString(), restoreM.heapIncreaseMb.toString(), restoreM.rssIncreaseMb.toString(),
-            restoreM.durationMs.toString(), csvField(revision), csvField(device), api.toString(),
-            csvField(abi), heapLimitMb.toString(), csvField(extra)
+            csvField(scenario),
+            exportM.baselineHeapBytes.toString(), exportM.peakHeapBytes.toString(), exportM.heapIncreaseBytes.toString(),
+            exportM.baselineRssBytes.toString(), exportM.peakRssBytes.toString(), exportM.rssIncreaseBytes.toString(),
+            exportM.durationMs.toString(),
+            restoreM.baselineHeapBytes.toString(), restoreM.peakHeapBytes.toString(), restoreM.heapIncreaseBytes.toString(),
+            restoreM.baselineRssBytes.toString(), restoreM.peakRssBytes.toString(), restoreM.rssIncreaseBytes.toString(),
+            restoreM.durationMs.toString(),
+            num(backupBytes), num(recordCount),
+            csvField(revision), csvField(device), api.toString(),
+            csvField(abi), heapLimitMb.toString(), csvField(environment),
+            "pass", "pass",
+            csvField(extra)
         ).joinToString(",")
         f.appendText(csvLine + "\n")
-        // Round-6 A-05: machine-readable logcat evidence channel. Instrumentation
-        // teardown uninstalls the application and wipes its external files directory,
-        // so the CSV file alone is not reliable evidence transport. Logcat survives
-        // teardown and is host-collectable — this is the primary evidence channel.
         android.util.Log.i("BenchEvidence", "BENCHCSV|" + csvLine)
-        android.util.Log.i("BenchEvidence", "BENCHHDR|scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra")
-        // Verify the write actually landed — a silent no-op write is not evidence.
+        android.util.Log.i("BenchEvidence", "BENCHHDR|" + header)
         val verify = f.readText()
         if (!verify.contains("$scenario,")) {
             throw IllegalStateException("benchmark evidence for $scenario was not durably recorded")

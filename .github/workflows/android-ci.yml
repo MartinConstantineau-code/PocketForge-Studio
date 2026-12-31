@@ -123,7 +123,7 @@ jobs:
           script: |
             adb logcat -G 4M 2>/dev/null || true
             adb logcat -c 2>/dev/null || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA" benchmark-results.csv standard 10
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" benchmark-results.csv standard 10
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -169,7 +169,7 @@ jobs:
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#legacyImportRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA" benchmark-results-constrained.csv constrained 10
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#legacyImportRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
