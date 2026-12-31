@@ -868,15 +868,26 @@ class UserSqlEngine(
                     return if (identical) "{\"status\":\"identical\"}" else "{\"status\":\"conflict\"}"
                 }
             }
-            val stmt = db.compileStatement(
-                "INSERT INTO _forge_pending (op_id, kind, table_name, payload_json, created_at) VALUES (?,?,?,?,?)"
-            )
-            stmt.bindString(1, opId)
-            stmt.bindString(2, kind)
-            stmt.bindString(3, table)
-            stmt.bindString(4, payloadJson)
-            stmt.bindLong(5, System.currentTimeMillis())
-            stmt.executeInsert()
+            // Round-7 §10: the envelope write executes inside an explicit transaction so
+            // the during_pending_persistence checkpoint is genuinely mid-write — the
+            // insert has executed but the transaction has not committed.
+            db.execSQL("BEGIN IMMEDIATE")
+            try {
+                val stmt = db.compileStatement(
+                    "INSERT INTO _forge_pending (op_id, kind, table_name, payload_json, created_at) VALUES (?,?,?,?,?)"
+                )
+                stmt.bindString(1, opId)
+                stmt.bindString(2, kind)
+                stmt.bindString(3, table)
+                stmt.bindString(4, payloadJson)
+                stmt.bindLong(5, System.currentTimeMillis())
+                stmt.executeInsert()
+                com.example.data.local.MutationTestCheckpoints.hit("during_pending_persistence")
+                db.execSQL("COMMIT")
+            } catch (e: Exception) {
+                try { db.execSQL("ROLLBACK") } catch (_: Exception) {}
+                throw e
+            }
             com.example.data.local.MutationTestCheckpoints.hit("after_pending_persistence")
             "{\"status\":\"persisted\"}"
         } catch (e: Exception) {
@@ -935,9 +946,20 @@ class UserSqlEngine(
         try {
             val db = openWritable()
             ensurePendingTable(db)
-            val stmt = db.compileStatement("DELETE FROM _forge_pending WHERE op_id = ?")
-            stmt.bindString(1, opId)
-            stmt.executeUpdateDelete()
+            // Round-7 §10: finalization boundary — interruption here must never lose
+            // the envelope before its outcome is durably known; the delete executes
+            // in a transaction so a mid-delete death cannot produce a partial state.
+            com.example.data.local.MutationTestCheckpoints.hit("before_pending_finalization")
+            db.execSQL("BEGIN IMMEDIATE")
+            try {
+                val stmt = db.compileStatement("DELETE FROM _forge_pending WHERE op_id = ?")
+                stmt.bindString(1, opId)
+                stmt.executeUpdateDelete()
+                db.execSQL("COMMIT")
+            } catch (e: Exception) {
+                try { db.execSQL("ROLLBACK") } catch (_: Exception) {}
+                throw e
+            }
         } catch (_: Exception) { }
     }
 
@@ -946,6 +968,10 @@ class UserSqlEngine(
         return try {
             val db = openWritable()
             ensureOpsTable(db)
+            // Round-7 §10: reconciliation boundary — the outcome lookup IS the native
+            // core of runtime reconciliation; a process death here must leave the
+            // pending envelope intact so a later reconciliation retries safely.
+            com.example.data.local.MutationTestCheckpoints.hit("during_reconciliation")
             db.rawQuery("SELECT result_json FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
                 if (c.moveToFirst()) {
                     org.json.JSONObject().apply {

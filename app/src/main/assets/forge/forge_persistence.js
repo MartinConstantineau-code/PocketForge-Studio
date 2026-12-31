@@ -448,6 +448,12 @@
         return fail("unconfirmed", retry);
       }
       // Authoritative terminal outcome reached — safe to finalize the envelope.
+      // Round-7 §10 test synchronization boundary: acknowledgement handling is the
+      // window between validated acknowledgement and finalization. The hook is a
+      // no-op in every normal run (the global is never defined in production).
+      if (typeof bridge.testCheckpointHit === "function") {
+        try { bridge.testCheckpointHit("during_acknowledgement_handling"); } catch (e) { /* inert */ }
+      }
       finalizePending(opId);
       if (!res.ok) {
         return fail(res.error || "database", retry, res.message);

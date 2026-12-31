@@ -153,6 +153,16 @@ class OfflineAppJsBridge(
 
     @JavascriptInterface
     fun opOutcome(opId: String): String = onOpOutcome(opId)
+
+    /**
+     * Round-7 §10 controlled test synchronization boundary. Inactive during normal
+     * operation: a single reference comparison against a disarmed checkpoint. Only
+     * externally orchestrated process-termination tests arm the checkpoint mechanism.
+     */
+    @JavascriptInterface
+    fun testCheckpointHit(checkpoint: String) {
+        com.example.data.local.MutationTestCheckpoints.hit(checkpoint)
+    }
 }
 
 /**

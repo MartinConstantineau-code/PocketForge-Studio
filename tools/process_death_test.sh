@@ -117,7 +117,7 @@ preserve_diagnostics() {
   echo "-- logcat tail --"; adb logcat -d -t 80 2>/dev/null | grep -i "forgelocal\|processdeath\|checkpoint" | tail -20 || true
 }
 
-CHECKPOINTS="before_pending_persistence after_pending_persistence before_mutation during_transaction after_commit_before_ack"
+CHECKPOINTS="before_pending_persistence during_pending_persistence after_pending_persistence before_mutation during_transaction after_commit_before_ack during_acknowledgement_handling before_pending_finalization during_reconciliation"
 OVERALL=0
 
 for CP in $CHECKPOINTS; do

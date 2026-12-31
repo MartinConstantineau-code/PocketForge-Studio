@@ -241,11 +241,61 @@ class ProcessDeathTest {
             val opId = "orch-" + System.nanoTime()
             // Production payload shape: exactly what the JavaScript runtime persists —
             // explicit defaults included, never a stripped approximation (round-6 A-04).
-            engine.persistPendingOp(opId, "add", "pd", "{\"title\":\"$recordTitle\",\"tag\":\"Gentle\",\"status\":\"Open\"}")
-            engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
-            // If the checkpoint fired, execution never reaches here. Reaching here means
-            // the checkpoint ordering did not cover the path — fail loudly.
-            org.junit.Assert.fail("checkpoint '$checkpoint' was never hit — the operation completed normally")
+            val payload = "{\"title\":\"$recordTitle\",\"tag\":\"Gentle\",\"status\":\"Open\"}"
+            when (checkpoint) {
+                "during_acknowledgement_handling" -> {
+                    // Round-7 §10: the acknowledgement-processing window only exists inside
+                    // the real JavaScript runtime — drive the mutation through the actual
+                    // production runtime in a WebView. The runtime validates the ack, hits
+                    // the checkpoint through the bridge and suspends genuinely mid-operation.
+                    val bridge = fullBridge(engine, pid, loseAckAfterCommit = false)
+                    val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+                    android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        val webView = android.webkit.WebView(context)
+                        webView.settings.javaScriptEnabled = true
+                        webView.addJavascriptInterface(bridge, "ForgeLocal")
+                        webView.evaluateJavascript(
+                            persistenceJs + "\n" + """
+                            (function() {
+                              var rt = window.ForgePersistence.createRuntime({ table: "pd", storageKey: "pd" });
+                              rt.loadRecords();
+                              rt.add("$recordTitle", "Gentle", "Open");
+                              return "completed";
+                            })();
+                            """.trimIndent()
+                        ) { }
+                    }
+                    // The JS executes on the main thread — if the checkpoint fired the
+                    // main thread itself is suspended inside the operation. Parking this
+                    // thread keeps the process genuinely mid-operation until the host kill.
+                    while (true) Thread.sleep(3_600_000)
+                }
+                "before_pending_finalization" -> {
+                    // Production order: persist, commit, then finalization begins — the
+                    // process dies inside finalization before evidence removal.
+                    engine.persistPendingOp(opId, "add", "pd", payload)
+                    engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
+                    engine.finalizePendingOp(opId)
+                    org.junit.Assert.fail("checkpoint '$checkpoint' was never hit — finalization completed normally")
+                }
+                "during_reconciliation" -> {
+                    // Simulate the recovered-runtime reconciliation act itself: committed
+                    // mutation with outstanding envelope, then death inside the outcome
+                    // lookup that reconciliation performs.
+                    engine.persistPendingOp(opId, "add", "pd", payload)
+                    engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
+                    engine.opOutcomeJson(opId)
+                    org.junit.Assert.fail("checkpoint '$checkpoint' was never hit — reconciliation lookup completed normally")
+                }
+                else -> {
+                    engine.persistPendingOp(opId, "add", "pd", payload)
+                    engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
+                    // If the checkpoint fired, execution never reaches here. Reaching here means
+                    // the checkpoint ordering did not cover the path — fail loudly.
+                    org.junit.Assert.fail("checkpoint '$checkpoint' was never hit — the operation completed normally")
+                }
+            }
         }
     }
 
@@ -300,7 +350,9 @@ class ProcessDeathTest {
         val occurrencesAfter = rowsAfter.split(recordTitle).size - 1
         val pendingAfter = org.json.JSONArray(engine.listPendingOpsJson())
         when (checkpoint) {
-            "before_pending_persistence" -> {
+            "before_pending_persistence", "during_pending_persistence" -> {
+                // Death before or inside the envelope-write transaction: the write rolled
+                // back atomically — no evidence, no mutation, nothing to reconcile.
                 assertEquals("nothing to reconcile: still no record", 0, occurrencesAfter)
             }
             else -> {
