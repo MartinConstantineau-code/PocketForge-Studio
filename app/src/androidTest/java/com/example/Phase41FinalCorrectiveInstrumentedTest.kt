@@ -481,6 +481,113 @@ class Phase41FinalCorrectiveInstrumentedTest {
     @Test
     fun recordCount10kRoundTripBenchmark() = recordCountRoundTripBenchmark(10_000, "10k-records")
 
+    /**
+     * Round-7 §9 benchmark — many small files: a workspace of 500 small files through
+     * the production streaming export/restore workflow with peak-memory measurement.
+     */
+    @Test
+    fun manySmallFilesRoundTripBenchmark() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P108ManySmall", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            repeat(500) { i ->
+                repo.createWorkspaceFile(pid, "src/module${'$'}i/file${'$'}i.txt", "content of file ${'$'}i\n".repeat(3))
+            }
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val backupFile = java.io.File(ctx.cacheDir, "p108-manysmall.pfbak")
+            backupFile.delete()
+            val backupUri = android.net.Uri.fromFile(backupFile)
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped("p108ms".toCharArray(), backupUri, includeRecords = true)
+            }
+            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            repo.deleteProject(pid)
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup("p108ms".toCharArray(), backupUri)
+            }
+            assertEquals(1, report.restoredProjects)
+            val restored = repo.projects.first().first { it.name == "P108ManySmall" }
+            val sample = repo.readWorkspaceFile(restored.id, "src/module7/file7.txt")
+            assertTrue("small files must round-trip", sample.contains("content of file 7"))
+            recordBenchmark("many-small-files", exportM, restoreM, "files=500,backupBytes=${'$'}{backupFile.length()}")
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
+    /**
+     * Round-7 §9 benchmark — ten-project recovery: ten projects with datasets exported,
+     * deleted and restored through the production workflow with measurement.
+     */
+    @Test
+    fun tenProjectRecoveryRoundTripBenchmark() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pids = (1..10).map { i ->
+                val pid = repo.createProject("P108TenProj${'$'}i", "t", "Flutter", startBlank = true)
+                repo.previewEngine(pid).seedBenchmarkRows("tasks", 100)
+                pid
+            }
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val backupFile = java.io.File(ctx.cacheDir, "p108-tenproj.pfbak")
+            backupFile.delete()
+            val backupUri = android.net.Uri.fromFile(backupFile)
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped("p108tp".toCharArray(), backupUri, includeRecords = true)
+            }
+            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            pids.forEach { repo.deleteProject(it) }
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup("p108tp".toCharArray(), backupUri)
+            }
+            assertEquals("all ten projects must restore", 10, report.restoredProjects)
+            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10,backupBytes=${'$'}{backupFile.length()}")
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
+    /**
+     * Round-7 §9 benchmark — binary workspace content: byte-exact round trip of
+     * binary files through the production workflow with measurement.
+     */
+    @Test
+    fun binaryWorkspaceContentRoundTripBenchmark() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P108BinWs", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val random = java.util.Random(42)
+            val binary = ByteArray(2 * 1024 * 1024) { random.nextInt(256).toByte() }
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val wsDir = java.io.File(ctx.filesDir, "workspaces/project_$pid")
+            val binFile = java.io.File(wsDir, "assets/image.bin")
+            binFile.parentFile?.mkdirs()
+            binFile.writeBytes(binary)
+            val backupFile = java.io.File(ctx.cacheDir, "p108-binws.pfbak")
+            backupFile.delete()
+            val backupUri = android.net.Uri.fromFile(backupFile)
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped("p108bw".toCharArray(), backupUri, includeRecords = true)
+            }
+            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            repo.deleteProject(pid)
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup("p108bw".toCharArray(), backupUri)
+            }
+            assertEquals(1, report.restoredProjects)
+            val restored = repo.projects.first().first { it.name == "P108BinWs" }
+            val restoredFile = java.io.File(ctx.filesDir, "workspaces/project_${'$'}{restored.id}/assets/image.bin")
+            assertTrue("restored binary must exist", restoredFile.isFile)
+            val restoredBytes = restoredFile.readBytes()
+            assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
+            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${'$'}{binary.size},backupBytes=${'$'}{backupFile.length()}")
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
     private fun recordCountRoundTripBenchmark(count: Int, label: String) {
         // Mandatory benchmark: complete record round trip — export, restore,
         // verify — with peak working memory measured separately for each stage.

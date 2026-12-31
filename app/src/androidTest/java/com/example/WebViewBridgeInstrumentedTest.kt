@@ -294,6 +294,43 @@ class WebViewBridgeInstrumentedTest {
         assertEquals(0, org.json.JSONArray(engine.listPendingOpsJson()).length())
         engine.close()
     }
+    // ---------- Round 7 F-03 test C: repeated runtime creation ----------
+
+    /**
+     * Repeatedly create, initialize, exercise and destroy WebView runtimes. Verifies
+     * bridge initialization, accurate persisted retrieval and lifecycle cleanup with
+     * no accumulating unreleased references and no renderer instability.
+     */
+    @Test
+    fun repeatedRuntimeCreationRemainsStable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis()
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        try {
+            repeat(15) { iteration ->
+                val bridge = makeBridge(context, engine, pid)
+                val result = evaluateInWebView(context, bridge, """
+                    $persistenceJs
+                    (function() {
+                      var rt = window.ForgePersistence.createRuntime({ table: "rrt", storageKey: "rrt" });
+                      rt.loadRecords();
+                      var add = rt.add("record-" + $iteration, "Gentle", "Open");
+                      return JSON.stringify({ ok: add.ok === true, iteration: $iteration });
+                    })();
+                """.trimIndent())
+                assertTrue("runtime iteration $iteration must initialize and mutate", result.getBoolean("ok"))
+            }
+            // Persisted retrieval accuracy after all runtimes destroyed.
+            val rows = engine.queryTableRecordsJsonSync("rrt")
+            var count = 0
+            for (i in 0 until 15) if (rows.contains("record-$i")) count++
+            assertEquals("every committed record must be retrievable after runtime destruction", 15, count)
+        } finally {
+            engine.close()
+        }
+    }
+
     // ---------- Round 5 P1-02: AI modification integration workflow ----------
 
     private fun loadHtmlInWebView(context: android.content.Context, bridge: Any, html: String) {

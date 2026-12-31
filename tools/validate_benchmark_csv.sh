@@ -23,7 +23,7 @@ expected_revision = sys.argv[3]
 errors = []
 # Round-6 C-05: the validator must confirm the actual required scenario inventory —
 # a minimum COUNT of unrelated scenario names proves nothing.
-REQUIRED_SCENARIOS_STANDARD = {"1k-records", "10k-records", "100k-records", "100mb-workspace"}
+REQUIRED_SCENARIOS_STANDARD = {"1k-records", "10k-records", "100k-records", "100mb-workspace", "many-small-files", "ten-project-recovery", "binary-workspace-content"}
 try:
     with open(path) as f:
         rows = list(csv.DictReader(f))
