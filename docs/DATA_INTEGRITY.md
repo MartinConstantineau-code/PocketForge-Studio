@@ -67,6 +67,12 @@ See KNOWN_LIMITATIONS.md for the honest list.
   transaction. A retry after a lost acknowledgement returns the recorded result instead of
   re-executing — inserts cannot duplicate, toggles cannot double-flip, deletes and clears
   cannot re-run. The operation log is durable across process restarts and retention-capped.
+  Since the targeted corrective round, a durable **pending-operation ledger** (`_forge_pending`)
+  records each operation envelope before submission; recreated runtimes reconcile it against
+  `_forge_ops` — committed operations are never re-executed, uncommitted operations are
+  resubmitted with their original identity — so even a lost acknowledgement across WebView
+  or process recreation cannot duplicate a mutation. Retention pruning never removes outcomes
+  referenced by outstanding pending envelopes.
   Two legitimate identical entries remain independent: content is never used as duplicate proof.
 - **Structured read contract**: `listRecordsV2` returns `{"ok":true,"rows":[...]}` or
   `{"ok":false,"error":"read_failed"}`. A failed native read is never represented as a
@@ -118,7 +124,7 @@ collide with internal payloads.
 
 Backup export streams rows database→zip→cipher→destination; restore decrypts in
 chunks through a temporary file. Benchmark evidence: instrumented tests
-`backupMemoryScalingBenchmark` / `backupMemoryBenchmarkLargestSize` measure peak heap
+`backupMemoryScalingBenchmark` and the round-3 `MemoryProfiler` benchmarks measure peak heap and process RSS
 at 1,001/10,000/100,001 records — assertions require sub-linear scaling. Results are
 written to `backup-memory-benchmark.csv` on the test device during CI runs.
 
