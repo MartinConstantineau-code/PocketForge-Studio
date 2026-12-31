@@ -1,3 +1,24 @@
+## Targeted corrective round 3 — acceptance evidence update
+
+### Connected acceptance scenarios
+
+| Scenario | Production-path evidence |
+|---|---|
+| A — disaster recovery | `scenarioA_multiProjectDisasterRecovery`: ten projects, unicode user files, populated databases, encrypted export, structured preview validation, clean-environment restore, complete content verification, regeneration with proposal preservation, post-restore mutations, restart simulation, final verification |
+| B — independent runtimes | `pendingOperationReconcilesAcrossWebViewRecreationWithoutDuplication`: two genuine WebView instances, ack loss, automatic reconciliation, no duplication |
+| C — editor interruption | navigation failure matrix + debounce failure + save-completion race + rapid-typing navigation tests |
+| D — AI editing with existing data | storage contract tests (16/16) + disaster recovery regeneration step; production-integration limitation documented in KNOWN_LIMITATIONS |
+| E — deletion/migration lifecycle | `scenarioE_deletionRecoveryLifecycle` + migration retention tests with interrupted cleanup |
+
+### Round-3 benchmark configurations
+
+| Configuration | Test | Measurements |
+|---|---|---|
+| 100k records | `largeRecordCountRoundTripWithPeakMemoryMeasurement` (100,001 rows) | peak managed heap, peak VmRSS, baseline, duration — sampled at 25ms through production export and restore |
+| 100MB workspace | `largeWorkspace100MbRoundTripWithPeakMemoryMeasurement` (20 x 5MB binary) | same + exact byte counts verified post-round-trip |
+| 10 projects | `backupMultiProjectMemoryIsBoundedByStreaming` | heap/RSS bounds across the multi-project cycle |
+| Constrained memory | approximated by RSS assertions — documented limitation | — |
+
 # Phase 4.1 Corrective Round — Acceptance Report
 
 Scope: the nine audit findings plus scenarios A–E, within pull request #7.
