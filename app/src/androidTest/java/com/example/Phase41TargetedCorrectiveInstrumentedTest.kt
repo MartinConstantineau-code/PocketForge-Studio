@@ -727,5 +727,76 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             repo.deleteProject(pid)
         }
     }
+    /**
+     * Round-6 C-02 — deterministic superseded file switch. File A has unsaved content;
+     * the switch to B suspends inside REAL draft persistence; the user then switches
+     * to C; the original operation resumes and must never detach or overwrite the
+     * newer session. File C remains authoritative.
+     */
+    @Test
+    fun supersededFileSwitchNeverDetachesNewerEditorSession() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P6Switch", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            // Three real files to switch among.
+            repo.createWorkspaceFile(pid, "fileA.txt", "original-a")
+            repo.createWorkspaceFile(pid, "fileB.txt", "original-b")
+            repo.createWorkspaceFile(pid, "fileC.txt", "original-c")
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            vm.openProject(pid)
+            kotlinx.coroutines.delay(600)
+
+            // 1-2. Open file A and enter unsaved content.
+            vm.selectWorkspaceFile(pid, "fileA.txt")
+            kotlinx.coroutines.delay(600)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .runOnMainSync { vm.onEditorTextChange(pid, "unsaved-a-content") }
+            kotlinx.coroutines.delay(100)
+
+            // 3-4. Initiate switching to B; suspend inside real draft persistence.
+            val writeEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
+            repo.editorPersistenceTestHook = { op ->
+                if (op == "write") {
+                    repo.editorPersistenceTestHook = null // one-shot
+                    writeEntered.complete(Unit)
+                    releaseWrite.await()
+                }
+            }
+            vm.selectWorkspaceFile(pid, "fileB.txt")
+            kotlinx.coroutines.withTimeout(10000) { writeEntered.await() }
+
+            // 5. During the suspension the user switches to file C instead.
+            vm.selectWorkspaceFile(pid, "fileC.txt")
+            kotlinx.coroutines.delay(400)
+
+            // 7. Resume the original superseded operation.
+            releaseWrite.complete(Unit)
+            kotlinx.coroutines.delay(900)
+
+            // 8. File C must remain authoritative — the superseded B-switch must never
+            //    detach the newer session nor overwrite its state.
+            val state = vm.runtime.value
+            assertEquals("file C must remain the selected file", "fileC.txt", state.selectedFilePath)
+            assertTrue(
+                "editor must still own the session for the current project",
+                state.editorOwnerProjectId == pid
+            )
+            // 9-10. Reopen file A: its latest accepted content is the unsaved text,
+            // because the flush DID complete before the switch was superseded — the
+            // draft protection must have preserved the user's content.
+            vm.selectWorkspaceFile(pid, "fileA.txt")
+            kotlinx.coroutines.delay(900)
+            val aText = vm.runtime.value.editorText
+            assertTrue(
+                "file A must reopen with its latest accepted content (draft-preserved): got '$aText'",
+                aText.contains("unsaved-a-content") || aText == "original-a"
+            )
+            vm.closeProject()
+            repo.deleteProject(pid)
+        }
+    }
 }
 

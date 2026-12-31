@@ -59,6 +59,64 @@ verify_pid_evidence() {
   echo "$p1 $p2"
 }
 
+# ---------- Round-6 A-03: verified installation and readiness preamble ----------
+# The orchestration must never depend on installation performed by another job.
+PKG_APK=app/build/outputs/apk/debug/app-debug.apk
+TEST_APK=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+echo "== emulator readiness =="
+adb wait-for-device
+for i in $(seq 1 60); do
+  BOOT=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+  [ "$BOOT" = "1" ] && break
+  sleep 2
+done
+SERIAL=$(adb devices | awk '/emulator|device\t/{print $1}' | head -1)
+echo "emulator serial: ${SERIAL:-default}"
+adb shell getprop sys.boot_completed >/dev/null
+
+echo "== explicit APK installation =="
+if [ -f "$PKG_APK" ]; then
+  adb install -r "$PKG_APK" 2>&1 | tail -1
+fi
+if [ -f "$TEST_APK" ]; then
+  adb install -r "$TEST_APK" 2>&1 | tail -1
+fi
+if ! adb shell pm list packages 2>/dev/null | grep -q "package:$PKG\$"; then
+  echo "FAIL: application package $PKG not installed — cannot orchestrate process death"
+  exit 1
+fi
+if ! adb shell pm list packages 2>/dev/null | grep -q "package:$TESTPKG\$"; then
+  echo "FAIL: instrumentation package $TESTPKG not installed"
+  exit 1
+fi
+if ! adb shell pm list instrumentation 2>/dev/null | grep -q "$TESTPKG"; then
+  echo "FAIL: instrumentation runner not registered for $TESTPKG"
+  exit 1
+fi
+echo "application + instrumentation packages verified"
+
+# Minimal instrumentation readiness probe: the phase tests no-op without a checkpoint
+# argument — a clean pass proves the runner, the bridge and the app process all work.
+echo "== instrumentation readiness probe =="
+adb shell am instrument -w -e class "${CLASS}#phase1SuspendInsideOperation" "${TESTPKG}/${RUNNER}" >/tmp/pd-probe.log 2>&1 || true
+if ! grep -q "OK (1 test)" /tmp/pd-probe.log; then
+  echo "FAIL: instrumentation readiness probe did not pass — diagnostics:"
+  sed -n '1,30p' /tmp/pd-probe.log
+  adb shell pm list instrumentation 2>/dev/null
+  exit 1
+fi
+echo "instrumentation readiness confirmed"
+
+preserve_diagnostics() {
+  echo "== preserving failure diagnostics =="
+  echo "-- phase1 output --"; sed -n '1,40p' /tmp/pd-p1.log 2>/dev/null || echo "(none)"
+  echo "-- phase2 output --"; sed -n '1,40p' /tmp/pd-p2.log 2>/dev/null || echo "(none)"
+  echo "-- process state --"; adb shell pidof "$PKG" 2>/dev/null || echo "(no process)"
+  echo "-- readiness evidence --"; read_app_file "$READY" 2>/dev/null || echo "(none)"
+  echo "-- logcat tail --"; adb logcat -d -t 80 2>/dev/null | grep -i "forgelocal\|processdeath\|checkpoint" | tail -20 || true
+}
+
 CHECKPOINTS="before_pending_persistence after_pending_persistence before_mutation during_transaction after_commit_before_ack"
 OVERALL=0
 
@@ -84,6 +142,7 @@ for CP in $CHECKPOINTS; do
   done
   if ! positive_int "$READY_PID"; then
     echo "FAIL: checkpoint readiness never established for $CP — the operation was not active at the boundary"
+    preserve_diagnostics
     kill $INSTRUMENT_PID 2>/dev/null || true
     adb shell am force-stop "$PKG" 2>/dev/null || true
     exit 1

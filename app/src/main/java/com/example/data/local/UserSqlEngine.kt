@@ -827,6 +827,33 @@ class UserSqlEngine(
      * Blind INSERT OR REPLACE is prohibited: it would overwrite a pending operation
      * with different intent solely because the identifier matches.
      */
+    /**
+     * Round-6 A-04: payload identity is SEMANTIC, not string identity. Equivalent
+     * operation intents serialized with different property ordering are the same
+     * operation; genuinely different intents remain conflicts. Canonical form:
+     * keys sorted, values in normalized string representation.
+     */
+    private fun payloadsMatch(stored: String, incoming: String): Boolean {
+        if (stored == incoming) return true
+        return try {
+            canonicalPayload(org.json.JSONObject(stored)) == canonicalPayload(org.json.JSONObject(incoming))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun canonicalPayload(obj: org.json.JSONObject): String {
+        val keys = obj.keys().asSequence().toList().sorted()
+        return keys.joinToString("\u0001") { k ->
+            val v = obj.opt(k)
+            k + "\u0002" + when (v) {
+                is Number -> v.toDouble().toString()
+                null -> "null"
+                else -> v.toString()
+            }
+        }
+    }
+
     fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): String {
         com.example.data.local.MutationTestCheckpoints.hit("before_pending_persistence")
         return try {
@@ -837,7 +864,7 @@ class UserSqlEngine(
                 arrayOf(opId)
             ).use { c ->
                 if (c.moveToFirst()) {
-                    val identical = c.getString(0) == kind && c.getString(1) == table && c.getString(2) == payloadJson
+                    val identical = c.getString(0) == kind && c.getString(1) == table && payloadsMatch(c.getString(2), payloadJson)
                     return if (identical) "{\"status\":\"identical\"}" else "{\"status\":\"conflict\"}"
                 }
             }
@@ -867,7 +894,7 @@ class UserSqlEngine(
                 }
                 val ex = existing
                 if (ex != null) {
-                    val identical = ex.first == kind && ex.second == table && ex.third == payloadJson
+                    val identical = ex.first == kind && ex.second == table && payloadsMatch(ex.third, payloadJson)
                     return if (identical) "{\"status\":\"identical\"}" else "{\"status\":\"conflict\"}"
                 }
                 return org.json.JSONObject().apply {

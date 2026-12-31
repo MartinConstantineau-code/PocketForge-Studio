@@ -618,7 +618,14 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
         f.parentFile?.mkdirs()
         if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra\n")
-        f.appendText("$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$revision,$device,$api,$abi,$heapLimitMb,$extra\n")
+        val csvLine = "$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$revision,$device,$api,$abi,$heapLimitMb,$extra"
+        f.appendText(csvLine + "\n")
+        // Round-6 A-05: machine-readable logcat evidence channel. Instrumentation
+        // teardown uninstalls the application and wipes its external files directory,
+        // so the CSV file alone is not reliable evidence transport. Logcat survives
+        // teardown and is host-collectable — this is the primary evidence channel.
+        android.util.Log.i("BenchEvidence", "BENCHCSV|" + csvLine)
+        android.util.Log.i("BenchEvidence", "BENCHHDR|scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra")
         // Verify the write actually landed — a silent no-op write is not evidence.
         val verify = f.readText()
         if (!verify.contains("$scenario,")) {
@@ -829,7 +836,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                     content, repo2.readWorkspaceFile(restored.id, rel))
             }
             for (rel in listOf("proposals/assets/image.bin", "records/custom.bin")) {
-                val f = java.io.File(context.filesDir, "workspaces/project_${'$'}{restored.id}/" + rel)
+                val f = java.io.File(context.filesDir, "workspaces/project_" + restored.id + "/" + rel)
                 assertTrue("after restart: binary fixture $rel byte-exact", f.readBytes().contentEquals(binaryPayload))
             }
             repo2.deleteProject(restored.id)

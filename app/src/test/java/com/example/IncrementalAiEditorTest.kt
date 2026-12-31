@@ -547,5 +547,39 @@ class IncrementalAiEditorStorageContractTest {
         val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, renamed)
         org.junit.Assert.assertNull("consistent rename must be accepted: $verdict", verdict)
     }
+    @Test
+    fun embeddedRuntimeDeclarationNeverBlocksLegitimateEdits() {
+        // Round-6 A-02 regression: the embedded production persistence runtime
+        // contains `function createRuntime(config) {` — a DECLARATION, never a binding.
+        // A candidate inlining the runtime with legitimate runtime initializations
+        // plus a CSS-only modification must validate cleanly.
+        val runtimeStub = """
+            function createRuntime(config) {
+              var TABLE = config.table;
+              return { add: function() {}, list: function() {} };
+            }
+            global.ForgePersistence = { createRuntime: createRuntime, version: 4 };
+        """.trimIndent()
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+            $runtimeStub
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        // Positive control: unchanged application must be accepted.
+        val unchanged = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, base)
+        org.junit.Assert.assertNull("unchanged application must be accepted: $unchanged", unchanged)
+        // CSS-only modification must be accepted.
+        val cssOnly = base.replace("<body>", "<body class=" + 34.toChar() + "theme-calm" + 34.toChar() + ">")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, cssOnly)
+        org.junit.Assert.assertNull("CSS-only edit with embedded runtime must be accepted: $verdict", verdict)
+        // Negative control: storage reassignment must still be rejected.
+        val attack = base.replace("{ table: " + 34.toChar() + "expenses" + 34.toChar() + ", storageKey: " + 34.toChar() + "expenses" + 34.toChar() + " }",
+            "{ table: " + 34.toChar() + "customers" + 34.toChar() + ", storageKey: " + 34.toChar() + "customers" + 34.toChar() + " }")
+        val attackVerdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, attack)
+        org.junit.Assert.assertNotNull("storage reassignment must still be rejected", attackVerdict)
+    }
 }
 

@@ -867,6 +867,11 @@ class ForgeViewModel(
                 }
                 _runtime.update { it.copy(editorPersistenceFailure = false) }
             }
+            // Round-6 C-02: the flush suspended — revalidate BEFORE detaching anything.
+            // A superseded switch (user moved on to file C or closed the editor during
+            // persistence) must never clear a newer editor session, and undo history is
+            // retained until detachment actually commits.
+            if (session != editorSessionCounter) return@launch
             _runtime.update {
                 it.copy(
                     editorText = "",

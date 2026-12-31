@@ -318,6 +318,13 @@
       try {
         var r = JSON.parse(raw);
         if (!r || typeof r.status !== "string") return { status: "unknown" };
+        // Round-6 B-03: an unsupported preparation protocol version is unrecognized —
+        // it must never independently authorize submission.
+        if (r.protocolVersion != null &&
+            (typeof r.protocolVersion !== "number" || !isFinite(r.protocolVersion) ||
+             r.protocolVersion < 1 || r.protocolVersion > PROTOCOL_VERSION)) {
+          return { status: "unsupported-version" };
+        }
         return r;
       } catch (e) {
         return { status: "unknown" };
@@ -345,16 +352,53 @@
       }
       if (!r || typeof r !== "object") return null;
       if (typeof r.ok !== "boolean") return null;
-      if (r.protocolVersion != null && (typeof r.protocolVersion !== "number" || r.protocolVersion > PROTOCOL_VERSION)) return null;
+      if (!supportedVersion(r)) return null;
       if (r.ok === true) {
-        if (kind === "add" && typeof r.id !== "number") return null;
-        if (kind === "toggle" && typeof r.status !== "string") return null;
-        if ((kind === "remove" || kind === "clear") && typeof r.affected !== "number") return null;
+        // Round-6 B-02: operation-specific values are validated against the native
+        // data contract — integer validity, finiteness, identifier range and safe
+        // cross-language representation. A fractional, negative, zero, non-finite or
+        // unsafe-precision identifier is NOT a confirmed success.
+        if (kind === "add") {
+          if (!validRecordId(r.id)) return null;
+        }
+        if (kind === "toggle") {
+          if (typeof r.status !== "string" || !r.status.length) return null;
+        }
+        if (kind === "remove" || kind === "clear") {
+          if (typeof r.affected !== "number" || !isFinite(r.affected) ||
+              Math.floor(r.affected) !== r.affected || r.affected < 0 ||
+              r.affected > Number.MAX_SAFE_INTEGER) return null;
+        }
         return r;
       }
+      // Round-6 B-01: rejection must carry a RECOGNIZED authoritative rejection code.
+      // Unknown or future codes never finalize recovery evidence — an unrecognized
+      // label cannot prove the mutation never committed.
       if (typeof r.error !== "string" || !r.error.length) return null;
-      if (r.error === "unknown") return null;
+      if (RECOGNIZED_REJECTIONS.indexOf(r.error) < 0) return null;
       return r;
+    }
+
+    // Recognized authoritative rejection codes — the exact enum the native engine
+    // serializes (SqlOpError lowercased), minus none/unknown which are never
+    // authoritative terminal outcomes.
+    var RECOGNIZED_REJECTIONS = ["validation", "database", "storage", "unavailable", "conflict"];
+
+    function supportedVersion(r) {
+      // Round-6 B-03: unsupported protocol versions never authorize anything, in
+      // any phase. Missing version means the legacy unversioned protocol (supported).
+      if (r.protocolVersion == null) return true;
+      return typeof r.protocolVersion === "number" && isFinite(r.protocolVersion) &&
+        r.protocolVersion >= 1 && r.protocolVersion <= PROTOCOL_VERSION;
+    }
+
+    function validRecordId(id) {
+      if (typeof id !== "number" || !isFinite(id)) return false;
+      if (Math.floor(id) !== id) return false;
+      // SQLite rowids are positive 64-bit integers; JavaScript safely represents
+      // integers up to 2^53 — beyond that the representation is lossy and the
+      // outcome cannot be trusted.
+      return id >= 1 && id <= Number.MAX_SAFE_INTEGER;
     }
 
     // Unified durable-mutation execution (P0-01/P0-02). Every v3 mutation flows
@@ -425,6 +469,11 @@
       }
       if (!r || typeof r !== "object") return null;
       if (typeof r.committed !== "boolean") return null;
+      // Round-6 B-03: an unsupported outcome protocol version authorizes NOTHING —
+      // no resubmission, no finalization. The envelope is preserved untouched.
+      if (r.protocolVersion != null &&
+          (typeof r.protocolVersion !== "number" || !isFinite(r.protocolVersion) ||
+           r.protocolVersion < 1 || r.protocolVersion > PROTOCOL_VERSION)) return null;
       return r;
     }
 

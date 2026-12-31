@@ -224,7 +224,9 @@ class ProcessDeathTest {
             // Production mutation order: durable pending evidence FIRST, then the mutation.
             val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
             val opId = "orch-" + System.nanoTime()
-            engine.persistPendingOp(opId, "add", "pd", "{\"title\":\"$recordTitle\"}")
+            // Production payload shape: exactly what the JavaScript runtime persists —
+            // explicit defaults included, never a stripped approximation (round-6 A-04).
+            engine.persistPendingOp(opId, "add", "pd", "{\"title\":\"$recordTitle\",\"tag\":\"Gentle\",\"status\":\"Open\"}")
             engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
             // If the checkpoint fired, execution never reaches here. Reaching here means
             // the checkpoint ordering did not cover the path — fail loudly.

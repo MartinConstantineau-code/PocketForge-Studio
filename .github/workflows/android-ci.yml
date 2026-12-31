@@ -40,6 +40,7 @@ jobs:
           FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
         run: |
           node tools/js_tests/persistence.test.js
+          node tools/js_tests/protocol_probes.test.js
           node tools/js_tests/validate_generated.js "$FORGE_FIXTURE_DIR/app/index.html" "$FORGE_FIXTURE_DIR/html_runner/assets/index.html" "$FORGE_FIXTURE_DIR"/playable_*.html
       - uses: actions/upload-artifact@v4
         with:
@@ -117,10 +118,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            adb logcat -G 4M 2>/dev/null || true
+            adb logcat -c 2>/dev/null || true
             ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
-            # Round-5 P1-03: benchmark evidence collection is mandatory — no placeholder
-            # artifacts, no tolerated absence. A collection failure fails this job.
-            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results.csv
+            # Round-6 A-05: evidence collection survives instrumentation teardown —
+            # the logcat channel is primary because the app is uninstalled after the run.
+            bash tools/collect_benchmark_evidence.sh benchmark-results.csv
             bash tools/validate_benchmark_csv.sh benchmark-results.csv 3
             cat benchmark-results.csv
       - name: Upload benchmark measurements
@@ -148,7 +151,6 @@ jobs:
           script: |
             ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
             bash tools/process_death_test.sh
-            tools/process_death_test.sh
 
       - name: Constrained-memory benchmark execution
         if: always()
@@ -167,7 +169,7 @@ jobs:
           script: |
             adb shell dumpsys meminfo | head -5 || true
             ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
-            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results-constrained.csv
+            bash tools/collect_benchmark_evidence.sh benchmark-results-constrained.csv
             bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 1
             cat benchmark-results-constrained.csv
       - name: Upload constrained-memory benchmark measurements

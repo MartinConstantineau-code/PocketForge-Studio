@@ -548,8 +548,25 @@ object IncrementalAiEditor {
         while (true) {
             val idx = code.indexOf("createRuntime", searchFrom)
             if (idx < 0) break
-            val openParen = code.indexOf('(', idx)
-            if (openParen < 0) break
+            // Round-6 A-02: only actual initialization CALLS are bindings. Skip:
+            //  - function DECLARATIONS (`function createRuntime(config) {`) — the
+            //    embedded runtime implementation itself, whose body is not a binding;
+            //  - property references (`createRuntime: createRuntime`) — no call at all.
+            // A genuine call has its argument parentheses immediately after the name
+            // (modulo whitespace), never a parameter list of a declaration.
+            val prefixStart = maxOf(0, idx - 12)
+            val prefix = code.substring(prefixStart, idx)
+            if (Regex("function\\s*$").containsMatchIn(prefix)) {
+                searchFrom = idx + 1
+                continue
+            }
+            var cursor = idx + "createRuntime".length
+            while (cursor < code.length && code[cursor].isWhitespace()) cursor++
+            if (cursor >= code.length || code[cursor] != '(') {
+                searchFrom = idx + 1
+                continue
+            }
+            val openParen = cursor
             val openBrace = code.indexOf('{', openParen)
             if (openBrace < 0) { searchFrom = idx + 1; continue }
             var depth = 0
