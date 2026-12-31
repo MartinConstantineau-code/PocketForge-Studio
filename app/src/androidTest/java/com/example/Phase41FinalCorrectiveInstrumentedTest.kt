@@ -146,6 +146,39 @@ class Phase41FinalCorrectiveInstrumentedTest {
         }
     }
 
+    @Test
+    fun draftWriteFailureDuringFileSwitchPreservesOutgoingFile() {
+        val (context, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P001FileSwitch", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            repo.createWorkspaceFile(pid, "notes.txt", "committed-notes")
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            vm.openProject(pid)
+            var spins = 0
+            while (!(vm.runtime.value.editorOwnerProjectId == pid && !vm.runtime.value.editorLoading) && spins < 400) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            val originalPath = vm.runtime.value.selectedFilePath
+            vm.onEditorTextChange(pid, "unsaved-file-edits")
+            kotlinx.coroutines.delay(50)
+
+            repo.editorDraftWriteFaultInjection = true
+            vm.selectWorkspaceFile(pid, "notes.txt")
+            spins = 0
+            while (!vm.runtime.value.editorPersistenceFailure && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            repo.editorDraftWriteFaultInjection = false
+
+            val st = vm.runtime.value
+            assertTrue("failure must surface", st.editorPersistenceFailure)
+            assertEquals("file switch must abort — outgoing file content preserved", "unsaved-file-edits", st.editorText)
+            assertEquals("still bound to the outgoing file", originalPath, st.selectedFilePath)
+            repo.deleteProject(pid)
+        }
+    }
+
     // ---------- P0-02: restoration accounting — exactly one outcome per project ----------
 
     @Test
@@ -405,6 +438,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
             )
             android.util.Log.i("P108Bench", "largeWorkspace: growthMb=$growthMb durationMs=$durationMs")
             repo.deleteProject(restored.id)
+        }
+    }
+
+    @Test
+    fun multipleProjectsBackupRestoreBenchmark() {
+        val (context, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val ids = mutableListOf<Long>()
+            for (i in 1..10) {
+                val pid = repo.createProject("P108Multi$i", "t", "Flutter", startBlank = true)
+                repo.syncProjectFiles(pid)
+                repo.previewEngine(pid).seedBenchmarkRows("tasks", 100)
+                ids.add(pid)
+            }
+            System.gc()
+            kotlinx.coroutines.delay(100)
+            val before = Runtime.getRuntime().totalMemory()
+            val startedAt = System.currentTimeMillis()
+            val bytes = repo.buildEncryptedBackupBytes("p108m".toCharArray(), includeRecords = true)!!
+            ids.forEach { repo.deleteProject(it) }
+            val report = repo.restoreEncryptedBackupBytes("p108m".toCharArray(), bytes)
+            val durationMs = System.currentTimeMillis() - startedAt
+            val growthMb = (Runtime.getRuntime().totalMemory() - before) / (1024 * 1024)
+            assertTrue("restore errors: ${report.errors}", report.errors.isEmpty())
+            assertEquals("all ten projects restored", 10, report.restoredProjects)
+            val names = repo.visibleProjectNamesForTesting()
+            for (i in 1..10) assertTrue("project $i restored", names.contains("P108Multi$i"))
+            // Verify record fidelity on a sample project.
+            val sample = repo.projects.first().first { it.name == "P108Multi5" }
+            val sw = java.io.StringWriter()
+            val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
+            assertEquals(100L, inv.filter { it.table == "tasks" }.sumOf { it.rowCount })
+            android.util.Log.i("P108Bench", "multiProject: growthMb=$growthMb durationMs=$durationMs projects=10 rowsEach=100")
+            assertTrue("heap growth ${growthMb}MB bounded for 10-project backup", growthMb < 60)
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
 }

@@ -186,3 +186,22 @@ normal purge ordering plus obstructed-deletion survival and convergence.
 - 100 MB / low-memory benchmark cells are scaled to CI emulator constraints.
 - Legacy v1/v2 backup parsing reads file-by-file into memory (format-bounded, documented).
 - Flutter analyzer style infos remain (cosmetic).
+
+## Test corrections documented (audit methodology requirement)
+
+1. **Delimiter-conflict test**: the initial version expected `addRecordV3Sync` to THROW on
+   conflict. That was incorrect test design: the v3 API contract surfaces failures as
+   structured `SqlOpResult` values (error = CONFLICT) — the production behavior was already
+   the explicit-conflict surfacing the audit requires. The assertion was corrected to the
+   API contract; production code was not weakened.
+2. **Count-sensitive restoration tests**: initial versions did not account for backups
+   including EVERY active project — leftovers from earlier tests in the shared emulator
+   distorted outcome counts. Tests now purge leftovers first; the production accounting
+   was correct.
+3. **Streaming-parse consumers**: the disaster-recovery scenario read `entry.files` directly;
+   the streaming parser legitimately produces file-backed entries instead. Assertions now
+   read through the backing-agnostic accessor — same content expectations, new access path.
+4. **Storage-exhaustion and permission-failure tests**: both failure modes reach the draft
+   layer as IOException from the filesystem — indistinguishable at that boundary. The
+   deterministic write-fault injection therefore stands in for both; the distinction does
+   not exist at the layer where protection operates.
