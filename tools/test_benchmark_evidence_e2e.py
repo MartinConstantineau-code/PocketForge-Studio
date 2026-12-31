@@ -23,12 +23,16 @@ def csv_text(rows, header=HDR):
     return header + "\n" + "\n".join(rows) + "\n"
 
 
-def validate(path, expected_revision=REV, min_scenarios=7):
+def validate(path, expected_revision=REV, min_scenarios=7, expected_environment="standard"):
     env = dict(os.environ)
     if expected_revision is not None:
         env["EXPECTED_REVISION"] = expected_revision
     elif "EXPECTED_REVISION" in env:
         del env["EXPECTED_REVISION"]
+    if expected_environment is not None:
+        env["EXPECTED_ENVIRONMENT"] = expected_environment
+    elif "EXPECTED_ENVIRONMENT" in env:
+        del env["EXPECTED_ENVIRONMENT"]
     return subprocess.run(
         ["bash", "tools/validate_benchmark_csv.sh", path, str(min_scenarios)],
         capture_output=True, text=True, env=env, cwd=repo_root()
@@ -272,6 +276,50 @@ class TestRound10NegativeSuite(unittest.TestCase):
         valid, errors = self.validate_rows([row("1k-records", revision="deadbeefdeadbeef")])
         self.assertEqual(len(valid), 0)
         self.assertTrue(any("revision" in e for e in errors), errors)
+
+
+class TestRound11ReproducedFailures(unittest.TestCase):
+    """Round-11: the four independently reproduced evidence-validation escapes —
+    every one must now fail through the complete production evidence pipeline."""
+
+    def full_pipeline(self, rows, environment="standard", json_measurements=None):
+        """CSV + JSON companion through validate_benchmark_csv.sh exactly as CI invokes it."""
+        d = tempfile.mkdtemp()
+        p = write(d, csv_text(rows))
+        if json_measurements is not None:
+            import json as json_mod
+            with open(p.rsplit(".csv", 1)[0] + ".json", "w") as jf:
+                json_mod.dump({"environment": "standard", "header": HDR.split(","),
+                               "measurements": json_measurements}, jf)
+        return validate(p, expected_environment=environment)
+
+    def test_expected_success_with_actual_failure_rejected(self):
+        rows = [row(sc) for sc in SCENARIOS]
+        # expected pass, actual failure:AssertionError — reproduced escape #1
+        parts = rows[0].split(",")
+        parts[-2] = "failure:AssertionError"
+        rows[0] = ",".join(parts)
+        r = self.full_pipeline(rows)
+        self.assertNotEqual(r.returncode, 0, "expected-success/actual-failure must be rejected")
+
+    def test_standard_measurement_as_constrained_rejected(self):
+        rows = [row(sc) for sc in SCENARIOS]  # tagged 'standard'
+        r = self.full_pipeline(rows, environment="constrained")
+        self.assertNotEqual(r.returncode, 0, "standard measurements in constrained evidence must be rejected")
+
+    def test_malformed_measurement_alongside_valid_rejected(self):
+        rows = [row(sc) for sc in SCENARIOS]
+        rows.append("1k-records,notenoughcolumns")  # malformed — wrong width
+        r = self.full_pipeline(rows)
+        self.assertNotEqual(r.returncode, 0, "a malformed measurement alongside valid records must be fatal")
+
+    def test_identical_duplicate_json_measurement_rejected(self):
+        rows = [row(sc) for sc in SCENARIOS]
+        import csv as csvmod, io as io_mod
+        measurements = list(csvmod.DictReader(io_mod.StringIO(csv_text(rows))))
+        measurements.append(dict(measurements[0]))  # identical duplicate
+        r = self.full_pipeline(rows, json_measurements=measurements)
+        self.assertNotEqual(r.returncode, 0, "duplicate JSON measurement must be rejected before indexing")
 
 
 class TestCollectorUnits(unittest.TestCase):

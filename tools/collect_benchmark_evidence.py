@@ -222,7 +222,7 @@ def write_memory_artifacts(valid, out_csv, out_json):
         fh.write("\n")
 
 
-def validate_rows(header, rows, expected_revision=None):
+def validate_rows(header, rows, expected_revision=None, expected_environment=None):
     """Validate measurement records. Returns (valid_rows, errors)."""
     errors = []
     if header is None:
@@ -316,6 +316,25 @@ def validate_rows(header, rows, expected_revision=None):
         if not (ao == "pass" or ao == "interrupted" or ao.startswith("failure:") or ao == "unavailable"):
             errors.append(f"unconstrained actual_outcome in {rec.get('scenario')!r}: {ao!r}")
             continue
+        eo = rec.get("expected_outcome", "")
+        if not (eo == "pass" or eo == "interrupted" or eo.startswith("failure:") or eo == "unavailable"):
+            errors.append(f"unconstrained expected_outcome in {rec.get('scenario')!r}: {eo!r}")
+            continue
+        # Round-11 P1-04: scenario-specific expected-versus-actual agreement. Evidence of a
+        # failed scenario must NEVER be presented as passing evidence.
+        if eo == "pass" and ao != "pass":
+            errors.append(
+                f"OUTCOME_DIVERGENCE in {rec.get('scenario')!r}: expected pass but actual {ao!r} — failing evidence cannot pass"
+            )
+            continue
+        # Exact environment binding: measurements must come from the environment they claim.
+        if expected_environment is not None:
+            env = rec.get("environment", "")
+            if env and env != expected_environment:
+                errors.append(
+                    f"ENVIRONMENT_MISMATCH in {rec.get('scenario')!r}: {env!r} recorded in {expected_environment!r} collection"
+                )
+                continue
         if True:
             if not rec["abi"] or rec["abi"] == "unknown":
                 errors.append(f"missing ABI in {rec.get('scenario')!r}")
@@ -405,7 +424,7 @@ def main():
         print("BENCHMARK EVIDENCE FAILURE: no logcat records and no file artifact", file=sys.stderr)
         return 1
 
-    valid, errors = validate_rows(header, rows, expected_revision)
+    valid, errors = validate_rows(header, rows, expected_revision, expected_environment=environment)
     # Round-9 P1-04: conflicting duplicates and revision-binding violations corrupt the
     # meaning of every remaining record — they are FATAL even when valid rows survive.
     # Silently discarding a conflict and returning success with the residue is prohibited.

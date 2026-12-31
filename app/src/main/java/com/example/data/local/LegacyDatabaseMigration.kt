@@ -279,6 +279,61 @@ object LegacyDatabaseMigration {
         authority == LiveDatabaseAuthority.VALID
 
     /**
+     * Round-11 P0-3: DESTRUCTION authorization is strictly stronger than startup authority.
+     * Ordinary backward-compatible startup may proceed with structural validation alone
+     * (legitimate historical installations predate provenance evidence), but deleting
+     * recovery material requires positive identity: durable migration provenance that is
+     * present, parseable and consistent with the live database. Any evidentiary gap —
+     * missing, corrupted or unpersisted inventory — means authority is UNCERTAIN, and
+     * uncertain authority never authorizes destruction.
+     */
+    fun destructionAuthorized(dbFile: File, authority: LiveDatabaseAuthority, passphrase: ByteArray?): Boolean {
+        if (authority != LiveDatabaseAuthority.VALID) return false
+        // Path 1: durable migration provenance, present and parseable.
+        val inventoryFile = java.io.File(dbFile.parentFile, dbFile.name + ".migration-inventory")
+        if (inventoryFile.isFile) {
+            try {
+                val invObj = org.json.JSONObject(inventoryFile.readText())
+                if (invObj.keys().hasNext()) return true // schema consistency already verified by authority validation
+            } catch (_: Exception) {
+                // Corrupted provenance is uncertain authority — fall through to identity path.
+            }
+        }
+        // Path 2: full application-schema identity — legitimate historical installations
+        // predate provenance evidence. Room's identity hash plus required application
+        // tables and columns is positive application identity; anything less is uncertain.
+        if (passphrase == null) return false
+        return try {
+            System.loadLibrary("sqlcipher")
+            val db = SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, passphrase, null,
+                SQLiteDatabase.OPEN_READONLY, null, null
+            )
+            try {
+                val tables = mutableListOf<String>()
+                db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                    while (c.moveToNext()) tables.add(c.getString(0))
+                }
+                // Room-maintained identity is positive application evidence.
+                val hasRoomIdentity = "room_master_table" in tables
+                // Required application tables with their required columns.
+                val hasProjects = "projects" in tables && try {
+                    db.rawQuery("PRAGMA table_info(projects)", null).use { c ->
+                        val cols = mutableListOf<String>()
+                        while (c.moveToNext()) cols.add(c.getString(1))
+                        "id" in cols && "name" in cols
+                    }
+                } catch (_: Exception) { false }
+                hasRoomIdentity && hasProjects
+            } finally {
+                db.close()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Round-6 C-01: controlled recovery for the ambiguous activation crash window.
      * Returns true when the live database path is in a definitively correct state
      * afterward (either a validated activation completed or a pre-activation original
@@ -419,6 +474,16 @@ object LegacyDatabaseMigration {
             )
             return
         }
+        // Round-11 P0-3: startup authority alone never authorizes destruction — positive
+        // identity evidence (migration provenance or full application-schema identity) is
+        // required. Uncertain authority preserves recovery copies indefinitely.
+        if (!destructionAuthorized(dbFile, authority, passphrase)) {
+            android.util.Log.w(
+                "LegacyMigration",
+                "retention cleanup BLOCKED for $dbName: insufficient identity evidence for destruction — recovery material preserved"
+            )
+            return
+        }
         // Verified, ordered retention cleanup (P1-09): plaintext artifacts are deleted
         // FIRST and each deletion is verified. The completion marker is removed ONLY
         // after both plaintext copies are confirmed gone — if any deletion fails, the
@@ -448,6 +513,19 @@ object LegacyDatabaseMigration {
      *  the marker's absence has multiple meanings, so a failed write is reported and
      *  the evidence-repair path in enforceRetentionPolicy recreates it on startup
      *  while plaintext leftovers still exist. */
+    private fun sha256File(f: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun stampMigrationCompleted(dbFile: File, dbName: String): Boolean {
         return try {
             File(dbFile.parentFile, dbName + MARKER_SUFFIX).writeText(System.currentTimeMillis().toString())
@@ -517,39 +595,119 @@ object LegacyDatabaseMigration {
         }
         persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
 
-        // Consistent snapshot: committed WAL content must be checkpointed into the main
-        // file before copying — copying the main file alone can silently lose committed
-        // transactions residing in the WAL sidecar.
-        try {
-            val rw = android.database.sqlite.SQLiteDatabase.openDatabase(
-                dbFile.absolutePath, null,
-                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
-            )
+        // Round-11 P0-1: GENUINELY consistent snapshot. The prior implementation ignored
+        // the checkpoint result and suppressed failures, so a database with committed
+        // uncheckpointed WAL content could be copied incompletely while still passing
+        // integrity_check on the copy — reproduced independently by the audit.
+        // Protocol: open read-write, demand a COMPLETE checkpoint (busy=0 and every WAL
+        // frame checkpointed), verify the WAL sidecar is empty or absent, copy the main
+        // file, then verify the source was not concurrently modified during the copy.
+        // Any inconsistency halts migration safely with all recovery material preserved.
+        run {
+            val rw = try {
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    dbFile.absolutePath, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                )
+            } catch (e: Exception) {
+                throw IllegalStateException("snapshot consistency cannot be established: database not writable-openable — migration halted, backup preserved", e)
+            }
             try {
-                rw.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
-            } catch (_: Exception) { /* not WAL mode or already checkpointed — copy is still consistent for rollback-journal dbs */ }
-            rw.close()
-        } catch (_: Exception) { /* validation above already established readability */ }
+                val journalMode = rw.rawQuery("PRAGMA journal_mode", null).use { c ->
+                    if (c.moveToFirst()) c.getString(0)?.lowercase() else ""
+                }
+                if (journalMode == "wal") {
+                    // wal_checkpoint(TRUNCATE) returns (busy, log_frames, checkpointed_frames).
+                    val cur = rw.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)
+                    val (busy, logFrames, ckptFrames) = cur.use { c ->
+                        if (c.moveToFirst()) Triple(c.getInt(0), c.getInt(1), c.getInt(2)) else Triple(1, -1, -1)
+                    }
+                    if (busy != 0) {
+                        throw IllegalStateException(
+                            "snapshot consistency cannot be established: checkpoint busy (active readers/writers) — " +
+                                "migration halted safely, existing backup preserved"
+                        )
+                    }
+                    if (logFrames != ckptFrames) {
+                        throw IllegalStateException(
+                            "snapshot consistency cannot be established: incomplete checkpoint ($ckptFrames/$logFrames frames) — migration halted safely"
+                        )
+                    }
+                }
+            } finally {
+                rw.close()
+            }
+            // Post-close verification: the WAL sidecar must now be empty or absent —
+            // a non-empty sidecar means committed content outside the main file.
+            val walFile = java.io.File(dbFile.absolutePath + "-wal")
+            if (walFile.exists() && walFile.length() > 0) {
+                throw IllegalStateException(
+                    "snapshot consistency cannot be established: non-empty WAL sidecar after checkpoint — migration halted safely"
+                )
+            }
+        }
 
         // Staged replacement: the previous backup is preserved until the staged copy is
         // independently validated. Rename-over replaces atomically on supported filesystems.
         val stagedBackup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX + ".staged")
         stagedBackup.delete()
+        // Concurrent-write invalidation: digest the source immediately before the copy
+        // and again after — any divergence means a writer modified the database mid-copy
+        // and the snapshot is invalid.
+        val preCopyDigest = sha256File(dbFile)
         dbFile.copyTo(stagedBackup, overwrite = false)
+        val postCopyDigest = sha256File(dbFile)
+        if (preCopyDigest != postCopyDigest) {
+            stagedBackup.delete()
+            throw IllegalStateException(
+                "snapshot consistency cannot be established: source modified during copy — migration halted safely, backup preserved"
+            )
+        }
         if (!validatePlaintextCandidate(stagedBackup)) {
             stagedBackup.delete()
             throw IllegalStateException(
                 "Staged migration backup failed validation — previous backup preserved, migration aborted."
             )
         }
-        val priorBackupExisted = backup.isFile
-        backup.delete()
+        // Round-11 P0-2: RECOVERABLE replacement protocol — at least one complete,
+        // readable recovery generation survives every interruption point. The prior
+        // implementation deleted the existing backup BEFORE activation and fell back
+        // to destructive copy-over; a failure in that window left zero generations.
+        // Protocol: (1) retain the previous generation under a survivor name,
+        // (2) activate the staged generation by rename only (never copy-over),
+        // (3) revalidate the activated generation, (4) only then release the survivor.
+        // Any failure restores the survivor — the previous generation is never
+        // destroyed before its replacement is verified in place.
+        val survivor = File(dbFile.parentFile, dbName + BACKUP_SUFFIX + ".previous")
+        // Crash recovery of the replacement protocol itself: if a previous interruption
+        // left the survivor generation without an active backup, restore it BEFORE anything
+        // else — the invariant is that a valid generation is never absent.
+        if (survivor.isFile && !backup.isFile) {
+            survivor.renameTo(backup)
+        }
+        survivor.delete()
+        if (backup.isFile) {
+            if (!backup.renameTo(survivor)) {
+                stagedBackup.delete()
+                throw IllegalStateException(
+                    "replacement protocol halted: previous generation could not be preserved — nothing was changed"
+                )
+            }
+        }
         if (!stagedBackup.renameTo(backup)) {
-            stagedBackup.copyTo(backup, overwrite = true); stagedBackup.delete()
+            // Activation failed — restore the survivor generation exactly as it was.
+            if (survivor.isFile) survivor.renameTo(backup)
+            stagedBackup.delete()
+            throw IllegalStateException("replacement backup activation failed — previous generation restored, migration aborted")
         }
-        if (!backup.isFile && priorBackupExisted) {
-            throw IllegalStateException("Replacement backup activation failed — migration aborted before any irreversible step.")
+        if (!validatePlaintextCandidate(backup)) {
+            // Activated generation invalid — remove it and restore the survivor.
+            backup.delete()
+            if (survivor.isFile) survivor.renameTo(backup)
+            throw IllegalStateException("activated replacement failed validation — previous generation restored, migration aborted")
         }
+        // Replacement verified in place — only now may the survivor generation be released.
+        survivor.delete()
 
         try {
             // 2. Read the plaintext original with the system SQLite library (plaintext

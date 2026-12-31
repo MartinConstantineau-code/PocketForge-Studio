@@ -17,7 +17,7 @@ COLLECT_RC=0
 export EXPECTED_REVISION="${EXPECTED_REVISION:-${HEAD_SHA:-${GITHUB_SHA:-}}}"
 python3 tools/collect_benchmark_evidence.py "$OUT_CSV" "$ENVIRONMENT" || COLLECT_RC=$?
 if [ -f "$OUT_CSV" ]; then
-  EXPECTED_REVISION="$EXPECTED_REVISION" bash tools/validate_benchmark_csv.sh "$OUT_CSV" "$MIN_SCENARIOS" || COLLECT_RC=1
+EXPECTED_REVISION="$EXPECTED_REVISION" EXPECTED_ENVIRONMENT="$ENVIRONMENT" bash tools/validate_benchmark_csv.sh "$OUT_CSV" "$MIN_SCENARIOS" || COLLECT_RC=1
   cat "$OUT_CSV"
 fi
 # Round-10 Stage A: permanent test-discovery protection. Applies to FULL-suite runs only —

@@ -331,6 +331,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
         genuine.execSQL("CREATE TABLE tasks (id TEXT)")
         genuine.execSQL("INSERT INTO tasks VALUES ('migrated-record')")
         genuine.close()
+        // Round-11: destruction requires positive provenance — fixture records it.
+        java.io.File(dir, "$dbName.migration-inventory").writeText(org.json.JSONObject().put("tasks", 1).toString())
         val backup = java.io.File(dir, "$dbName.pre-encryption-backup")
         val aside = java.io.File(dir, "$dbName.migrated-plaintext")
         backup.writeText("plaintext-leftover")
@@ -348,6 +350,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val genuine2 = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile2.absolutePath, pass, null, null)
         genuine2.execSQL("CREATE TABLE tasks (id TEXT)")
         genuine2.close()
+        java.io.File(dbFile2.parentFile, "$dbName2.migration-inventory").writeText(org.json.JSONObject().put("tasks", 0).toString())
         val backup2 = java.io.File(dbFile2.parentFile, "$dbName2.pre-encryption-backup")
         backup2.mkdirs() // a DIRECTORY at the artifact path — delete() semantics differ
         java.io.File(backup2, "occupant").writeText("x") // non-empty: delete() fails
@@ -361,6 +364,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
         com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName2, pass)
         assertFalse(marker2.exists())
         dbFile.delete(); dbFile2.delete()
+        java.io.File(dir, "$dbName.migration-inventory").delete()
+        java.io.File(dbFile2.parentFile, "$dbName2.migration-inventory").delete()
     }
 
     // ---------- P1-05: adversarial workspace filenames survive regeneration ----------

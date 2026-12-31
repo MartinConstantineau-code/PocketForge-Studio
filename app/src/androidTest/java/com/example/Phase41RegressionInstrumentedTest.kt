@@ -1273,6 +1273,9 @@ class Phase41EndToEndInstrumentedTest {
             java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
             createGenuineEncryptedDb(dbFile, ByteArray(32) { 1 }, "retention-live-record")
             createGenuinePlaintextDb(backup, "retention-backup-record")
+            // Round-11: destruction requires positive provenance — consistent with fixture schema.
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory")
+                .writeText(org.json.JSONObject().put("seed_check", 1).toString())
             java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
             stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
@@ -1285,6 +1288,7 @@ class Phase41EndToEndInstrumentedTest {
             dbFile.delete(); backup.delete()
             java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
             java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
             context.deleteDatabase(dbName)
         }
     }
@@ -1492,6 +1496,132 @@ class Phase41EndToEndInstrumentedTest {
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue(dbFile.exists())
             assertFalse("eligible cleanup proceeds after positive validation", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-11 P0-1: a plaintext database in WAL mode with committed but UNCHECKPOINTED
+     * records must migrate with EVERY committed record — the audit reproduced a copy
+     * containing fewer records than committed while passing integrity_check.
+     */
+    @Test
+    fun walCommittedRecordsSurviveMigrationSnapshot() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_wal_snapshot.db"
+        val dbFile = context.getDatabasePath(dbName)
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            // Plaintext WAL-mode database with committed records.
+            val plain = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
+            plain.execSQL("PRAGMA journal_mode=WAL")
+            plain.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            plain.execSQL("INSERT INTO tasks VALUES ('wal-row-1', 'committed record one')")
+            plain.execSQL("INSERT INTO tasks VALUES ('wal-row-2', 'committed record two')")
+            plain.close()
+            // Migrate through the production pathway.
+            val report = com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(context, ByteArray(32) { 1 }, dbName)
+            assertTrue("migration must proceed for a valid plaintext database", report.migrated)
+            // EVERY committed record must be present in the encrypted result.
+            assertTrue(
+                "committed WAL record 1 must survive the migration snapshot",
+                encryptedDbContains(dbFile, ByteArray(32) { 1 }, "committed record one")
+            )
+            assertTrue(
+                "committed WAL record 2 must survive the migration snapshot",
+                encryptedDbContains(dbFile, ByteArray(32) { 1 }, "committed record two")
+            )
+            // The staged backup (recovery generation) must contain the same authoritative content.
+            val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+            assertTrue("recovery backup must exist", backup.isFile)
+            val backupDb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                backup.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+            )
+            val count = backupDb.rawQuery("SELECT COUNT(*) FROM tasks", null).use { c ->
+                c.moveToFirst(); c.getLong(0)
+            }
+            backupDb.close()
+            assertEquals("recovery backup must contain every committed record", 2L, count)
+        } finally {
+            dbFile.delete()
+            java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-11 P0-3: valid encrypted database WITHOUT provenance evidence — authority
+     * is uncertain, and uncertain authority must NEVER authorize destruction even when
+     * retention is long expired.
+     */
+    @Test
+    fun missingProvenanceNeverAuthorizesDestruction() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_no_provenance.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            createGenuineEncryptedDb(dbFile, ByteArray(32) { 1 }, "noprove-record")
+            createGenuinePlaintextDb(backup, "noprove-backup")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            // No migration-inventory written — provenance absent.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(
+                "recovery material MUST survive when provenance is absent — uncertain authority never destroys",
+                backup.exists()
+            )
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-11 P0-3: corrupted provenance evidence is uncertain authority — destruction blocked.
+     */
+    @Test
+    fun corruptedProvenanceNeverAuthorizesDestruction() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_corrupt_provenance.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            createGenuineEncryptedDb(dbFile, ByteArray(32) { 1 }, "corruptprove-record")
+            createGenuinePlaintextDb(backup, "corruptprove-backup")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").writeText("{corrupted-not-json")
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(
+                "recovery material MUST survive when provenance is corrupted",
+                backup.exists()
+            )
         } finally {
             dbFile.delete(); backup.delete()
             java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()

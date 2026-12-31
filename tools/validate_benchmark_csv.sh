@@ -27,11 +27,19 @@ if [ "${EXPECTED_REVISION:-}" = "local" ]; then
   exit 1
 fi
 
-python3 - "$CSV" "$MIN_SCENARIOS" "${EXPECTED_REVISION:-}" <<'PYEOF'
+# Round-11: exact environment binding is mandatory — standard measurements submitted
+# as constrained (or vice versa) are evidence substitution.
+if [ -z "${EXPECTED_ENVIRONMENT:-}" ]; then
+  echo "BENCHMARK EVIDENCE FAILURE: EXPECTED_ENVIRONMENT is missing or empty" >&2
+  exit 1
+fi
+
+python3 - "$CSV" "$MIN_SCENARIOS" "${EXPECTED_REVISION:-}" "${EXPECTED_ENVIRONMENT:-}" <<'PYEOF'
 import csv, sys, re, json, os
 
 path, min_scenarios = sys.argv[1], int(sys.argv[2])
 expected_revision = sys.argv[3]
+expected_environment = sys.argv[4]
 errors = []
 # Round-6 C-05: the validator must confirm the actual required scenario inventory —
 # a minimum COUNT of unrelated scenario names proves nothing.
@@ -55,7 +63,14 @@ else:
     if missing:
         errors.append(f"schema incomplete — missing columns: {missing}")
     seen_scenarios = set()
+    nexpected = len(required_cols)
     for i, r in enumerate(rows):
+        # Round-11: malformed record detection BEFORE any field access — DictReader
+        # silently tolerates wrong-width rows (None-valued or restkeyed). Explicit
+        # validation-error classification replaces substring heuristics.
+        if None in r or any(v is None for v in r.values()):
+            errors.append(f"row {i}: MALFORMED_RECORD — field count mismatch (expected {nexpected})")
+            continue
         sc = (r.get("scenario") or "").strip()
         if not sc:
             errors.append(f"row {i}: empty scenario identifier")
@@ -113,6 +128,20 @@ else:
             errors.append(f"row {i}: device configuration missing")
         if not (r.get("abi") or "").strip():
             errors.append(f"row {i} ({sc}): abi missing or empty")
+        # Round-11: expected versus actual outcome agreement. An expectation of success
+        # with an observed failure is a failed measurement, never a passing record.
+        exp_o = (r.get("expected_outcome") or "").strip()
+        act_o = (r.get("actual_outcome") or "").strip()
+        if exp_o == "pass" and act_o != "pass":
+            errors.append(f"row {i} ({sc}): OUTCOME_DIVERGENCE — expected pass but actual outcome is {act_o!r}")
+        if act_o == "pass" and exp_o not in ("pass",):
+            errors.append(f"row {i} ({sc}): OUTCOME_DIVERGENCE — actual pass inconsistent with expectation {exp_o!r}")
+        if act_o.startswith("failure:") and exp_o == "pass":
+            errors.append(f"row {i} ({sc}): OUTCOME_DIVERGENCE — observed failure recorded as expected-success measurement")
+        # Round-11: exact environment binding per measurement row.
+        rowenv = (r.get("environment") or "").strip()
+        if expected_environment and rowenv != expected_environment:
+            errors.append(f"row {i} ({sc}): ENVIRONMENT_MISMATCH — measurement tagged {rowenv!r} in {expected_environment!r} evidence")
 scenarios = {r.get("scenario","") for r in rows}
 if len(scenarios) < min_scenarios:
     errors.append(f"only {len(scenarios)} scenario(s) present, expected at least {min_scenarios}: {sorted(scenarios)}")
@@ -137,6 +166,13 @@ else:
             errors.append("JSON evidence has no measurements list")
         else:
             csv_by_scenario = {r.get("scenario"): r for r in rows}
+            # Round-11: duplicate detection BEFORE dictionary indexing — an identical
+            # or conflicting duplicate must never be silently collapsed.
+            json_scenarios = [m.get("scenario") for m in measurements if isinstance(m, dict)]
+            if len(json_scenarios) != len(set(json_scenarios)):
+                import collections
+                dupes = sorted(k for k, v in collections.Counter(json_scenarios).items() if v > 1)
+                errors.append(f"JSON_DUPLICATE_MEASUREMENT: duplicate scenario measurement(s) in JSON evidence: {dupes}")
             json_by_scenario = {m.get("scenario"): m for m in measurements if isinstance(m, dict)}
             if set(csv_by_scenario) != set(json_by_scenario):
                 errors.append(
