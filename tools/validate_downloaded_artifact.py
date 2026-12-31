@@ -41,7 +41,9 @@ def main():
     if os.path.isfile(json_path):
         try:
             jrows = json.load(open(json_path))
-            jscen = sorted(r.get("scenario", "") for r in (jrows if isinstance(jrows, list) else jrows.get("rows", [])))
+            # Evidence companion shape: {"environment":..., "header":[...], "measurements":[...]}
+            measurements = jrows if isinstance(jrows, list) else jrows.get("measurements", jrows.get("rows", []))
+            jscen = sorted(r.get("scenario", "") for r in measurements)
             if jscen != sorted(scenarios):
                 failures.append("CSV/JSON scenario inventory divergence in downloaded artifact")
         except Exception as e:
