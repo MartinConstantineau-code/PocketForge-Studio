@@ -14,6 +14,8 @@ import com.example.ui.viewmodel.ExperienceMode
 import com.example.ui.viewmodel.ForgeViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -131,5 +133,50 @@ class RecoveryStateComposeTest {
             repo.editorPersistenceTestHook = null
             runBlocking { repo.deleteProject(pid) }
         }
+    }
+
+    /**
+     * Round-10 P1-12: the recovery-required user-facing copy must genuinely exist and
+     * resolve in BOTH supported locales — English and French (fr-CA). A missing or
+     * fallback-only translation is a verification failure, and the copy must never
+     * recommend destructive action (clearing data, reinstalling).
+     */
+    @Test
+    fun recoveryRequiredCopyResolvesInBothLocales() {
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val ctx = instr.targetContext
+        val keys = listOf("recovery_required_title", "recovery_required_body", "recovery_required_retry")
+        val res = ctx.resources
+        val pkg = ctx.packageName
+        // English (default resources)
+        keys.forEach { key ->
+            val id = res.getIdentifier(key, "string", pkg)
+            assertTrue("missing string resource: $key", id != 0)
+            val value = res.getString(id)
+            assertTrue("$key must not be empty", value.isNotBlank())
+            assertFalse(
+                "$key must never recommend destructive self-harm",
+                value.contains("clear data", ignoreCase = true) || value.contains("reinstall", ignoreCase = true)
+            )
+        }
+        // French locale resolution: configuration override must yield genuinely French copy.
+        val frConfig = android.content.res.Configuration(ctx.resources.configuration)
+        frConfig.setLocale(java.util.Locale.forLanguageTag("fr-CA"))
+        val frCtx = ctx.createConfigurationContext(frConfig)
+        keys.forEach { key ->
+            val id = res.getIdentifier(key, "string", pkg)
+            val frValue = frCtx.resources.getString(id)
+            assertTrue("$key must resolve in fr-CA", frValue.isNotBlank())
+            assertFalse(
+                "$key in fr-CA must never recommend destructive self-harm",
+                frValue.contains("effacer les donn", ignoreCase = true) || frValue.contains("réinstaller", ignoreCase = true) || frValue.contains("reinstaller", ignoreCase = true)
+            )
+        }
+        // The French body must differ from the English body — fallback passthrough is a failure.
+        val bodyId = res.getIdentifier("recovery_required_body", "string", pkg)
+        assertNotEquals(
+            "fr-CA copy must be a genuine translation, not the English fallback",
+            res.getString(bodyId), frCtx.resources.getString(bodyId)
+        )
     }
 }
