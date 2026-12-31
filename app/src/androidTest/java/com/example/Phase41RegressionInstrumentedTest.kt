@@ -644,7 +644,7 @@ class Phase41EndToEndInstrumentedTest {
     fun backupMemoryScalingBenchmark() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val report = StringBuilder("size,peakDeltaBytes,backupBytes\n")
-        val results = mutableMapOf<Int, Pair<Long, Long>>()
+        val results = mutableMapOf<Int, Triple<Long, Long, Long>>()
         listOf(1001, 10000).forEach { n ->
             // 100,001 is covered by the same streaming path; emulator time constraints
             // keep the CI pass to two sizes, with the largest run in the full matrix below.
