@@ -149,5 +149,16 @@ jobs:
           # between the two phases and verifies the process identifier changes.
           # Test category: Process-death recovery (independently identifiable).
           script: |
-            ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+            # Install via explicit adb with readiness retries: gradle install tasks can
+            # race a freshly booted emulator's package manager.
+            for i in $(seq 1 30); do adb shell pm path android >/dev/null 2>&1 && break; sleep 2; done
+            for attempt in 1 2 3; do
+              adb install -r app/build/outputs/apk/debug/app-debug.apk && break || sleep 5
+            done
+            for attempt in 1 2 3; do
+              adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk && break || sleep 5
+            done
+            adb shell pm list packages | grep -c "com.example" || true
+            chmod +x tools/process_death_test.sh
             tools/process_death_test.sh
