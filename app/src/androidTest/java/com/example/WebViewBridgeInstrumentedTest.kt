@@ -353,10 +353,11 @@ class WebViewBridgeInstrumentedTest {
                 "var customersRuntime = ForgePersistence.createRuntime({ table: 'customers', storageKey: 'customers' });" +
                 "var tasksRuntime = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks' });" +
                 "function renderAll(){" +
-                "  expensesRuntime.list().then(function(rs){document.getElementById('expenses-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
-                "  customersRuntime.list().then(function(rs){document.getElementById('customers-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
-                "  tasksRuntime.list().then(function(rs){document.getElementById('tasks-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
+                "  document.getElementById('expenses-list').textContent=expensesRuntime.getRecords().map(function(r){return r.title}).join('|');" +
+                "  document.getElementById('customers-list').textContent=customersRuntime.getRecords().map(function(r){return r.title}).join('|');" +
+                "  document.getElementById('tasks-list').textContent=tasksRuntime.getRecords().map(function(r){return r.title}).join('|');" +
                 "}" +
+                "expensesRuntime.loadRecords();customersRuntime.loadRecords();tasksRuntime.loadRecords();" +
                 "renderAll();setInterval(renderAll,500);" +
                 "</script></body></html>"
         }
