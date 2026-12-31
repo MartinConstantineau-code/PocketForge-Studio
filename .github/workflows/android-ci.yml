@@ -121,9 +121,10 @@ jobs:
       - name: Constrained-memory benchmark execution
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
           arch: x86_64
-          emulator-options: -memory 1024 -no-snapshot
+          ram-size: 1024
+          emulator-options: -no-snapshot -no-boot-anim
           disable-animations: true
           # Genuine constrained execution: a 1GB-RAM emulator configuration. The
           # benchmark assertions are the same production streaming workflow — an RSS
