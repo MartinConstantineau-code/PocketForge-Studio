@@ -493,7 +493,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val pid = repo.createProject("P108ManySmall", "t", "Flutter", startBlank = true)
             repo.syncProjectFiles(pid)
             repeat(500) { i ->
-                repo.createWorkspaceFile(pid, "src/module${'$'}i/file${'$'}i.txt", "content of file ${'$'}i\n".repeat(3))
+                repo.createWorkspaceFile(pid, "src/module$i/file$i.txt", "content of file $i\n".repeat(3))
             }
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
             val backupFile = java.io.File(ctx.cacheDir, "p108-manysmall.pfbak")
@@ -562,7 +562,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val random = java.util.Random(42)
             val binary = ByteArray(2 * 1024 * 1024) { random.nextInt(256).toByte() }
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
-            val wsDir = java.io.File(ctx.filesDir, "workspaces/project_$pid")
+            val fm = com.example.data.local.LocalWorkspaceFileManager(ctx)
+            val wsDir = fm.getProjectDir(pid)
             val binFile = java.io.File(wsDir, "assets/image.bin")
             binFile.parentFile?.mkdirs()
             binFile.writeBytes(binary)
@@ -579,8 +580,12 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             assertEquals(1, report.restoredProjects)
             val restored = repo.projects.first().first { it.name == "P108BinWs" }
-            val restoredFile = java.io.File(ctx.filesDir, "workspaces/project_${'$'}{restored.id}/assets/image.bin")
-            assertTrue("restored binary must exist", restoredFile.isFile)
+            val restoredFile = java.io.File(fm.getProjectDir(restored.id), "assets/image.bin")
+            if (!restoredFile.isFile) {
+                val listing = fm.getProjectDir(restored.id).walkTopDown().filter { it.isFile }
+                    .joinToString(", ") { it.relativeTo(fm.getProjectDir(restored.id)).path + "(" + it.length() + ")" }
+                org.junit.Assert.fail("restored binary missing; restored project ${'$'}{restored.id} files: ${'$'}listing")
+            }
             val restoredBytes = restoredFile.readBytes()
             assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
             recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${'$'}{binary.size},backupBytes=${'$'}{backupFile.length()}")

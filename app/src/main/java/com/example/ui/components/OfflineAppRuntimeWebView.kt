@@ -239,6 +239,7 @@ fun OfflineAppRuntimeWebView(
                             return true
                         }
 
+                        @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
                         override fun onRenderProcessGone(
                             view: WebView?,
                             detail: android.webkit.RenderProcessGoneDetail?

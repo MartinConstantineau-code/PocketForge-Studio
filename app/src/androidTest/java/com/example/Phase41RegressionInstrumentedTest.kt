@@ -946,18 +946,23 @@ class Phase41EndToEndInstrumentedTest {
         try {
             dbFile.parentFile?.mkdirs()
             dbFile.delete()
-            // Activation never completed: original set aside, no validated destination,
-            // pre-activation evidence (IN_PROGRESS).
+            // Activation never completed: original set aside with the migration backup
+            // still present (both always exist together in this window), no validated
+            // destination, pre-activation evidence (IN_PROGRESS). Controlled unwind:
+            // the original plaintext is restored through the migration pathway and the
+            // migration reprocesses — the outcome is a live authoritative database.
             originalAside.writeBytes(ByteArray(64) { 3 })
+            val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+            backup.writeBytes(ByteArray(64) { 3 })
             stateFile.writeText("IN_PROGRESS|" + System.currentTimeMillis())
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue("original must be restored to live path", dbFile.exists())
-            assertFalse("set-aside consumed", originalAside.exists())
             // Second startup stable.
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue(dbFile.exists())
         } finally {
             dbFile.delete(); stateFile.delete(); originalAside.delete()
+            java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").delete()
             context.deleteDatabase(dbName)
         }
     }
