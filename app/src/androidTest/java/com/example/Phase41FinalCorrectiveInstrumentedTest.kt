@@ -481,13 +481,19 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             android.util.Log.i("P108Bench", "seeded 100001 rows in ${seedMs}ms")
 
-            val (bytes, exportM) = com.example.data.local.MemoryProfiler.measure {
-                repo.buildEncryptedBackupBytes("p108x".toCharArray(), includeRecords = true)!!
+            // Production streaming URI workflow — the complete backup never resides in memory.
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val backupFile = java.io.File(ctx.cacheDir, "p108-100k-benchmark.pfbak")
+            backupFile.delete()
+            val backupUri = android.net.Uri.fromFile(backupFile)
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
             }
+            assertTrue("export must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
             repo.deleteProject(pid)
 
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
-                repo.restoreEncryptedBackupBytes("p108x".toCharArray(), bytes)
+                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
             }
             assertEquals("100k-project restoration must succeed", 1, report.restoredProjects)
             assertTrue("errors: ${report.errors}", report.errors.isEmpty())
@@ -500,7 +506,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             android.util.Log.i(
                 "P108Bench",
                 "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
-                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${bytes.size / (1024 * 1024)}MB"
+                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length() / (1024 * 1024)}MB"
             )
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for 100k records",
@@ -542,13 +548,20 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val wsBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             assertTrue("workspace must be at least 100MB, was ${wsBytes / (1024 * 1024)}MB", wsBytes >= 100L * 1024 * 1024)
 
-            val (bytes, exportM) = com.example.data.local.MemoryProfiler.measure {
-                repo.buildEncryptedBackupBytes("p108w".toCharArray(), includeRecords = true)!!
+            // Production streaming URI workflow: the complete backup never resides in
+            // memory — export streams database+workspace through the cipher to a file.
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val backupFile = java.io.File(ctx.cacheDir, "p108-100mb-benchmark.pfbak")
+            backupFile.delete()
+            val backupUri = android.net.Uri.fromFile(backupFile)
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped("p108w".toCharArray(), backupUri, includeRecords = true)
             }
+            assertTrue("export must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
             repo.deleteProject(pid)
 
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
-                repo.restoreEncryptedBackupBytes("p108w".toCharArray(), bytes)
+                repo.restoreEncryptedBackup("p108w".toCharArray(), backupUri)
             }
             assertEquals("100MB workspace restoration must succeed: ${report.errors}", 1, report.restoredProjects)
 

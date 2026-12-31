@@ -123,3 +123,16 @@ CI on the emulator; constrained-memory environment approximated (documented).
 recreates markers while plaintext leftovers exist; the existing verified
 deletion-order correction retained. **Classification: VERIFIED** for implemented
 paths; the full 8-scenario matrix partially verified.
+
+## Test correction documented — benchmark workflow defect (caught by CI, run 52885201148)
+
+The first revision of the round-3 memory benchmarks called the byte-level backup
+workflow (`buildEncryptedBackupBytes` / `restoreEncryptedBackupBytes`), which
+materializes the complete backup in memory — the exact defect class the audit
+prohibited ("Represent byte-array workflows as production workflows"). The 100MB
+workspace benchmark correctly failed with OutOfMemoryError on the emulator,
+demonstrating that the byte-level path is unbounded. The benchmarks were corrected
+to the production streaming URI workflow (`exportEncryptedBackup` /
+`restoreEncryptedBackup` through content-resolver streams), which is the path real
+users exercise. The byte-level helpers remain only for small test fixtures and
+existing round-trip tests where total content is bounded.
