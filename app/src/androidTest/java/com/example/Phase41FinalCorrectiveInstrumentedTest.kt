@@ -508,6 +508,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
                     "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length() / (1024 * 1024)}MB"
             )
+            recordBenchmark("100k-records", exportM, restoreM, "backupBytes=${backupFile.length() / (1024 * 1024)}MB")
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for 100k records",
                 exportM.rssIncreaseMb < 350
@@ -574,6 +575,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 "100MB workspace round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
                     "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms"
             )
+            recordBenchmark("100mb-workspace", exportM, restoreM, "workspaceBytes=100MB")
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
                 exportM.rssIncreaseMb < 450
@@ -584,6 +586,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
             )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
+    }
+
+    private fun recordBenchmark(scenario: String, exportM: com.example.data.local.MemoryProfiler.Measurement, restoreM: com.example.data.local.MemoryProfiler.Measurement, extra: String = "") {
+        try {
+            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
+            if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,extra\n")
+            f.appendText("$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$extra\n")
+        } catch (_: Exception) { /* reporting must never fail the benchmark */ }
     }
 
     private fun measureTimeMillis(block: () -> Unit): Long {
@@ -626,6 +637,89 @@ class Phase41FinalCorrectiveInstrumentedTest {
             android.util.Log.i("P108Bench", "multiProject: growthMb=$growthMb durationMs=$durationMs projects=10 rowsEach=100")
             assertTrue("heap growth ${growthMb}MB bounded for 10-project backup", growthMb < 60)
             repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
+    // ---------- P0-05 byte-exact preservation of every workspace file ----------
+
+    @Test
+    fun binaryContentSurvivesByteExactAcrossWorkflow() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P005Binary", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val fm = com.example.data.local.LocalWorkspaceFileManager(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            )
+            val dir = fm.getProjectDir(pid)
+
+            // Binary fixture: all byte values, null bytes, invalid UTF-8 sequences.
+            val binary = ByteArray(4096) { i ->
+                when {
+                    i < 256 -> i.toByte()                        // all byte values 0..255
+                    i in 256..511 -> 0                           // embedded null bytes
+                    i in 512..515 -> byteArrayOf(0xC0.toByte(), 0xAF.toByte(), 0xE0.toByte(), 0x80.toByte())[i - 512] // invalid UTF-8
+                    else -> ((i * 131 + 7) % 251).toByte()       // randomized-ish binary
+                }
+            }
+            val empty = ByteArray(0)
+            val mixed = ("text-prefix-é" + 10.toChar()).toByteArray(Charsets.UTF_8) + binary.copyOf(600)
+
+            // Copies at adversarial paths including proposals/, internal-looking names.
+            val placements = mapOf(
+                "assets/image.bin" to binary,
+                "assets/archive.zip" to binary.copyOf(2048),
+                "proposals/app/index.html" to mixed,
+                "proposals/assets/image.bin" to binary,
+                "proposals/lib/main.dart.generated-1" to binary.copyOf(1024),
+                "records/custom.bin" to binary,
+                ".forge-user-data" to binary.copyOf(512),
+                "manifest.json" to binary.copyOf(300),
+                "assets/empty.bin" to empty
+            )
+            placements.forEach { (path, content) ->
+                val f = java.io.File(dir, path)
+                f.parentFile?.mkdirs()
+                f.writeBytes(content)
+            }
+            // Record exact original bytes (sha256 per file).
+            fun digest(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(b).joinToString("") { "%02x".format(it) }
+            val originalHashes = placements.mapValues { digest(it.value) }
+
+            // Export → preview → delete → restore.
+            val bytes = repo.buildEncryptedBackupBytes("p005".toCharArray(), includeRecords = true)!!
+            val mgr = com.example.data.local.PortableBackupManager(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            )
+            val preview = mgr.parseBackup("p005".toCharArray(), bytes)
+            assertTrue("preview checksum errors: ${preview.checksumErrors}", preview.checksumErrors.isEmpty())
+            preview.cleanup()
+            repo.deleteProject(pid)
+            val report = repo.restoreEncryptedBackupBytes("p005".toCharArray(), bytes)
+            assertEquals("restoration must succeed: ${report.errors}", 1, report.restoredProjects)
+
+            // Compare EVERY individual file byte-for-byte — not lengths, not aggregates.
+            val restored = repo.projects.first().first { it.name == "P005Binary" }
+            val restoredDir = fm.getProjectDir(restored.id)
+            placements.forEach { (path, content) ->
+                val f = java.io.File(restoredDir, path)
+                assertTrue("$path missing after restoration", f.isFile)
+                val restoredBytes = f.readBytes()
+                assertTrue(
+                    "$path content mismatch: expected sha ${originalHashes[path]?.take(12)}, len ${content.size} vs ${restoredBytes.size}",
+                    restoredBytes.contentEquals(content)
+                )
+            }
+
+            // Regeneration must not disturb user/legacy binary content.
+            fm.stagedWriteProjectFiles(restored.id, mapOf("app/index.html" to "<html>regenerated</html>"))
+            placements.forEach { (path, content) ->
+                val f = java.io.File(restoredDir, path)
+                assertTrue("$path corrupted by regeneration", f.isFile && f.readBytes().contentEquals(content))
+            }
+            repo.deleteProject(restored.id)
         }
     }
 }
