@@ -79,7 +79,10 @@ class PersistenceContractTest {
     fun `generated runnable html embeds the shared persistence runtime`() {
         val html = generatedGeneralHtml()
         assertTrue("runtime missing", html.contains("ForgePersistence.createRuntime"))
-        assertTrue("runtime version marker missing", html.contains("version: 3"))
+        // Version floor, not exact equality: the runtime legitimately advanced to v4
+        // (durable pending-operation ledger, P0-03) — pinning v3 would reject every
+        // future capability addition even when backward compatible.
+        assertTrue("runtime version marker missing", Regex("""version: [3-9]\d*""").containsMatchIn(html))
         assertTrue("save error banner missing", html.contains("save-error-banner"))
     }
 

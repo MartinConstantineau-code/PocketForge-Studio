@@ -136,3 +136,12 @@ to the production streaming URI workflow (`exportEncryptedBackup` /
 `restoreEncryptedBackup` through content-resolver streams), which is the path real
 users exercise. The byte-level helpers remain only for small test fixtures and
 existing round-trip tests where total content is bounded.
+
+## Test correction documented — version pinning (CI run 52885928481)
+
+`generated runnable html embeds the shared persistence runtime` pinned the exact
+string `version: 3`. The runtime legitimately advanced to version 4 when the
+durable pending-operation ledger was added (P0-03) — a backward-compatible
+capability addition, since v3 runtimes simply lack reconciliation. Pinning the
+exact version was incorrect because it rejected correct evolution rather than
+regressions; corrected to a version floor (>= 3).
