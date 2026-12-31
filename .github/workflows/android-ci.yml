@@ -142,7 +142,7 @@ jobs:
           ram-size: 1536M
           emulator-port: 5556
           emulator-boot-timeout: 1200
-          emulator-options: -no-snapshot -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           # Genuine constrained execution: a 1GB-RAM emulator configuration. The
           # benchmark assertions are the same production streaming workflow — an RSS
