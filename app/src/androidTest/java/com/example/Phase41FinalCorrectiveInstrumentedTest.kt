@@ -493,7 +493,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val sample = repo.projects.first().first { it.name == "P108Multi5" }
             val sw = java.io.StringWriter()
             val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
-            assertEquals(100L, inv.filter { it.table == "tasks" }.sumOf { it.rowCount })
+            assertEquals("physical rows must round-trip (isolation renames tables, so logical names never exist physically)", 100L,
+                inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount })
             android.util.Log.i("P108Bench", "multiProject: growthMb=$growthMb durationMs=$durationMs projects=10 rowsEach=100")
             assertTrue("heap growth ${growthMb}MB bounded for 10-project backup", growthMb < 60)
             repo.projects.first().forEach { repo.deleteProject(it.id) }
