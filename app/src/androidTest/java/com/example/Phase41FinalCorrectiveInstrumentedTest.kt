@@ -746,7 +746,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
     // ---------- Round 8 P1-05: remaining mandated scenarios ----------
 
     @Test
-    fun genuineLegacyV2BackupImportBenchmark() = kotlinx.coroutines.runBlocking {
+    fun genuineLegacyV2BackupImportBenchmark() {
+        kotlinx.coroutines.runBlocking {
         // Round-9 P1-02A: genuine historical backup compatibility. The fixture is
         // generated deterministically BY HAND from the documented v2 format — zip layout,
         // manifest shape, records document format — independent of the current exporter
@@ -852,9 +853,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
         fixtureFile.delete(); reexportFile.delete()
         repo.projects.first().forEach { repo.deleteProject(it.id) }
     }
+    }
 
     @Test
-    fun malformedTruncatedBackupRejectedRegression() = kotlinx.coroutines.runBlocking {
+    fun malformedTruncatedBackupRejectedRegression() {
+        kotlinx.coroutines.runBlocking {
         // Malformed-input regression (round-9 P1-02: retained separately from genuine
         // interruption): a truncated backup must be rejected, never silently restored.
         val (_, repo) = freshRepo()
@@ -887,9 +890,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
         assertTrue("no partial project may become visible", repo.projects.first().none { it.name == "P9Trunc" })
         truncatedFile.delete()
     }
+    }
 
     @Test
-    fun interruptedRestorationRetryBenchmark() = kotlinx.coroutines.runBlocking {
+    fun interruptedRestorationRetryBenchmark() {
+        kotlinx.coroutines.runBlocking {
         // Round-9 P1-02B: GENUINE interruption of a valid restoration already in progress —
         // a production-path injected failure fires midway through database restoration of an
         // intact backup. Verifies rollback/no-partial-visibility, recovery after restart
@@ -957,9 +962,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
             backupBytes = backupFile.length(), recordCount = 1000)
         repo2.projects.first().forEach { repo2.deleteProject(it.id) }
     }
+    }
 
     @Test
-    fun insufficientStoragePressureBenchmark() = kotlinx.coroutines.runBlocking {
+    fun insufficientStoragePressureBenchmark() {
+        kotlinx.coroutines.runBlocking {
         // Round-9 P1-02C: GENUINE insufficient-storage failure and recovery via controlled
         // filesystem failure injection at the production storage pathway. An ENOSPC-style
         // IOException fires during workspace restoration; verifies the failure actually
@@ -1021,6 +1028,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             "availableMb=$availableMb",
             backupBytes = backupFile.length(), recordCount = 10000)
         repo.projects.first().forEach { repo.deleteProject(it.id) }
+    }
     }
 
     private fun recordBenchmark(
