@@ -168,9 +168,9 @@ jobs:
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
             bash tools/collect_benchmark_evidence.sh benchmark-results-constrained.csv
-            EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 1
+            EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 4
             cat benchmark-results-constrained.csv
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
