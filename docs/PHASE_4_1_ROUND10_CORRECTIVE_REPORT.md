@@ -32,6 +32,26 @@ FAILED, NOT IMPLEMENTED. Nothing in this matrix is classified from documentation
 | Stage G process-death matrix preservation | VERIFIED (preserved) | 9/9 matrix unchanged; hooks remain test-only (arm-only, inert without test arming). |
 | Round-9 regressions (25 blocked tests) | IMPLEMENTED—UNVERIFIED | Expression-body methods converted to void-conformant block bodies; awaiting emulator execution evidence. |
 
+## CI-exposed defects corrected during this round
+
+The first full-inventory emulator execution (106/106 tests discovered — the round-9
+initialization blockage is resolved and the discovery protection now guards it permanently)
+exposed four defects in the round-10 changes themselves, all corrected:
+
+1. The in-transaction fault threshold (`rows >= 3`) never fired for small fixtures — the
+   injection was a silent no-op for exactly the fixtures exercising it, the audit's
+   "fault never injected" trap. Corrected to fire at the first genuinely inserted row.
+2. The hand-built v2 fixture was constructed with org.json.JSONObject, which does not
+   preserve key order — the streaming parser received rows before schema. Rebuilt as
+   ordered raw JSON.
+3. The survivor project was inside the interruption-test backup, corrupting restoration
+   counts — moved outside the backup per the audit's exact requirement.
+4. The retention-ordering test fixture predated the authority-validation model — corrected
+   to a genuine validated encrypted database (documented test correction).
+5. Additionally self-audited before execution: the fault-matrix fixture used an empty-tables
+   records payload that would have made the in-transaction fault unfireable — strengthened
+   to genuine import work with aligned inventory declarations.
+
 ## Honest summary
 
 The three critical production defects (P0-01/02/03) are corrected at the production level with
