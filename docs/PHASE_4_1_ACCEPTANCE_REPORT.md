@@ -148,3 +148,36 @@ benchmark execution on a genuine 1GB-RAM emulator configuration; (3) host-orches
 process-death recovery verification. Artifacts preserved: benchmark-results.csv,
 benchmark-results-constrained.csv. The exact executed revision is the PR head commit;
 GitHub records merge SHA vs head SHA in the check run.
+
+## Round-5 addendum (2026-12-31)
+
+Round-5 targeted the reliability closure: strict transaction protocol validation,
+genuine mid-operation process death, editor concurrency, migration evidence, rollback
+atomicity, AI validation integrity, benchmark collection, performance matrix, workspace
+lifecycle and bilingual recovery. Per-finding detail: PHASE_4_1_ROUND5_CORRECTIVE_REPORT.md.
+Honest coverage classifications: KNOWN_LIMITATIONS.md (round-5 section).
+
+### Scenario re-verification (round-5 revisions)
+
+- **A — disaster recovery**: unchanged coverage plus the mandated workspace lifecycle
+  fixtures including binary byte-exactness through backup/restore/restart.
+- **B — concurrent independent editors**: two-WebView suite plus the round-5 strict
+  protocol matrix at the JavaScript contract level (143/143).
+- **C — editor interruption**: deterministic file-list suspension test added;
+  reversed-ordering structurally prevented by the serialized draft mutex.
+- **D — AI modification**: now includes the mandated integration workflow — production
+  acceptance mechanism, launched application, executed runtime, verified displays.
+- **E — migration lifecycle**: evidence-hierarchy corrections with positive/negative
+  restoration evidence tests.
+
+### Round-5 defect discoveries during corrective work
+
+1. The AI integration workflow test initially used a promise-based API the runtime
+   does not have — self-caught before CI (synchronous `getRecords`/`loadRecords`).
+2. The validator correction initially broke legitimate renames by over-restricting
+   positional matching — root-caused (positional matching with pair equality can never
+   misroute data; the shared-name check is the correct guard) and corrected with
+   justification documented in code.
+3. The interrupted-migration regression test encoded the exact premise round 5
+   prohibits (absence of evidence authorizes restoration) — corrected with documented
+   justification and a new negative test.

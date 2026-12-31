@@ -723,15 +723,54 @@ class Phase41EndToEndInstrumentedTest {
             tmpDb.delete()
             marker.delete()
             dbFile.delete()
+            // Round-5 correction: restoration requires POSITIVE pre-activation evidence,
+            // never the mere absence of completion evidence. A genuine interrupted
+            // migration always persists IN_PROGRESS before creating the backup — write
+            // that durable state here, matching what the production migration writes.
+            val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+            stateFile.writeText("IN_PROGRESS|" + System.currentTimeMillis())
             com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(
                 context, ByteArray(32) { 1 }, dbName
             )
             assertTrue(
-                "interrupted migration must restore the original before completion",
+                "interrupted migration with positive pre-activation evidence must restore the original",
+                dbFile.exists()
+            )
+            stateFile.delete()
+        } finally {
+            dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-5 P0-04: a missing live database with a plaintext backup but NO migration
+     * evidence at all is ambiguous — never proof of pre-activation state. Absence of
+     * completion evidence alone must not authorize restoration: the process could have
+     * died inside the evidence-writing window after activation. The corrected contract
+     * refuses silent resurrection.
+     */
+    @Test
+    fun migrationRecoveryWithoutAnyEvidenceDoesNotRestore() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_evidenceless_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        try {
+            dbFile.parentFile?.mkdirs()
+            backup.writeBytes(ByteArray(16) + "plaintext leftover".toByteArray())
+            marker.delete(); stateFile.delete(); dbFile.delete()
+            com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(
+                context, ByteArray(32) { 1 }, dbName
+            )
+            assertFalse(
+                "absence of completion evidence alone must never authorize plaintext restoration",
                 dbFile.exists()
             )
         } finally {
-            dbFile.delete(); backup.delete(); marker.delete()
+            dbFile.delete(); backup.delete(); marker.delete(); stateFile.delete()
             context.deleteDatabase(dbName)
         }
     }

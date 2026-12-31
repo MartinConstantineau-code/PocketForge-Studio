@@ -67,3 +67,21 @@ uniqueness. CI: `Validate generated JavaScript contracts` step.
 | numerical benchmark recording (CSV artifact) + constrained-memory job | P1-04 | instrumented+CI |
 | restore warnings compose + localized strings | P1-05 | unit |
 | RecoveryStateComposeTest banner appear/retry/discard | P1-05 | Compose UI |
+
+
+## Round-5 additions (permanent)
+
+| Defect | Regression test | Type |
+|---|---|---|
+| Incomplete insert acknowledgement `{ok:true}` accepted without record id | persistence.test.js R5-2 | JS contract |
+| Incomplete rejection `{ok:false}` destroying recovery evidence | persistence.test.js R5-3/R5-3b | JS contract |
+| Malformed outcome lookup triggering resubmission | persistence.test.js R5-4 | JS contract |
+| Unknown/missing/future preparation statuses falling through to submission | persistence.test.js R5-1/R5-1b/R5-1c/R5-V | JS contract |
+| Incomplete toggle acknowledgement | persistence.test.js R5-X | JS contract |
+| Positional reassignment of a named component accepted | positionPreservingReassignmentOfNamedComponentIsRejected (unit) + aiModificationIntegrationWorkflowVerifiesActualDisplays (instrumented) | unit + WebView integration |
+| Save completion publishing stale file list/preview after project switch | fileListSuspensionDuringProjectSwitchNeverPublishesStaleState | instrumented, deterministic barrier |
+| Migration restoration authorized by absence of evidence | migrationRecoveryWithoutAnyEvidenceDoesNotRestore | instrumented |
+| Rollback/activation check-then-act race | atomic conditional SQL + per-project mutex (structural) | structural |
+| Benchmark evidence silently missing | recordBenchmark hard failure + validate_benchmark_csv.sh CI gate | CI structural |
+| Workspace fixtures displaced through lifecycle | mandatedWorkspacePreservationLifecycle | instrumented |
+| Mid-operation process death at 5 checkpoints | tools/process_death_test.sh matrix | host-orchestrated |
