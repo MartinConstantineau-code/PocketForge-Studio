@@ -223,3 +223,24 @@ machine but not each case individually automated.
   midway_database_restoration. The remaining durable boundaries (project staging, workspace
   extraction, pre/post-activation, cleanup) are covered by the round-4/5 fault-injection
   matrix tests but not as measured benchmark scenarios.
+
+## Round-10 honest additions
+
+- **Mid-restoration process-death matrix not implemented**: genuine host-orchestrated process
+  termination during backup restoration (7 interruption boundaries) is not yet implemented.
+  The existing 9/9 process-death matrix covers the record-save pipeline only. Interruption
+  testing of restoration currently uses in-process fault injection, not genuine process death.
+- **Full regression matrix for legacy binary backups incomplete**: byte-exact round-trip is
+  verified for an all-byte-values binary asset through the v2→v3 chain; misleading extensions,
+  nested binary proposals, large binaries and multi-entry mixed matrices are not yet executed.
+- **Migration backup-protection regression scenarios partially covered**: the production
+  sequence (validate-checkpoint-stage-validate-replace) is implemented; the 11 enumerated
+  regression scenarios are not all automated.
+- **15-fixture database-identity matrix incomplete**: positive (matching provenance) and
+  negative (unrelated single-table) fixtures are implemented; the remaining fixtures
+  (truncated/wrong-key/multi-userdb variants) are partially covered by the round-9 matrix.
+- **Concurrency/AI/proposal/save-failure matrices partially implemented** as classified in
+  docs/PHASE_4_1_ROUND10_CORRECTIVE_REPORT.md — see its traceability matrix.
+- **Artifact download-and-validate step not implemented**: benchmark artifacts are schema-
+  validated in CI before publication, but the round-10 independent download-verification
+  step is not implemented.
