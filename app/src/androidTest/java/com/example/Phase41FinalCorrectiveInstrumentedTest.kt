@@ -442,6 +442,29 @@ class Phase41FinalCorrectiveInstrumentedTest {
     }
 
     @Test
+    fun seededRowsAreVisibleToExportInventory() {
+        // Isolation probe: does seedBenchmarkRows data reach the backup inventory?
+        val (context, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P108SeedProbe", "t", "Flutter", startBlank = true)
+            repo.previewEngine(pid).seedBenchmarkRows("tasks", 100)
+            val bytes = repo.buildEncryptedBackupBytes("probe".toCharArray(), includeRecords = true)!!
+            val mgr = com.example.data.local.PortableBackupManager(context)
+            val parsed = mgr.parseBackup("probe".toCharArray(), bytes)
+            val entry = parsed.entries.first { it.name == "P108SeedProbe" }
+            val inv = org.json.JSONArray(entry.recordInventoryJson ?: "[]")
+            var declared = 0L
+            for (i in 0 until inv.length()) {
+                val o = inv.getJSONObject(i)
+                if (o.getString("table") == "tasks") declared += o.getLong("rowCount")
+            }
+            assertEquals("seeded rows must be visible to the export inventory", 100L, declared)
+            assertNotNull("records payload must exist", entry.recordsJson)
+            repo.deleteProject(pid)
+        }
+    }
+
+    @Test
     fun multipleProjectsBackupRestoreBenchmark() {
         val (context, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {

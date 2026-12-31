@@ -774,7 +774,11 @@ class Phase41EndToEndInstrumentedTest {
             val pid2 = System.currentTimeMillis() + 1
             val engine2 = com.example.data.local.UserSqlEngine(context, projectId = pid2)
             try {
-                val stats = kotlinx.coroutines.runBlocking { engine2.restoreBackupJson(java.io.StringReader(restored.recordsJson!!)) }
+                val recordsReader2: java.io.Reader = when {
+                    restored.recordsJsonFile != null -> java.io.FileReader(restored.recordsJsonFile)
+                    else -> java.io.StringReader(restored.recordsJson!!)
+                }
+                val stats = kotlinx.coroutines.runBlocking { recordsReader2.use { engine2.restoreBackupJson(it) } }
                 assertEquals("all 500 rows survive", 500L, stats.rows)
                 // New records can be added after restoration — sequences intact.
                 val add = engine2.addRecordV3Sync("tasks", "post-restore", "Gentle", "Open", "op-post-restore")
