@@ -661,7 +661,7 @@ function v3NativeWorld() {
         if (native.failAfterCommit) throw new Error("ack lost");
         return result;
       },
-      deleteRecordV3() { return JSON.stringify({ ok: true }); },
+      deleteRecordV3() { return JSON.stringify({ ok: true, affected: 1 }); },
       clearCompletedV3() { return JSON.stringify({ ok: true, affected: 0 }); }
     };
   }
@@ -860,6 +860,178 @@ for (const mode of ["null", "malformed", "missing-fields"]) {
   const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
   rt2.loadRecords(); // reconciliation runs with a failing lookup
   check("P0-02: failed outcome lookup never duplicates", native.rows.length === 1);
+}
+
+
+// ================= ROUND 5: strict transaction protocol validation =================
+
+// Case 1 — Unknown preparation status: zero submissions, no success, input preserved.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  bridge.persistPendingOp = function () { return JSON.stringify({ status: "unexpected" }); };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-one", "Gentle", "Open");
+  check("R5-1: unknown preparation status never submits", native.rows.length === 0);
+  check("R5-1: no false success", res.ok === false);
+  check("R5-1: blocked as preparation failure", res.error === "preparation");
+  check("R5-1: retry path preserved (input recoverable)", rt.hasPendingRetry() === true);
+}
+
+// Case 1b — missing status entirely also blocks.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  bridge.persistPendingOp = function () { return JSON.stringify({ message: "no status field" }); };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-one-b", "Gentle", "Open");
+  check("R5-1b: missing preparation status never submits", native.rows.length === 0 && res.ok === false);
+}
+
+// Case 1c — future/unsupported statuses block even when they look positive.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  bridge.persistPendingOp = function () { return JSON.stringify({ status: "persisted-v2-plus" }); };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-one-c", "Gentle", "Open");
+  check("R5-1c: unrecognized positive-looking status never submits", native.rows.length === 0 && res.ok === false);
+}
+
+// Case 2 — incomplete insert success {ok:true} without record id: uncertainty, evidence retained.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  const realAdd = bridge.addRecordV3;
+  bridge.addRecordV3 = function (t, title, tag, status, opId) {
+    realAdd(t, title, tag, status, opId); // commit happens natively
+    return JSON.stringify({ ok: true });  // but the ack lacks the record id
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-two", "Gentle", "Open");
+  check("R5-2: incomplete insert success is not confirmed success", res.ok === false);
+  check("R5-2: incomplete success surfaces uncertainty", res.error === "unconfirmed");
+  check("R5-2: pending evidence retained", Object.keys(native.pending).length === 1);
+  check("R5-2: commit may have landed — record exists natively", native.rows.length === 1);
+  // Reconciliation must recover without duplication.
+  const w2 = makeWorld({ bridge: makeBridge() });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords();
+  check("R5-2: reconciliation settles without duplication", native.rows.length === 1 && Object.keys(native.pending).length === 0);
+}
+
+// Case 3 — incomplete rejection {ok:false} after commit: never declared unsaved, evidence retained.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  const realAdd = bridge.addRecordV3;
+  bridge.addRecordV3 = function (t, title, tag, status, opId) {
+    realAdd(t, title, tag, status, opId); // commit lands
+    return JSON.stringify({ ok: false }); // but the rejection carries no recognized error
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-three", "Gentle", "Open");
+  check("R5-3: incomplete rejection never declared definitely-unsaved", res.error === "unconfirmed");
+  check("R5-3: pending evidence retained despite negative ack", Object.keys(native.pending).length === 1);
+  const w2 = makeWorld({ bridge: makeBridge() });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords();
+  check("R5-3: authoritative lookup settles the truth (committed once)", native.rows.length === 1 && Object.keys(native.pending).length === 0);
+}
+
+// Case 3b — error:"unknown" is not an authoritative rejection either.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  const realAdd = bridge.addRecordV3;
+  bridge.addRecordV3 = function (t, title, tag, status, opId) {
+    realAdd(t, title, tag, status, opId);
+    return JSON.stringify({ ok: false, error: "unknown" });
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-three-b", "Gentle", "Open");
+  check("R5-3b: error=unknown remains uncertain", res.error === "unconfirmed");
+  check("R5-3b: evidence retained", Object.keys(native.pending).length === 1);
+}
+
+// Case 4 — malformed outcome lookup: no automatic resubmission, evidence preserved.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  native.failAfterCommit = true;
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  rt.add("case-four", "Gentle", "Open");
+  const bridge2 = makeBridge();
+  bridge2.opOutcome = function () { return "bad"; };
+  const rowsBefore = native.rows.length;
+  const w2 = makeWorld({ bridge: bridge2 });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords();
+  check("R5-4: malformed lookup never resubmits", native.rows.length === rowsBefore);
+  check("R5-4: pending evidence preserved through malformed lookup", Object.keys(native.pending).length === 1);
+  // After the bridge recovers, reconciliation settles correctly.
+  const w3 = makeWorld({ bridge: makeBridge() });
+  const rt3 = w3.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt3.loadRecords();
+  check("R5-4: recovery completes after bridge becomes available", Object.keys(native.pending).length === 0 && native.rows.length === 1);
+}
+
+// Cross-type matrix: toggle/remove/clear all enforce operation-specific fields.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  // insert a row first through a healthy path
+  const w0 = makeWorld({ bridge: makeBridge() });
+  const rt0 = w0.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt0.loadRecords();
+  rt0.add("matrix-row", "Gentle", "Open");
+  const rowId = native.rows[0].id;
+
+  // toggle ack missing required status field
+  bridge.toggleStatusV3 = function (t, id, opId) {
+    if (!native.ops[opId]) {
+      const row = native.rows.find((r) => Number(r.id) === Number(id));
+      if (row) row.status = row.status === "Done" ? "Open" : "Done";
+      native.ops[opId] = JSON.stringify({ ok: true, status: row ? row.status : "Open" });
+    }
+    return JSON.stringify({ ok: true }); // missing status
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const tres = rt.toggle(rowId);
+  check("R5-X: incomplete toggle ack remains uncertain", tres.ok === false && tres.error === "unconfirmed");
+  check("R5-X: toggle evidence retained", Object.keys(native.pending).length === 1);
+}
+
+// Unsupported protocol version is uncertain.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  const realAdd = bridge.addRecordV3;
+  bridge.addRecordV3 = function (t, title, tag, status, opId) {
+    realAdd(t, title, tag, status, opId);
+    return JSON.stringify({ ok: true, id: native.rows[0] ? native.rows[0].id : 1, protocolVersion: 99 });
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("case-version", "Gentle", "Open");
+  check("R5-V: unsupported protocol version remains uncertain", res.ok === false && res.error === "unconfirmed");
+  check("R5-V: evidence retained on version mismatch", Object.keys(native.pending).length === 1);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

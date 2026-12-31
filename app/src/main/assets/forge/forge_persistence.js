@@ -324,11 +324,19 @@
       }
     }
 
-    // P0-02 reliability closure: a mutation acknowledgement is a DEFINITE outcome
-    // only when it is well-formed and carries a boolean ok field plus the protocol
-    // fields the operation needs. Null, empty, malformed, missing fields or wrong
-    // types are all uncertain — the commit may already have landed.
-    function definiteResult(raw) {
+    // Strict transaction protocol (round 5): a mutation acknowledgement is a
+    // DEFINITE outcome only when it is well-formed AND carries every field the
+    // specific operation type requires. A bare boolean ok is never sufficient:
+    //   - insert success requires the committed numeric record id;
+    //   - toggle success requires the resulting status string;
+    //   - delete/clear success requires the numeric affected count;
+    //   - rejection requires recognized error information establishing a definite
+    //     rejection ("unknown" is by definition NOT authoritative).
+    // Null, empty, malformed, wrong types, missing fields, unsupported protocol
+    // versions and unrecognized rejection reasons are ALL uncertain outcomes —
+    // the commit may already have landed, so recovery evidence must survive.
+    var PROTOCOL_VERSION = 1;
+    function definiteResult(raw, kind) {
       if (raw == null) return null;
       var r = raw;
       if (typeof raw === "string") {
@@ -337,6 +345,15 @@
       }
       if (!r || typeof r !== "object") return null;
       if (typeof r.ok !== "boolean") return null;
+      if (r.protocolVersion != null && (typeof r.protocolVersion !== "number" || r.protocolVersion > PROTOCOL_VERSION)) return null;
+      if (r.ok === true) {
+        if (kind === "add" && typeof r.id !== "number") return null;
+        if (kind === "toggle" && typeof r.status !== "string") return null;
+        if ((kind === "remove" || kind === "clear") && typeof r.affected !== "number") return null;
+        return r;
+      }
+      if (typeof r.error !== "string" || !r.error.length) return null;
+      if (r.error === "unknown") return null;
       return r;
     }
 
@@ -350,17 +367,22 @@
     // retry closure carries the ORIGINAL operation identity.
     function executeDurable(kind, opId, payload, submit, retry, succeed) {
       var pp = persistPendingResult(opId, kind, payload);
-      if (pp.status === "conflict") {
-        return fail("conflict", null);
-      }
-      if (pp.status === "unavailable" || pp.status === "failed") {
+      // Strict preparation protocol: ONLY explicitly recognized positive outcomes
+      // authorize submission. Unrecognized, missing or invalid statuses — including
+      // statuses a future version might add — must never fall through into the
+      // submission pathway.
+      if (pp.status !== "persisted" && pp.status !== "identical") {
+        if (pp.status === "conflict") {
+          return fail("conflict", null);
+        }
+        if (pp.status === "unknown") {
+          // The pending-write outcome cannot be established. Do not submit: a retry
+          // with the same identity resolves the ambiguity — a landed write reports
+          // "identical" and proceeds; an absent write is established fresh.
+          return fail("unconfirmed", retry);
+        }
+        // failed / unavailable / missing / unrecognized / invalid — all block.
         return fail("preparation", retry);
-      }
-      if (pp.status === "unknown") {
-        // The pending-write outcome cannot be established. Do not submit: a retry
-        // with the same identity resolves the ambiguity — a landed write reports
-        // "identical" and proceeds; an absent write is established fresh.
-        return fail("unconfirmed", retry);
       }
       // "persisted" or "identical" — recovery evidence confirmed. Submit.
       var raw;
@@ -369,7 +391,7 @@
       } catch (e) {
         return fail("unconfirmed", retry);
       }
-      var res = definiteResult(raw);
+      var res = definiteResult(raw, kind);
       if (!res) {
         // Null, empty, malformed or structurally invalid acknowledgement — the
         // commit state is unknown. The envelope survives; NEVER finalize here.
@@ -388,8 +410,22 @@
       try { bridge.finalizePendingOp(opId); } catch (e) { /* remains for next reconciliation — harmless */ }
     }
 
+    // Strict outcome-lookup validation: a lookup result is evidence ONLY when it
+    // is a well-formed object carrying a boolean committed field. Malformed JSON,
+    // wrong types, missing fields and exceptions are all UNAVAILABLE evidence —
+    // never proof of absence, never a trigger for automatic resubmission.
     function opOutcome(opId) {
-      try { return parseResult(bridge.opOutcome(opId)); } catch (e) { return null; }
+      var raw;
+      try { raw = bridge.opOutcome(opId); } catch (e) { return null; }
+      if (raw == null) return null;
+      var r = raw;
+      if (typeof raw === "string") {
+        if (!raw.length) return null;
+        try { r = JSON.parse(raw); } catch (e) { return null; }
+      }
+      if (!r || typeof r !== "object") return null;
+      if (typeof r.committed !== "boolean") return null;
+      return r;
     }
 
     var reconciled = false;
