@@ -1018,7 +1018,7 @@ class ForgeRepository(
                             restoreFaultInjection == "during_rollback"
                         if (injectMidImport) {
                             com.example.data.local.UserSqlEngine.midwayRowFaultInjector = { rows ->
-                                if (rows >= 3) throw InjectedRestoreFault("midway_database_restoration")
+                                if (rows >= 1) throw InjectedRestoreFault("midway_database_restoration")
                             }
                         }
                         val stats = try {

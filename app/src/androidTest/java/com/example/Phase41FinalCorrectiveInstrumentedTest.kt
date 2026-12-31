@@ -320,15 +320,24 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val dbName = "retention_test.db"
         val dbFile = context.getDatabasePath(dbName)
         val dir = dbFile.parentFile!!
-        // Simulate completed migration: encrypted-looking live db + plaintext leftovers + aged marker.
-        dbFile.writeBytes(byteArrayOf(1, 2, 3, 4)) // non-plaintext header (encrypted never starts with SQLite magic)
+        // Round-10 documented test correction: the previous fixture used a 4-byte fake
+        // "encrypted-looking" database and no passphrase — under the corrected authority
+        // semantics, retention cleanup requires a positively validated genuine encrypted
+        // database, so the fake fixture could never exercise the ordering guarantee.
+        // Corrected fixture: a genuine SQLCipher database opened/validated with its key.
+        System.loadLibrary("sqlcipher")
+        val pass = ByteArray(32) { 7 }
+        val genuine = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, pass, null, null)
+        genuine.execSQL("CREATE TABLE tasks (id TEXT)")
+        genuine.execSQL("INSERT INTO tasks VALUES ('migrated-record')")
+        genuine.close()
         val backup = java.io.File(dir, "$dbName.pre-encryption-backup")
         val aside = java.io.File(dir, "$dbName.migrated-plaintext")
         backup.writeText("plaintext-leftover")
         aside.writeText("plaintext-leftover-2")
         val marker = java.io.File(dir, "$dbName.migration-completed-at")
         marker.writeText("1") // ancient — retention due
-        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName)
+        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName, pass)
         assertFalse("plaintext backup purged after retention", backup.exists())
         assertFalse("set-aside original purged after retention", aside.exists())
         assertFalse("marker removed only after artifacts verified gone", marker.exists())
@@ -336,18 +345,20 @@ class Phase41FinalCorrectiveInstrumentedTest {
         // Failure case: undeletable artifact (directory collision) — marker must SURVIVE.
         val dbName2 = "retention_test2.db"
         val dbFile2 = context.getDatabasePath(dbName2)
-        dbFile2.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val genuine2 = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile2.absolutePath, pass, null, null)
+        genuine2.execSQL("CREATE TABLE tasks (id TEXT)")
+        genuine2.close()
         val backup2 = java.io.File(dbFile2.parentFile, "$dbName2.pre-encryption-backup")
         backup2.mkdirs() // a DIRECTORY at the artifact path — delete() semantics differ
         java.io.File(backup2, "occupant").writeText("x") // non-empty: delete() fails
         val marker2 = java.io.File(dbFile2.parentFile, "$dbName2.migration-completed-at")
         marker2.writeText("1")
-        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName2)
+        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName2, pass)
         assertTrue("marker must survive while plaintext artifacts remain", marker2.exists())
         assertTrue("failed artifact still present", backup2.exists())
         // Recovery: clear the obstruction — next pass converges.
         backup2.deleteRecursively()
-        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName2)
+        com.example.data.local.LegacyDatabaseMigration.enforceRetentionPolicy(context, dbName2, pass)
         assertFalse(marker2.exists())
         dbFile.delete(); dbFile2.delete()
     }
@@ -799,18 +810,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
         fun sha256(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256")
             .digest(b).joinToString("") { "%02x".format(it) }
         // v2 exact records document: one table, two rows with original ids.
-        val recordsDoc = org.json.JSONObject().apply {
-            put("format", 2)
-            put("tables", org.json.JSONArray().put(org.json.JSONObject().apply {
-                put("name", "tasks")
-                put("ddl", "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, tag TEXT, status TEXT)")
-                put("columns", org.json.JSONArray().put("id").put("title").put("tag").put("status"))
-                put("rowCount", 2)
-                put("rows", org.json.JSONArray()
-                    .put(org.json.JSONArray().put("legacy-row-1").put("legacy task one").put("Gentle").put("Open"))
-                    .put(org.json.JSONArray().put("legacy-row-2").put("legacy task two").put("Gentle").put("Done")))
-            }))
-        }.toString()
+        // Ordered raw JSON: the v2 streaming parser consumes fields in format order
+        // (name, ddl, indexes, columns, rows, rowCount) — org.json.JSONObject does NOT
+        // preserve insertion order, so a JSONObject-built fixture scrambles the stream
+        // and rows arrive before the schema is known. This defect was caught by CI.
+        val recordsDoc = """{"format":2,"tables":[{"name":"tasks","ddl":"CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, tag TEXT, status TEXT)","indexes":[],"columns":["id","title","tag","status"],"rows":[["legacy-row-1","legacy task one","Gentle","Open"],["legacy-row-2","legacy task two","Gentle","Done"]],"rowCount":2}]}"""
         val inventoryDoc = org.json.JSONArray().put(
             org.json.JSONObject().put("table", "tasks").put("rowCount", 2)
         ).toString()
@@ -909,6 +913,10 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val backupUri = android.net.Uri.fromFile(backupFile)
         val exportResult = repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
         assertTrue(exportResult.success)
+        // Round-10 correction: the survivor is created AFTER the export so it is not part
+        // of the backup — restored-project counts then reflect only the interrupted entry.
+        val survivor = repo.createProject("P9Survivor", "t", "Flutter", startBlank = true)
+        repo.previewEngine(survivor).seedBenchmarkRows("tasks", 10)
         repo.deleteProject(pid)
         val truncatedFile = java.io.File(ctx.cacheDir, "p9-trunc-half.pfbak")
         backupFile.inputStream().use { inp ->
@@ -941,9 +949,6 @@ class Phase41FinalCorrectiveInstrumentedTest {
         // interruption outcome and retry duration separately.
         val (_, repo) = freshRepo()
         repo.projects.first().forEach { repo.deleteProject(it.id) }
-        // Unrelated pre-existing project must survive everything.
-        val survivor = repo.createProject("P9Survivor", "t", "Flutter", startBlank = true)
-        repo.previewEngine(survivor).seedBenchmarkRows("tasks", 10)
         val pid = repo.createProject("P108Interrupt", "t", "Flutter", startBlank = true)
         repo.previewEngine(pid).seedBenchmarkRows("tasks", 1_000)
         val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
