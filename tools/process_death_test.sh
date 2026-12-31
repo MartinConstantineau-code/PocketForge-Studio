@@ -58,4 +58,18 @@ if [ -n "$PID_BEFORE" ] && [ -n "$PID_AFTER" ] && [ "$PID_BEFORE" = "$PID_AFTER"
   echo "FAIL: process identifier did not change — this was not genuine process termination"
   exit 1
 fi
-echo "PROCESS-DEATH RECOVERY VERIFIED (pid ${PID_BEFORE:-na} -> ${PID_AFTER:-na})"
+# Genuine termination proof from the application's own records: the fixture holds
+# the phase-1 and phase-2 process identifiers — they must differ.
+FIXTURE_JSON=$(adb shell "run-as $PKG cat files/pd-test-state.json 2>/dev/null" | tr -d '\r' || true)
+P1=$(echo "$FIXTURE_JSON" | grep -o '"processId":[0-9]*' | head -1 | grep -o '[0-9]*' || true)
+P2=$(echo "$FIXTURE_JSON" | grep -o '"processIdPhase2":[0-9]*' | head -1 | grep -o '[0-9]*' || true)
+if [ -n "$P1" ] && [ -n "$P2" ]; then
+  if [ "$P1" = "$P2" ]; then
+    echo "FAIL: identical process identifiers ($P1) — no genuine process termination occurred"
+    exit 1
+  fi
+  echo "process identity verified changed: $P1 -> $P2"
+else
+  echo "WARNING: process identifiers not captured — termination proof incomplete"
+fi
+echo "PROCESS-DEATH RECOVERY VERIFIED (pid ${P1:-na} -> ${P2:-na})"

@@ -128,7 +128,10 @@ class ProcessDeathTest {
             assertEquals("exactly one pending envelope must survive", 1, pending.length())
             engine.close()
             // Fixture for phase 2: project identity ONLY — never the operation identity.
-            fixtureFile().writeText(org.json.JSONObject().apply { put("projectId", pid) }.toString())
+            fixtureFile().writeText(org.json.JSONObject().apply {
+                put("projectId", pid)
+                put("processId", android.os.Process.myPid())
+            }.toString())
         }
     }
 
@@ -139,7 +142,13 @@ class ProcessDeathTest {
             "phase-1 fixture missing — orchestrated by process_death_test.sh or run after setup method",
             fixtureFile().isFile
         )
-        val pid = org.json.JSONObject(fixtureFile().readText()).getLong("projectId")
+        val fixture = org.json.JSONObject(fixtureFile().readText())
+        val pid = fixture.getLong("projectId")
+        // Record phase 2's process identifier for the host orchestrator: the genuine
+        // termination proof (pid change) is verified by the controller, which survives
+        // termination — in-suite runs legitimately share one process.
+        fixture.put("processIdPhase2", android.os.Process.myPid())
+        fixtureFile().writeText(fixture.toString())
         // A fresh engine in the NEW process: everything in memory died with the old one.
         val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
 
@@ -180,6 +189,7 @@ class ProcessDeathTest {
                 container.repository.deleteProject(it.id)
             }
         }
-        fixtureFile().delete()
+        // The fixture is intentionally left for the host orchestrator (process-identity
+        // verification); phase 1 always rewrites it on the next run.
     }
 }
