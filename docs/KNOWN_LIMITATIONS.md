@@ -2,12 +2,14 @@
 
 Honest list, as of the Phase 3 hardening.
 
-1. **Row-count matrix ceiling in automated verification.** Backup round-trip tests run
-   to 1,001 rows in emulator CI; 10k/100k are design-verified (constant-memory streaming)
-   but not executed in CI.
-2. **Generated Flutter native sources are scaffolding.** The exported `lib/main.dart`
-   compiles (CI-verified) and renders the UI blocks, but data persistence wiring
-   (sqflite) is the developer's step. The HTML runner is the faithful export.
+1. **Row-count matrix coverage is benchmark-scoped, not exhaustive.** Emulator CI includes
+   1k/10k/100,001-record scenarios and the round-10 memory benchmark covers export peaks at
+   1,001, 10,000 and 100,001 records. This does not prove every row type, blob mix or
+   schema shape; see the round-10 residual-risk report.
+2. **Generated Flutter export persistence works but is unencrypted.** The exported sqflite
+   layer is generated and CI-verified for CRUD/restart/multi-table behavior, but it uses
+   plain SQLite rather than the Studio's encrypted SQLCipher store. Exported AI routing
+   remains a stub; see EXPORT_PARITY.md.
 3. **Incremental AI editing depends on model discipline.** Small on-device models may
    ignore the patch format; invalid output is rejected safely (source untouched), but
    large-document edits may simply fail more often with weaker models. Undo always works.
@@ -102,7 +104,7 @@ Honest list, as of the Phase 3 hardening.
 
 - Item 1 is now partially obsolete: 100,001-record and 100MB-workspace round trips
   execute in emulator CI with numerical measurements recorded to benchmark-results.csv
-  (artifact). Constrained-memory execution runs on a genuine 1GB-RAM emulator
+  (artifact). Constrained-memory execution runs on a genuine 1,536MB-RAM emulator
   configuration in the dedicated CI job.
 - Genuine process termination recovery is verified by host orchestration
   (tools/process_death_test.sh): the application process is force-stopped between
@@ -226,10 +228,10 @@ machine but not each case individually automated.
 
 ## Round-10 honest additions
 
-- **Mid-restoration process-death matrix not implemented**: genuine host-orchestrated process
-  termination during backup restoration (7 interruption boundaries) is not yet implemented.
-  The existing 9/9 process-death matrix covers the record-save pipeline only. Interruption
-  testing of restoration currently uses in-process fault injection, not genuine process death.
+- **Mid-restoration process-death matrix implemented, final CI pending**: genuine
+  host-orchestrated termination during backup restoration is implemented at seven
+  interruption boundaries and locally verified. Until the final emulator CI run passes
+  on the exact corrective head, it remains PARTIALLY VERIFIED rather than accepted evidence.
 - **Full regression matrix for legacy binary backups incomplete**: byte-exact round-trip is
   verified for an all-byte-values binary asset through the v2→v3 chain; misleading extensions,
   nested binary proposals, large binaries and multi-entry mixed matrices are not yet executed.
@@ -239,8 +241,13 @@ machine but not each case individually automated.
 - **15-fixture database-identity matrix incomplete**: positive (matching provenance) and
   negative (unrelated single-table) fixtures are implemented; the remaining fixtures
   (truncated/wrong-key/multi-userdb variants) are partially covered by the round-9 matrix.
-- **Concurrency/AI/proposal/save-failure matrices partially implemented** as classified in
-  docs/PHASE_4_1_ROUND10_CORRECTIVE_REPORT.md — see its traceability matrix.
-- **Artifact download-and-validate step not implemented**: benchmark artifacts are schema-
-  validated in CI before publication, but the round-10 independent download-verification
-  step is not implemented.
+- **Concurrency matrix expanded, final CI pending**: structural racing mutations now have
+  a 12-scenario two-WebView matrix with production reconciliation and final envelope
+  settlement. AI/proposal/save-failure matrices remain partially implemented as classified
+  in docs/PHASE_4_1_ROUND10_CORRECTIVE_REPORT.md.
+- **Artifact download-and-validate implemented, final CI pending**: standard and constrained
+  benchmark artifacts are independently revalidated after download, including memory CSV/JSON
+  companions, exact revision binding, negative-control sensitivity and scaling checks.
+- **Managed-memory measurement is an upper bound**: during-operation managed heap includes
+  GC-timing artifacts; native heap and RSS are the primary bounded-streaming evidence.
+  Both peak and post-GC values are reported rather than hidden.
