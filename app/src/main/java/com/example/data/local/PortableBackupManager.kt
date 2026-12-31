@@ -594,17 +594,57 @@ class PortableBackupManager(private val context: Context) {
 
     /** Decrypt and validate a backup container. Throws on wrong passphrase/corruption. */
     fun parseBackup(passphrase: CharArray, container: ByteArray): ParsedBackup {
+        sweepStaleExtractions()
         val zipBytes = decrypt(passphrase, container)
-        val files = mutableMapOf<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) files[entry.name] = zip.readBytes()
-                zip.closeEntry()
-                entry = zip.nextEntry
+        // v3 archives are extracted to disk and parsed through the streaming file-backed
+        // path: workspace content is arbitrary user data including binary, and the
+        // in-memory text channel corrupts it while verification compares the same broken
+        // representation — hiding the loss (P0-05). The container itself is already in
+        // memory by contract of this API; bounded-memory callers use parseBackupStreaming.
+        val extractDir = File(context.cacheDir, "pf-extract-" + System.nanoTime())
+        extractDir.mkdirs()
+        try {
+            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val target = File(extractDir, entry.name)
+                        target.parentFile?.mkdirs()
+                        target.outputStream().buffered(64 * 1024).use { sink ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                sink.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                    entry = zip.nextEntry
+                }
             }
+            val manifestFile = File(extractDir, "manifest.json")
+            if (!manifestFile.isFile) throw IllegalArgumentException("Backup has no manifest")
+            val manifest = JSONObject(manifestFile.readText())
+            val backupVersion = manifest.optInt("backupVersion")
+            require(backupVersion in 1..3) { "Unsupported backup version $backupVersion" }
+            if (backupVersion == 3) return parseV3Streaming(extractDir, manifest)
+            val files = mutableMapOf<String, ByteArray>()
+            extractDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                if (f.length() > LEGACY_ENTRY_CAP_BYTES) {
+                    throw IllegalArgumentException(
+                        "Legacy backup entry '${f.name}' exceeds the supported legacy size limit. " +
+                            "The backup is not imported — nothing was changed."
+                    )
+                }
+                files[f.relativeTo(extractDir).invariantSeparatorsPath] = f.readBytes()
+            }
+            val parsed = parseZipFiles(files)
+            return ParsedBackup(parsed.entries, parsed.checksumErrors, extractDir)
+        } catch (e: Exception) {
+            extractDir.deleteRecursively()
+            throw e
         }
-        return parseZipFiles(files)
     }
 
     private fun parseZipFiles(files: Map<String, ByteArray>): ParsedBackup {

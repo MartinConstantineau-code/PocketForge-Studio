@@ -583,6 +583,7 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             eng.addRecordV3Sync("tasks", "task-File-Report", "Gentle", "Open", "p103-t1")
 
             val base = """
+                <!DOCTYPE html>
                 <html><head></head><body>
                 <script src="forge_persistence.js"></script>
                 <script>
