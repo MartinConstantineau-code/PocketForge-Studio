@@ -187,7 +187,10 @@ def main():
     # Round-9 P1-04: conflicting duplicates and revision-binding violations corrupt the
     # meaning of every remaining record — they are FATAL even when valid rows survive.
     # Silently discarding a conflict and returning success with the residue is prohibited.
-    fatal = [e for e in errors if "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e]
+    # Round-10 P1-06: malformed evidence records are FATAL — a measurement pipeline that
+    # silently drops unparsable rows can convert a failed or absent measurement into an
+    # apparently complete artifact. No evidence record may be silently discarded.
+    fatal = [e for e in errors if "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e or "malformed" in e]
     if fatal:
         preserve_diagnostics(logcat_text, "fatal evidence corruption: " + "; ".join(fatal[:10]))
         print("BENCHMARK EVIDENCE FAILURE: evidence integrity violations are fatal", file=sys.stderr)

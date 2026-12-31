@@ -547,6 +547,9 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val pids = (1..10).map { i ->
                 val pid = repo.createProject("P108TenProj$i", "t", "Flutter", startBlank = true)
                 repo.previewEngine(pid).seedBenchmarkRows("tasks", 100)
+                // Round-10 stage F: DISTINCT per-project record content — identical rows
+                // across projects make cross-contamination undetectable.
+                repo.previewEngine(pid).insertFormRecord("tasks", "project-$i-unique-marker", "High")
                 pid
             }
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
@@ -571,7 +574,20 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 val sw = java.io.StringWriter()
                 val inv = repo.previewEngine(proj.id).writeBackupJson(sw)
                 val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
-                assertEquals("${proj.name}: exact record inventory must round-trip", 100L, rows)
+                assertEquals("${proj.name}: exact record inventory must round-trip", 101L, rows)
+            }
+                        // Round-10 stage F: distinct content verification — each project's unique marker
+            // must be present in exactly its own restored project and absent from all others.
+            restoredProjects.forEach { rp ->
+                val i = rp.name.removePrefix("P108TenProj")
+                val rows = repo.previewEngine(rp.id).queryTableRecordsJsonSync("tasks", limit = 200)
+                assertTrue("project $i must contain its own unique marker", rows.contains("project-$i-unique-marker"))
+                (1..10).filter { it != i.toInt() }.forEach { other ->
+                    assertTrue(
+                        "project $i must NOT contain project $other's marker (cross-contamination)",
+                        !rows.contains("project-$other-unique-marker")
+                    )
+                }
             }
             recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10", backupBytes = backupFile.length(), recordCount = 1000,
             actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
