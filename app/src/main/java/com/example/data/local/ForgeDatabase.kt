@@ -78,6 +78,20 @@ abstract class ForgeDatabase : RoomDatabase() {
                         // opening an ambiguous database state silently.
                         throw e
                     }
+                    // Round-6 C-01: ambiguous migration evidence must never proceed into
+                    // silent empty-database creation. Controlled recovery completes or
+                    // unwinds an interrupted activation with positive evidence; anything
+                    // genuinely unresolved halts startup in a recovery-required state
+                    // that survives restarts until resolved.
+                    val recovered = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext)
+                    if (!recovered || LegacyDatabaseMigration.isRecoveryRequired(context.applicationContext)) {
+                        throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
+                            "Your data needs recovery before the app can safely start. " +
+                                "Migration evidence is ambiguous and recovery material is preserved — " +
+                                "nothing has been deleted or replaced. Please reinstall or contact support " +
+                                "rather than clearing app data, which would destroy the recovery material."
+                        )
+                    }
                     Room.databaseBuilder(
                         context.applicationContext,
                         ForgeDatabase::class.java,

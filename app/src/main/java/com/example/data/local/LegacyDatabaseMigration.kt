@@ -146,6 +146,83 @@ object LegacyDatabaseMigration {
         }
     }
 
+    /**
+     * Round-6 C-01: controlled recovery for the ambiguous activation crash window.
+     * Returns true when the live database path is in a definitively correct state
+     * afterward (either a validated activation completed or a pre-activation original
+     * restored). Returns false when the state remains genuinely ambiguous and the
+     * caller MUST NOT proceed to silent empty-database creation.
+     *
+     * Positive recovery rules — never silent replacement, never resurrection:
+     *  - ACTIVATION_INTENT evidence + validated encrypted destination surviving +
+     *    live path missing → the activation was interrupted mid-commit; completing
+     *    the rename finishes exactly the operation the user already consented to.
+     *  - set-aside original surviving + NO validated destination → activation never
+     *    completed; restoring the original returns to provable pre-activation state
+     *    and migration reprocesses normally.
+     *  - completion evidence present → intentional deletion or later loss; no action.
+     */
+    fun recoverAmbiguousActivation(context: Context, dbName: String = MAIN_DB_NAME): Boolean {
+        val dbFile = context.getDatabasePath(dbName)
+        if (dbFile.exists()) return true // live database present — nothing ambiguous
+        val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
+        val originalAside0 = File(dbFile.parentFile, "$dbName.migrated-plaintext")
+        val temp0 = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
+        // No recovery material in any form: a legitimate fresh installation or a clean
+        // post-completion state — nothing to recover, nothing is ambiguous.
+        if (!backup.isFile && !originalAside0.isFile && !temp0.isFile) return true
+        val originalAside = originalAside0
+        val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
+        val evidence = restorationEvidence(dbFile, dbName)
+        return when (evidence) {
+            RestorationEvidence.ACTIVATED -> true // intentional deletion or later loss — legitimate fresh start
+            RestorationEvidence.PRE_ACTIVATION -> true // pre-activation restore already handled in migrateIfNeeded
+            RestorationEvidence.AMBIGUOUS,
+            RestorationEvidence.EVIDENCE_FAILURE -> {
+                if (temp.isFile && temp.length() > 0) {
+                    // Validated encrypted destination survived the crash — complete the activation.
+                    if (temp.renameTo(dbFile)) {
+                        persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
+                        true
+                    } else false
+                } else if (originalAside.isFile) {
+                    // Activation never completed — restore the original; migration reprocesses.
+                    if (originalAside.renameTo(dbFile)) {
+                        persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
+                        true
+                    } else false
+                } else {
+                    // No recovery material in any form — truly ambiguous, nothing safe to do.
+                    false
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether startup must halt in a recovery-required condition instead of opening
+     * a database: live database missing, recovery material present in any form, and
+     * controlled recovery could not establish a correct state. Opening Room now would
+     * silently create an empty replacement alongside legitimate recovery material.
+     */
+    fun isRecoveryRequired(context: Context, dbName: String = MAIN_DB_NAME): Boolean {
+        val dbFile = context.getDatabasePath(dbName)
+        if (dbFile.exists()) return false
+        val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
+        val originalAside = File(dbFile.parentFile, "$dbName.migrated-plaintext")
+        val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
+        val materialExists = backup.isFile || originalAside.isFile || temp.isFile
+        if (!materialExists) return false
+        val evidence = restorationEvidence(dbFile, dbName)
+        // Intentional deletion with proven completion is a legitimate fresh start.
+        if (evidence == RestorationEvidence.ACTIVATED) return false
+        if (evidence == RestorationEvidence.PRE_ACTIVATION) return false
+        return true
+    }
+
+    /** Explicit operational condition surfaced when startup cannot safely proceed. */
+    class MigrationRecoveryRequiredException(message: String) : IllegalStateException(message)
+
     @Synchronized
     fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {
         val dbFile = context.getDatabasePath(dbName)

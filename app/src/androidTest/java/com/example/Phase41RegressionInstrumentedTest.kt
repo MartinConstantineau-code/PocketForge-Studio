@@ -775,6 +775,102 @@ class Phase41EndToEndInstrumentedTest {
         }
     }
 
+    // ---------- Round-6 C-01: ambiguous migration startup protection ----------
+
+    @Test
+    fun freshInstallNeverRequiresRecovery() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_freshinstall_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.delete()
+        // No files at all — legitimate first installation.
+        assertFalse(
+            "fresh installation must never be recovery-required",
+            com.example.data.local.LegacyDatabaseMigration.isRecoveryRequired(context, dbName)
+        )
+        assertTrue(
+            "nothing-to-recover is a correct state",
+            com.example.data.local.LegacyDatabaseMigration.recoverAmbiguousActivation(context, dbName)
+        )
+    }
+
+    @Test
+    fun interruptedActivationWithValidatedDestinationCompletes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_crashwindow_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val temp = java.io.File(dbFile.parentFile, dbName + ".migration-tmp")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        val originalAside = java.io.File(dbFile.parentFile, dbName + ".migrated-plaintext")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            originalAside.delete()
+            // Crash window: ACTIVATION_INTENT durable, validated encrypted destination
+            // written, process died before the rename completed.
+            temp.writeBytes(ByteArray(100) { 7 })
+            stateFile.writeText("ACTIVATION_INTENT|" + System.currentTimeMillis())
+            val recovered = com.example.data.local.LegacyDatabaseMigration.recoverAmbiguousActivation(context, dbName)
+            assertTrue("controlled recovery must complete the interrupted activation", recovered)
+            assertTrue("validated destination must now be live", dbFile.exists())
+            assertFalse("temp must be consumed by the recovery rename", temp.exists())
+        } finally {
+            dbFile.delete(); temp.delete(); stateFile.delete(); originalAside.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun trulyAmbiguousMigrationIsRecoveryRequiredAndPreservesMaterial() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_trulyamb_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            // Backup exists, evidence ambiguous (corrupted state file), no validated
+            // destination — genuinely ambiguous. Recovery material must be preserved
+            // and startup must be recovery-required rather than silently empty.
+            backup.writeBytes(ByteArray(16) + "plaintext".toByteArray())
+            stateFile.writeText("GARBAGE-CORRUPTED")
+            assertTrue(
+                "genuinely ambiguous migration must be recovery-required",
+                com.example.data.local.LegacyDatabaseMigration.isRecoveryRequired(context, dbName)
+            )
+            // Material preserved through the evaluation.
+            assertTrue("recovery material must be preserved", backup.isFile)
+        } finally {
+            dbFile.delete(); backup.delete(); stateFile.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun intentionalDeletionWithCompletionEvidenceIsLegitimateFreshStart() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_intentional_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val marker = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            backup.writeBytes(ByteArray(16) + "plaintext".toByteArray())
+            marker.writeText(System.currentTimeMillis().toString())
+            // Completion proof exists: a missing live database is intentional deletion —
+            // never recovery-required, never resurrected.
+            assertFalse(
+                "intentional deletion after proven completion is a legitimate fresh start",
+                com.example.data.local.LegacyDatabaseMigration.isRecoveryRequired(context, dbName)
+            )
+        } finally {
+            dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
     // ---------- Corrective round: Scenario A — disaster recovery with adversarial files ----------
 
     @Test

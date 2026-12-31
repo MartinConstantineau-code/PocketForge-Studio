@@ -124,7 +124,7 @@ jobs:
             # Round-6 A-05: evidence collection survives instrumentation teardown —
             # the logcat channel is primary because the app is uninstalled after the run.
             bash tools/collect_benchmark_evidence.sh benchmark-results.csv
-            bash tools/validate_benchmark_csv.sh benchmark-results.csv 3
+            EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results.csv 3
             cat benchmark-results.csv
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
@@ -170,7 +170,7 @@ jobs:
             adb shell dumpsys meminfo | head -5 || true
             ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
             bash tools/collect_benchmark_evidence.sh benchmark-results-constrained.csv
-            bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 1
+            EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 1
             cat benchmark-results-constrained.csv
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
