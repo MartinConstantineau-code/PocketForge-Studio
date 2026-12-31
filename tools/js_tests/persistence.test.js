@@ -582,5 +582,134 @@ function makeV3Store(bridge) {
   }
   check("100 runtimes produce 100 distinct operation ids", ids.size === 100);
 }
+
+// ---------- P0-03: durable operation recovery after lost acknowledgements ----------
+
+// Simulated native side: durable _forge_ops + _forge_pending semantics.
+function v3NativeWorld() {
+  const native = {
+    rows: [],
+    nextId: 1,
+    ops: {},       // opId -> recorded result json (durable, survives runtime recreation)
+    pending: {},   // opId -> envelope (durable)
+    failAfterCommit: false
+  };
+  function makeBridge() {
+    return {
+      listRecordsV2() { return JSON.stringify({ ok: true, rows: native.rows }); },
+      persistPendingOp(opId, kind, table, payloadJson) {
+        native.pending[opId] = { opId, kind, table, payload: JSON.parse(payloadJson) };
+        return true;
+      },
+      listPendingOps() {
+        return JSON.stringify(Object.keys(native.pending).map((k) => native.pending[k]));
+      },
+      finalizePendingOp(opId) { delete native.pending[opId]; },
+      opOutcome(opId) {
+        return native.ops[opId]
+          ? JSON.stringify({ committed: true, result: JSON.parse(native.ops[opId]) })
+          : JSON.stringify({ committed: false });
+      },
+      addRecordV3(table, title, tag, status, opId) {
+        if (native.ops[opId]) return native.ops[opId]; // replay protection
+        const id = native.nextId++;
+        native.rows.unshift({ id, title, priority: tag, status, created_at: "2026-12-31" });
+        const result = JSON.stringify({ ok: true, id });
+        native.ops[opId] = result; // commit recorded atomically
+        if (native.failAfterCommit) throw new Error("ack lost: bridge disconnected after commit");
+        return result;
+      },
+      toggleStatusV3(table, id, opId) {
+        if (native.ops[opId]) return native.ops[opId];
+        const row = native.rows.find((r) => Number(r.id) === Number(id));
+        if (row) row.status = row.status === "Done" ? "Open" : "Done";
+        const result = JSON.stringify({ ok: true, status: row ? row.status : "Open" });
+        native.ops[opId] = result;
+        if (native.failAfterCommit) throw new Error("ack lost");
+        return result;
+      },
+      deleteRecordV3() { return JSON.stringify({ ok: true }); },
+      clearCompletedV3() { return JSON.stringify({ ok: true, affected: 0 }); }
+    };
+  }
+  return { native, makeBridge };
+}
+
+// THE independently reproduced defect sequence, now a permanent regression test:
+// add → commit → ack interrupted → runtime recreated → resubmit → exactly one record.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  native.failAfterCommit = true;
+  const w1 = makeWorld({ bridge: makeBridge() });
+  const rt1 = w1.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  const res1 = rt1.add("Lunch with Sam", "Gentle", "Open");
+  check("lost ack reports uncertainty, never 'not saved'", res1.ok === false && res1.error === "unconfirmed");
+  check("uncertainty message is honest about pending verification", /pending verification/.test(res1.message));
+  check("record actually committed natively despite lost ack", native.rows.length === 1);
+
+  // Runtime recreation: the JavaScript world is entirely rebuilt — only native storage survives.
+  const w2 = makeWorld({ bridge: makeBridge() });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords(); // triggers reconciliation
+
+  check("recreated runtime reconciles the pending envelope", Object.keys(native.pending).length === 0);
+  check("reconciliation never duplicates the committed record", native.rows.length === 1);
+
+  // The user submits the same operation again — the original identity was reconciled,
+  // so even a manual resubmission creates at most one additional intentional record,
+  // never an automatic duplicate. Here: no resubmission needed — nothing pending.
+  check("no phantom retry remains after reconciliation", rt2.hasPendingRetry() === false);
+}
+
+// Failure BEFORE commit: safe retry creates exactly one record.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  const realAdd = bridge.addRecordV3;
+  let calls = 0;
+  bridge.addRecordV3 = function (t, ti, ta, s, op) {
+    calls++;
+    if (calls === 1) throw new Error("bridge down before commit");
+    return realAdd.call(this, t, ti, ta, s, op);
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  const res1 = rt.add("Morning run", "Gentle", "Open");
+  check("pre-commit failure reports uncertainty", res1.ok === false);
+  check("nothing committed yet", native.rows.length === 0);
+  const res2 = rt.retryLast();
+  check("retry succeeds", res2.ok === true);
+  check("exactly one record after retry", native.rows.length === 1);
+  check("pending envelope finalized after success", Object.keys(native.pending).length === 0);
+}
+
+// Recreated runtime resubmits a never-committed operation with its original identity.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge1 = makeBridge();
+  bridge1.addRecordV3 = function () { throw new Error("process death before commit"); };
+  const w1 = makeWorld({ bridge: bridge1 });
+  const rt1 = w1.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt1.add("Dentist appointment", "Gentle", "Open");
+  check("envelope persisted before the failed submission", Object.keys(native.pending).length === 1);
+
+  const w2 = makeWorld({ bridge: makeBridge() });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords();
+  check("recreated runtime completes the pending operation", native.rows.length === 1);
+  check("record carries the original content", native.rows[0].title === "Dentist appointment");
+  check("envelope finalized after reconciliation", Object.keys(native.pending).length === 0);
+}
+
+// Two legitimate identical records both persist (distinct operation identities).
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.add("Same title", "Gentle", "Open");
+  rt.add("Same title", "Gentle", "Open");
+  check("two intentional identical records both persist", native.rows.length === 2);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

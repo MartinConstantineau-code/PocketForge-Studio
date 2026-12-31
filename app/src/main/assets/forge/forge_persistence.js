@@ -30,7 +30,8 @@
     not_ready: "Storage is not ready yet — your information was not saved. Try again in a moment.",
     read_failed: "Your existing records could not be read. Nothing was changed — your data is preserved.",
     invalid_data: "Stored data is corrupted. Nothing was changed — use recovery before editing.",
-    unknown: "Something went wrong while saving. Your information was not saved."
+    unknown: "Something went wrong while saving. Your information was not saved.",
+    unconfirmed: "We could not confirm whether your changes were saved. Your operation is pending verification."
   };
 
   function parseResult(raw) {
@@ -204,6 +205,7 @@
           }
           records = parsed;
           setState(records.length ? "ready" : "empty");
+          reconcilePendingOps();
         } catch (e) {
           // A failed read is NOT an empty database: keep last known state.
           setState(records.length ? "temporarily_unavailable" : "read_failed", String(e && e.message || e));
@@ -282,6 +284,64 @@
       return null;
     }
 
+    // ---------- durable pending-operation ledger (v4) ----------
+    //
+    // Before submitting a mutation the runtime persists its envelope in encrypted
+    // native storage. A lost acknowledgement, WebView destruction or process death
+    // can no longer strand the operation: on recreation the runtime reconciles
+    // every outstanding envelope against the native operation outcomes. Committed
+    // operations are finalized without re-executing; uncommitted operations are
+    // resubmitted with their ORIGINAL identity so exactly-once replay protection
+    // prevents duplicates end to end.
+
+    function pendingSupported() {
+      return hasBridge && typeof bridge.persistPendingOp === "function" &&
+        typeof bridge.listPendingOps === "function" && typeof bridge.opOutcome === "function";
+    }
+
+    function persistPending(opId, kind, payload) {
+      if (!pendingSupported()) return;
+      try { bridge.persistPendingOp(opId, kind, TABLE, JSON.stringify(payload || {})); } catch (e) { /* best effort — exactly-once still protects */ }
+    }
+
+    function finalizePending(opId) {
+      if (!pendingSupported()) return;
+      try { bridge.finalizePendingOp(opId); } catch (e) { /* remains for next reconciliation — harmless */ }
+    }
+
+    function opOutcome(opId) {
+      try { return parseResult(bridge.opOutcome(opId)); } catch (e) { return null; }
+    }
+
+    var reconciled = false;
+    function reconcilePendingOps() {
+      if (reconciled || !pendingSupported()) return;
+      reconciled = true;
+      var pending;
+      try { pending = JSON.parse(bridge.listPendingOps() || "[]"); } catch (e) { return; }
+      if (!Array.isArray(pending)) return;
+      for (var i = 0; i < pending.length; i++) {
+        var p = pending[i];
+        if (!p || !p.opId || p.table !== TABLE) continue;
+        var outcome = opOutcome(p.opId);
+        if (outcome && outcome.committed === true) {
+          // The mutation committed before the acknowledgement was lost — drop the
+          // envelope WITHOUT re-executing. This is the duplicate-prevention path.
+          finalizePending(p.opId);
+        } else {
+          // Never committed: resubmit with the ORIGINAL operation identity.
+          // Exactly-once replay protection makes this safe even in a race.
+          var pl = p.payload || {};
+          try {
+            if (p.kind === "add") add(pl.title, pl.tag, pl.status, p.opId);
+            else if (p.kind === "toggle") toggle(pl.id, undefined, p.opId);
+            else if (p.kind === "remove") remove(pl.id, true, p.opId);
+            else if (p.kind === "clear") clearCompleted(p.opId);
+          } catch (e) { /* envelope survives — retried on next launch */ }
+        }
+      }
+    }
+
     // ---------- operations ----------
 
     var inflight = {};
@@ -311,15 +371,19 @@
       try {
         if (hasBridge) {
           if (hasV3) {
-            // Exactly-once: the operation id is persisted atomically with the
-            // insert on the native side, so a retried commit never duplicates
-            // and two legitimate identical entries remain independent.
+            // Exactly-once with durable recovery: the envelope is persisted BEFORE
+            // submission. A structured response (ok true or false) is a definite
+            // outcome — the envelope is finalized. A thrown exception means the
+            // operation MAY already have committed: the envelope survives, the
+            // message is honest uncertainty, and reconciliation settles it.
+            persistPending(operationId, "add", { title: clean, tag: tag || "Gentle", status: status || "Open" });
             var res3;
             try {
               res3 = parseResult(bridge.addRecordV3(TABLE, clean, tag || "Gentle", status || "Open", operationId));
             } catch (e) {
-              return fail("bridge_exception", function () { return add(title, tag, status, operationId); });
+              return fail("unconfirmed", function () { return add(title, tag, status, operationId); });
             }
+            finalizePending(operationId);
             if (!res3.ok) {
               return fail(res3.error || "database", function () { return add(title, tag, status, operationId); }, res3.message);
             }
@@ -421,12 +485,14 @@
         var retry = function () { return toggle(id, currentStatus, operationId); };
         if (hasBridge) {
           if (hasV3) {
+            persistPending(operationId, "toggle", { id: Number(id) });
             var res3t;
             try {
               res3t = parseResult(bridge.toggleStatusV3(TABLE, Number(id), operationId));
             } catch (e) {
-              return fail("bridge_exception", retry);
+              return fail("unconfirmed", retry);
             }
+            finalizePending(operationId);
             if (!res3t.ok) {
               return fail(res3t.error || "database", retry, res3t.message);
             }
@@ -493,12 +559,14 @@
         }
         if (hasBridge) {
           if (hasV3) {
+            persistPending(operationId, "remove", { id: Number(id) });
             var res3d;
             try {
               res3d = parseResult(bridge.deleteRecordV3(TABLE, Number(id), operationId));
             } catch (e) {
-              return fail("bridge_exception", function () { return remove(id, true, operationId); });
+              return fail("unconfirmed", function () { return remove(id, true, operationId); });
             }
+            finalizePending(operationId);
             if (!res3d.ok) {
               return fail(res3d.error || "database", function () { return remove(id, true, operationId); }, res3d.message);
             }
@@ -553,12 +621,14 @@
       try {
         if (hasBridge) {
           if (hasV3) {
+            persistPending(operationId, "clear", {});
             var res3c;
             try {
               res3c = parseResult(bridge.clearCompletedV3(TABLE, operationId));
             } catch (e) {
-              return fail("bridge_exception", retryClear);
+              return fail("unconfirmed", retryClear);
             }
+            finalizePending(operationId);
             if (!res3c.ok) {
               return fail(res3c.error || "database", retryClear, res3c.message);
             }
@@ -638,6 +708,7 @@
         return { ok: true };
       },
       hasPendingRetry: function () { return !!lastFailedOp; },
+      reconcilePendingOps: function () { reconciled = false; reconcilePendingOps(); },
       usingBridge: function () { return hasBridge; },
       storageUsable: function () { return hasBridge || canUseStorage; },
       // Honest per-backend guarantees (P0 corrective audit): exactly-once is claimed
@@ -648,10 +719,11 @@
         exactlyOnce: hasV3,
         operationIdentity: hasV3,
         uncertaintyPossible: !hasV3,
-        bridgeVersion: hasV3 ? 3 : (hasV2 ? 2 : (hasBridge ? 1 : 0))
+        bridgeVersion: hasV3 ? 3 : (hasV2 ? 2 : (hasBridge ? 1 : 0)),
+        durableOperationRecovery: hasV3 && pendingSupported()
       }
     };
   }
 
-  global.ForgePersistence = { createRuntime: createRuntime, version: 3 };
+  global.ForgePersistence = { createRuntime: createRuntime, version: 4 };
 })(typeof window !== "undefined" ? window : this);

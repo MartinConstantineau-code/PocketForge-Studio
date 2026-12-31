@@ -63,7 +63,11 @@ class OfflineAppJsBridge(
     private val onAddRecordV3: (tableName: String, title: String, tag: String, status: String, opId: String) -> String = { _, _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onToggleStatusV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onDeleteRecordV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
-    private val onClearCompletedV3: (tableName: String, opId: String) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" }
+    private val onClearCompletedV3: (tableName: String, opId: String) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onPersistPendingOp: (opId: String, kind: String, table: String, payloadJson: String) -> Boolean = { _, _, _, _ -> false },
+    private val onListPendingOps: () -> String = { "[]" },
+    private val onFinalizePendingOp: (opId: String) -> Unit = { _ -> },
+    private val onOpOutcome: (opId: String) -> String = { _ -> "{\"committed\":false}" }
 ) {
     @JavascriptInterface
     fun listRecords(tableName: String): String = onListRecords(tableName)
@@ -130,6 +134,25 @@ class OfflineAppJsBridge(
     @JavascriptInterface
     fun clearCompletedV3(tableName: String, opId: String): String =
         onClearCompletedV3(tableName, opId)
+
+    /**
+     * Durable pending-operation ledger (v4 contract). The runtime persists the
+     * operation envelope BEFORE submitting the mutation; on recreation it lists
+     * outstanding envelopes and reconciles them against recorded outcomes, so a
+     * lost acknowledgement can never strand or duplicate the user's operation.
+     */
+    @JavascriptInterface
+    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): Boolean =
+        onPersistPendingOp(opId, kind, table, payloadJson)
+
+    @JavascriptInterface
+    fun listPendingOps(): String = onListPendingOps()
+
+    @JavascriptInterface
+    fun finalizePendingOp(opId: String) = onFinalizePendingOp(opId)
+
+    @JavascriptInterface
+    fun opOutcome(opId: String): String = onOpOutcome(opId)
 }
 
 /**

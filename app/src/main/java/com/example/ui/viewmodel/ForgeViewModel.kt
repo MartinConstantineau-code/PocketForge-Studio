@@ -102,7 +102,12 @@ data class WorkspaceRuntimeState(
     /** True when the last draft-persistence attempt failed. While set, navigation is
      *  blocked from discarding the editor: the user's only copy of their text stays
      *  visible until they retry (success), copy it out, or explicitly discard it. */
-    val editorPersistenceFailure: Boolean = false
+    val editorPersistenceFailure: Boolean = false,
+    /** Truthful persistence lifecycle for the visible editor content:
+     *  "saved" — committed or clean; "unsaved" — dirty, not yet written;
+     *  "recoverable_draft" — durable draft exists; "failed" — write failed,
+     *  content still in editor; "conflicted" — draft conflicts with newer committed revision. */
+    val editorPersistenceState: String = "saved"
 )
 
 class ForgeViewModel(
@@ -231,14 +236,28 @@ class ForgeViewModel(
         if (!state.editorDraftDirty || owner == null || path.isBlank()) return true
         return try {
             draftMutex.withLock {
-                repository.saveEditorDraft(owner, path, editorBaseSha, state.editorText)
+                // Re-read live state inside the lock: the user may have kept typing
+                // while this flush was waiting. Persisting a stale pre-lock snapshot
+                // would write outdated content over the newer draft.
+                val live = _runtime.value
+                if (live.editorOwnerProjectId == owner && live.selectedFilePath == path && live.editorDraftDirty) {
+                    repository.saveEditorDraft(owner, path, editorBaseSha, live.editorText)
+                } else if (live.editorOwnerProjectId != owner || live.selectedFilePath != path) {
+                    // Ownership changed while waiting: the session superseded this flush.
+                    // Return success — the newer session performs its own persistence.
+                    return@withLock
+                } else {
+                    // No longer dirty (an interleaved save persisted it).
+                    return@withLock
+                }
             }
-            _runtime.update { it.copy(editorPersistenceFailure = false) }
+            val stillOwned = _runtime.value.let { it.editorOwnerProjectId == owner && it.selectedFilePath == path }
+            if (stillOwned) _runtime.update { it.copy(editorPersistenceFailure = false) }
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            _runtime.update { it.copy(editorPersistenceFailure = true) }
+            _runtime.update { it.copy(editorPersistenceFailure = true, editorPersistenceState = "failed") }
             postStatus(
                 "Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. " +
                     "Copy it somewhere safe, use Retry, or choose Discard if you no longer need it."
@@ -439,7 +458,11 @@ class ForgeViewModel(
             onAddRecordV3 = { table, title, tag, status, opId -> engine.addRecordV3Sync(table, title, tag, status, opId).toJson() },
             onToggleStatusV3 = { table, id, opId -> engine.toggleStatusV3Sync(table, id, opId).toJson() },
             onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
-            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() }
+            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() },
+            onPersistPendingOp = { opId, kind, table, payload -> engine.persistPendingOp(opId, kind, table, payload) },
+            onListPendingOps = { engine.listPendingOpsJson() },
+            onFinalizePendingOp = { opId -> engine.finalizePendingOp(opId) },
+            onOpOutcome = { opId -> engine.opOutcomeJson(opId) }
         )
     }
 
@@ -912,7 +935,8 @@ class ForgeViewModel(
                     editorCanUndo = false,
                     editorCanRedo = false,
                     editorOwnerProjectId = projectId,
-                    editorLoading = false
+                    editorLoading = false,
+                    editorPersistenceState = if (draft.baseSha256 != committedSha) "conflicted" else "recoverable_draft"
                 )
             }
         } else {
@@ -955,7 +979,8 @@ class ForgeViewModel(
                 editorText = text,
                 editorDraftDirty = dirty,
                 editorCanUndo = editorUndo.isNotEmpty(),
-                editorCanRedo = false
+                editorCanRedo = false,
+                editorPersistenceState = if (dirty) "unsaved" else "saved"
             )
         }
         editorDebounceJob?.cancel()
@@ -966,10 +991,38 @@ class ForgeViewModel(
         editorDebounceJob = viewModelScope.launch {
             kotlinx.coroutines.delay(800L)
             if (draftWriteTokens["$projectId:$path"] != token) return@launch // superseded by a newer edit
-            if (dirty) {
-                repository.saveEditorDraft(projectId, path, baseSha, text)
-            } else {
-                repository.clearEditorDraft(projectId, path)
+            try {
+                draftMutex.withLock {
+                    if (draftWriteTokens["$projectId:$path"] == token) {
+                        if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
+                        else repository.clearEditorDraft(projectId, path)
+                    }
+                }
+                val stillCurrent = _runtime.value.let {
+                    it.editorOwnerProjectId == projectId && it.selectedFilePath == path
+                }
+                if (stillCurrent) _runtime.update {
+                    it.copy(
+                        editorPersistenceFailure = false,
+                        editorPersistenceState = if (dirty) "recoverable_draft" else "saved"
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A failed asynchronous write must never silently terminate the persistence
+                // pipeline or discard pending content: dirty state is preserved, the failure
+                // is surfaced, and the content remains in the editor for retry/copy/discard.
+                val stillCurrent = _runtime.value.let {
+                    it.editorOwnerProjectId == projectId && it.selectedFilePath == path
+                }
+                if (stillCurrent) {
+                    _runtime.update { it.copy(editorPersistenceFailure = true, editorPersistenceState = "failed") }
+                    postStatus(
+                        "Your latest edits could not be written to disk. Nothing was lost — the text is still in the editor. " +
+                            "Use Retry, copy it somewhere safe, or choose Discard."
+                    )
+                }
             }
         }
     }
@@ -1015,12 +1068,27 @@ class ForgeViewModel(
         editorDebounceJob = viewModelScope.launch {
             kotlinx.coroutines.delay(800L)
             if (draftWriteTokens["$projectId:$path"] != token) return@launch
-            draftMutex.withLock {
-                // Revalidate inside the lock: an interleaved flush or save may have
-                // already persisted this exact content.
-                if (draftWriteTokens["$projectId:$path"] == token) {
-                    if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
-                    else repository.clearEditorDraft(projectId, path)
+            try {
+                draftMutex.withLock {
+                    // Revalidate inside the lock: an interleaved flush or save may have
+                    // already persisted this exact content.
+                    if (draftWriteTokens["$projectId:$path"] == token) {
+                        if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
+                        else repository.clearEditorDraft(projectId, path)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val stillCurrent = _runtime.value.let {
+                    it.editorOwnerProjectId == projectId && it.selectedFilePath == path
+                }
+                if (stillCurrent) {
+                    _runtime.update { it.copy(editorPersistenceFailure = true, editorPersistenceState = "failed") }
+                    postStatus(
+                        "Your latest edits could not be written to disk. Nothing was lost — the text is still in the editor. " +
+                            "Use Retry, copy it somewhere safe, or choose Discard."
+                    )
                 }
             }
         }
@@ -1098,12 +1166,15 @@ class ForgeViewModel(
             //    text (revision > saveRevision) stays visible, dirty and recoverable —
             //    the save of revision N never marks revision N+1 clean, and the draft of
             //    the newer text is written rather than cleared.
-            val userTypedMore = editorRevision != saveRevision
+            var userTypedMore = false
             draftMutex.withLock {
-                // Recheck inside the lock: the debounced writer must not interleave
-                // with save-completion draft handling.
+                // Revision awareness evaluated INSIDE the lock against live state: the
+                // user may type between the pre-check and lock acquisition. Only a check
+                // inside the mutex makes the save-completion and the debounced writer
+                // mutually exclusive with typing-time revision bumps.
+                userTypedMore = editorRevision != saveRevision
                 if (userTypedMore) {
-                    repository.saveEditorDraft(projectId, relativePath, editorBaseSha, current.editorText)
+                    repository.saveEditorDraft(projectId, relativePath, editorBaseSha, _runtime.value.editorText)
                 } else {
                     repository.clearEditorDraft(projectId, relativePath)
                 }

@@ -770,14 +770,109 @@ class UserSqlEngine(
             // be reported as a failed user mutation. Replay protection is bounded to
             // the newest 10,000 operations per project — documented, not indefinite.
             try {
+                ensurePendingTable(db)
                 db.execSQL(
-                    "DELETE FROM _forge_ops WHERE op_id NOT IN (SELECT op_id FROM _forge_ops ORDER BY created_at DESC LIMIT 10000)"
+                    "DELETE FROM _forge_ops WHERE op_id NOT IN (SELECT op_id FROM _forge_ops ORDER BY created_at DESC LIMIT 10000)" +
+                        " AND op_id NOT IN (SELECT op_id FROM _forge_pending)"
                 )
             } catch (_: Exception) { }
             return json
         } catch (e: Exception) {
             try { db.execSQL("ROLLBACK") } catch (_: Exception) {}
             throw e
+        }
+    }
+
+    // ---------- Durable pending-operation ledger (P0-03) ----------
+    //
+    // The JavaScript runtime persists an operation envelope BEFORE submitting the
+    // mutation. If the acknowledgement is lost, the WebView is destroyed or the
+    // process dies, the envelope survives in encrypted storage. On restart the
+    // runtime lists pending envelopes and reconciles each against _forge_ops:
+    // committed operations are finalized without re-executing; uncommitted ones
+    // are resubmitted with their ORIGINAL operation identity, so exactly-once
+    // replay protection prevents duplicates end to end.
+
+    private fun ensurePendingTable(db: SandboxDb) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS _forge_pending (" +
+                "op_id TEXT PRIMARY KEY, " +
+                "kind TEXT NOT NULL, " +
+                "table_name TEXT NOT NULL, " +
+                "payload_json TEXT NOT NULL, " +
+                "created_at INTEGER NOT NULL)"
+        )
+    }
+
+    /** Durably record a pending operation envelope before submission. REPLACE is
+     *  safe: the same op id rewritten with identical intent is the same operation. */
+    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): Boolean {
+        return try {
+            val db = openWritable()
+            ensurePendingTable(db)
+            val stmt = db.compileStatement(
+                "INSERT OR REPLACE INTO _forge_pending (op_id, kind, table_name, payload_json, created_at) VALUES (?,?,?,?,?)"
+            )
+            stmt.bindString(1, opId)
+            stmt.bindString(2, kind)
+            stmt.bindString(3, table)
+            stmt.bindString(4, payloadJson)
+            stmt.bindLong(5, System.currentTimeMillis())
+            stmt.executeInsert()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** All outstanding pending envelopes as a JSON array — read by recreated runtimes. */
+    fun listPendingOpsJson(): String {
+        return try {
+            val db = openWritable()
+            ensurePendingTable(db)
+            val arr = org.json.JSONArray()
+            db.rawQuery("SELECT op_id, kind, table_name, payload_json FROM _forge_pending ORDER BY created_at", null).use { c ->
+                while (c.moveToNext()) {
+                    arr.put(org.json.JSONObject().apply {
+                        put("opId", c.getString(0))
+                        put("kind", c.getString(1))
+                        put("table", c.getString(2))
+                        put("payload", org.json.JSONObject(c.getString(3)))
+                    })
+                }
+            }
+            arr.toString()
+        } catch (_: Exception) {
+            "[]"
+        }
+    }
+
+    /** Drop the pending envelope once the outcome is durably known (committed or conflict). */
+    fun finalizePendingOp(opId: String) {
+        try {
+            val db = openWritable()
+            ensurePendingTable(db)
+            db.execSQL("DELETE FROM _forge_pending WHERE op_id = ?", arrayOf(opId))
+        } catch (_: Exception) { }
+    }
+
+    /** Reconciliation lookup: the recorded outcome of a previously submitted operation. */
+    fun opOutcomeJson(opId: String): String {
+        return try {
+            val db = openWritable()
+            ensureOpsTable(db)
+            db.rawQuery("SELECT result_json FROM _forge_ops WHERE op_id = ?", arrayOf(opId)).use { c ->
+                if (c.moveToFirst()) {
+                    org.json.JSONObject().apply {
+                        put("committed", true)
+                        put("result", org.json.JSONObject(c.getString(0)))
+                    }.toString()
+                } else {
+                    "{"committed":false}"
+                }
+            }
+        } catch (_: Exception) {
+            "{"committed":false}"
         }
     }
 
