@@ -913,10 +913,6 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val backupUri = android.net.Uri.fromFile(backupFile)
         val exportResult = repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
         assertTrue(exportResult.success)
-        // Round-10 correction: the survivor is created AFTER the export so it is not part
-        // of the backup — restored-project counts then reflect only the interrupted entry.
-        val survivor = repo.createProject("P9Survivor", "t", "Flutter", startBlank = true)
-        repo.previewEngine(survivor).seedBenchmarkRows("tasks", 10)
         repo.deleteProject(pid)
         val truncatedFile = java.io.File(ctx.cacheDir, "p9-trunc-half.pfbak")
         backupFile.inputStream().use { inp ->
@@ -959,16 +955,24 @@ class Phase41FinalCorrectiveInstrumentedTest {
             repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
         }
         assertTrue(exportResult.success)
+        // Round-10 correction: the survivor is created AFTER the export so it is not part
+        // of the backup — restored-project counts then reflect only the interrupted entry.
+        val survivor = repo.createProject("P9Survivor", "t", "Flutter", startBlank = true)
+        repo.previewEngine(survivor).seedBenchmarkRows("tasks", 10)
         repo.deleteProject(pid)
 
         // Genuine in-progress interruption at the database restoration boundary.
         repo.restoreFaultInjection = "midway_database_restoration"
+        // Meaningful partial progress: the interruption fires after hundreds of rows are
+        // genuinely inserted inside the import transaction, never at the boundary.
+        repo.restoreFaultInjectionRowThreshold = 500
         val interruptStart = System.nanoTime()
         // Round-10 P1-01: the production contract for entry-level failure is a failure
         // REPORT, not a thrown exception. The test asserts the report's actual fields —
         // zero activations, error classification present — never a fabricated catch block.
         val interruptedReport = repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
         repo.restoreFaultInjection = null
+        repo.restoreFaultInjectionRowThreshold = 1
         val interruptionMs = (System.nanoTime() - interruptStart) / 1_000_000
         assertEquals("the interrupted restoration must not activate any project", 0, interruptedReport.restoredProjects)
         assertTrue(

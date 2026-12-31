@@ -1017,8 +1017,12 @@ class ForgeRepository(
                         val injectMidImport = restoreFaultInjection == "midway_database_restoration" ||
                             restoreFaultInjection == "during_rollback"
                         if (injectMidImport) {
+                            // Threshold is configurable per test: small fixtures use the first
+                            // inserted row; the benchmark demands meaningful partial progress
+                            // (hundreds of rows genuinely inserted inside the transaction).
+                            val threshold = restoreFaultInjectionRowThreshold
                             com.example.data.local.UserSqlEngine.midwayRowFaultInjector = { rows ->
-                                if (rows >= 1) throw InjectedRestoreFault("midway_database_restoration")
+                                if (rows >= threshold) throw InjectedRestoreFault("midway_database_restoration")
                             }
                         }
                         val stats = try {
@@ -1141,6 +1145,11 @@ class ForgeRepository(
     /** Test-only fault injection: when set, the restore pipeline throws at the named point. */
     @Volatile
     var restoreFaultInjection: String? = null
+
+    /** Test-only: row threshold at which the mid-import fault fires. Default 1 (small
+     *  fixtures); benchmarks set it high enough to represent meaningful partial progress. */
+    @Volatile
+    var restoreFaultInjectionRowThreshold: Long = 1
 
     class InjectedRestoreFault(point: String) : Exception("injected fault at $point")
 
