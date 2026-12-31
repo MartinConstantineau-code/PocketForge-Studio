@@ -502,7 +502,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
                 repo.exportEncryptedBackupTyped("p108ms".toCharArray(), backupUri, includeRecords = true)
             }
-            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
             repo.deleteProject(pid)
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
                 repo.restoreEncryptedBackup("p108ms".toCharArray(), backupUri)
@@ -511,7 +511,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val restored = repo.projects.first().first { it.name == "P108ManySmall" }
             val sample = repo.readWorkspaceFile(restored.id, "src/module7/file7.txt")
             assertTrue("small files must round-trip", sample.contains("content of file 7"))
-            recordBenchmark("many-small-files", exportM, restoreM, "files=500,backupBytes=${'$'}{backupFile.length()}")
+            recordBenchmark("many-small-files", exportM, restoreM, "files=500,backupBytes=${backupFile.length()}")
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -526,7 +526,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
         kotlinx.coroutines.runBlocking {
             repo.projects.first().forEach { repo.deleteProject(it.id) }
             val pids = (1..10).map { i ->
-                val pid = repo.createProject("P108TenProj${'$'}i", "t", "Flutter", startBlank = true)
+                val pid = repo.createProject("P108TenProj$i", "t", "Flutter", startBlank = true)
                 repo.previewEngine(pid).seedBenchmarkRows("tasks", 100)
                 pid
             }
@@ -537,13 +537,13 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
                 repo.exportEncryptedBackupTyped("p108tp".toCharArray(), backupUri, includeRecords = true)
             }
-            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
             pids.forEach { repo.deleteProject(it) }
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
                 repo.restoreEncryptedBackup("p108tp".toCharArray(), backupUri)
             }
             assertEquals("all ten projects must restore", 10, report.restoredProjects)
-            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10,backupBytes=${'$'}{backupFile.length()}")
+            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10,backupBytes=${backupFile.length()}")
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -573,7 +573,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
                 repo.exportEncryptedBackupTyped("p108bw".toCharArray(), backupUri, includeRecords = true)
             }
-            assertTrue("export must succeed: ${'$'}{exportResult.code}", exportResult.success)
+            assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
             repo.deleteProject(pid)
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
                 repo.restoreEncryptedBackup("p108bw".toCharArray(), backupUri)
@@ -584,11 +584,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
             if (!restoredFile.isFile) {
                 val listing = fm.getProjectDir(restored.id).walkTopDown().filter { it.isFile }
                     .joinToString(", ") { it.relativeTo(fm.getProjectDir(restored.id)).path + "(" + it.length() + ")" }
-                org.junit.Assert.fail("restored binary missing; restored project ${'$'}{restored.id} files: ${'$'}listing")
+                org.junit.Assert.fail("restored binary missing; restored project ${restored.id} files: $listing")
             }
             val restoredBytes = restoredFile.readBytes()
             assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
-            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${'$'}{binary.size},backupBytes=${'$'}{backupFile.length()}")
+            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${binary.size},backupBytes=${backupFile.length()}")
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }

@@ -42,6 +42,7 @@ jobs:
           node tools/js_tests/persistence.test.js
           node tools/js_tests/protocol_probes.test.js
           python3 tools/test_collect_benchmark_evidence.py
+          python3 tools/test_benchmark_evidence_e2e.py
           node tools/js_tests/protocol_probes.test.js
           node tools/js_tests/validate_generated.js "$FORGE_FIXTURE_DIR/app/index.html" "$FORGE_FIXTURE_DIR/html_runner/assets/index.html" "$FORGE_FIXTURE_DIR"/playable_*.html
       - uses: actions/upload-artifact@v4

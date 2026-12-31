@@ -31,7 +31,7 @@ object DatabaseStartupCoordinator {
      */
     fun prepareStartup(context: Context, passphrase: ByteArray, dbName: String = LegacyDatabaseMigration.MAIN_DB_NAME) {
         // Steps 1-3: recovery evaluation and resolution BEFORE anything destructive.
-        val recovered = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext, dbName)
+        val recovered = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext, dbName, passphrase)
         if (!recovered || LegacyDatabaseMigration.isRecoveryRequired(context.applicationContext, dbName)) {
             throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
                 "Your data needs recovery before the app can safely start. " +
@@ -47,7 +47,7 @@ object DatabaseStartupCoordinator {
         }
         // Post-migration recovery gate: migration processing must never introduce a
         // new ambiguous state silently.
-        val recoveredAfter = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext, dbName)
+        val recoveredAfter = LegacyDatabaseMigration.recoverAmbiguousActivation(context.applicationContext, dbName, passphrase)
         if (!recoveredAfter || LegacyDatabaseMigration.isRecoveryRequired(context.applicationContext, dbName)) {
             throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
                 "Your data needs recovery before the app can safely start. " +

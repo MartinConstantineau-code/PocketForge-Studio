@@ -775,6 +775,61 @@ class Phase41EndToEndInstrumentedTest {
         }
     }
 
+    // ---------- Round-8 P0-01: genuine database fixture helpers ----------
+
+    /** Create a genuine plaintext SQLite database with identifiable seeded content. */
+    private fun createGenuinePlaintextDb(file: java.io.File, marker: String) {
+        file.parentFile?.mkdirs()
+        file.delete()
+        val db = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file.absolutePath, null)
+        db.execSQL("CREATE TABLE seed_check (id INTEGER PRIMARY KEY, marker TEXT)")
+        db.execSQL("INSERT INTO seed_check (marker) VALUES (?)", arrayOf(marker))
+        db.close()
+    }
+
+    /** Create a genuine SQLCipher-encrypted database with identifiable seeded content. */
+    private fun createGenuineEncryptedDb(file: java.io.File, passphrase: ByteArray, marker: String) {
+        file.parentFile?.mkdirs()
+        file.delete()
+        System.loadLibrary("sqlcipher")
+        val db = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(file.absolutePath, passphrase, null, null)
+        db.execSQL("CREATE TABLE seed_check (id INTEGER PRIMARY KEY, marker TEXT)")
+        db.execSQL("INSERT INTO seed_check (marker) VALUES (?)", arrayOf(marker))
+        db.close()
+    }
+
+    private fun plaintextDbContains(file: java.io.File, marker: String): Boolean {
+        return try {
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                file.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+            )
+            val found = db.rawQuery("SELECT marker FROM seed_check", null).use { c ->
+                var hit = false
+                while (c.moveToNext()) if (c.getString(0) == marker) hit = true
+                hit
+            }
+            db.close()
+            found
+        } catch (_: Exception) { false }
+    }
+
+    private fun encryptedDbContains(file: java.io.File, passphrase: ByteArray, marker: String): Boolean {
+        return try {
+            System.loadLibrary("sqlcipher")
+            val db = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+                file.absolutePath, passphrase, null,
+                net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READONLY, null, null
+            )
+            val found = db.rawQuery("SELECT marker FROM seed_check", null).use { c ->
+                var hit = false
+                while (c.moveToNext()) if (c.getString(0) == marker) hit = true
+                hit
+            }
+            db.close()
+            found
+        } catch (_: Exception) { false }
+    }
+
     // ---------- Round-6 C-01: ambiguous migration startup protection ----------
 
     @Test
@@ -806,11 +861,12 @@ class Phase41EndToEndInstrumentedTest {
             dbFile.parentFile?.mkdirs()
             dbFile.delete()
             originalAside.delete()
-            // Crash window: ACTIVATION_INTENT durable, validated encrypted destination
-            // written, process died before the rename completed.
-            temp.writeBytes(ByteArray(100) { 7 })
+            // Crash window: ACTIVATION_INTENT durable, a GENUINE validated encrypted
+            // destination written, process died before the rename completed.
+            val passphrase = ByteArray(32) { 1 }
+            createGenuineEncryptedDb(temp, passphrase, "interrupted-activation-seed")
             stateFile.writeText("ACTIVATION_INTENT|" + System.currentTimeMillis())
-            val recovered = com.example.data.local.LegacyDatabaseMigration.recoverAmbiguousActivation(context, dbName)
+            val recovered = com.example.data.local.LegacyDatabaseMigration.recoverAmbiguousActivation(context, dbName, passphrase)
             assertTrue("controlled recovery must complete the interrupted activation", recovered)
             assertTrue("validated destination must now be live", dbFile.exists())
             assertFalse("temp must be consumed by the recovery rename", temp.exists())
@@ -890,7 +946,7 @@ class Phase41EndToEndInstrumentedTest {
         try {
             dbFile.parentFile?.mkdirs()
             dbFile.delete(); originalAside.delete()
-            temp.writeBytes(ByteArray(100) { 7 })
+            createGenuineEncryptedDb(temp, ByteArray(32) { 1 }, "coordinator-completion-seed")
             stateFile.writeText("ACTIVATION_INTENT|" + System.currentTimeMillis())
             // First startup: controlled recovery completes the interrupted activation.
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
@@ -951,12 +1007,17 @@ class Phase41EndToEndInstrumentedTest {
             // destination, pre-activation evidence (IN_PROGRESS). Controlled unwind:
             // the original plaintext is restored through the migration pathway and the
             // migration reprocesses — the outcome is a live authoritative database.
-            originalAside.writeBytes(ByteArray(64) { 3 })
+            createGenuinePlaintextDb(originalAside, "unwind-seed-record")
             val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
-            backup.writeBytes(ByteArray(64) { 3 })
+            createGenuinePlaintextDb(backup, "unwind-seed-record")
             stateFile.writeText("IN_PROGRESS|" + System.currentTimeMillis())
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue("original must be restored to live path", dbFile.exists())
+            assertTrue(
+                "recovered database must contain the seeded record after migration reprocessing — file existence alone is never evidence",
+                encryptedDbContains(dbFile, ByteArray(32) { 1 }, "unwind-seed-record") ||
+                    plaintextDbContains(dbFile, "unwind-seed-record")
+            )
             // Second startup stable.
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
             assertTrue(dbFile.exists())
@@ -987,6 +1048,78 @@ class Phase41EndToEndInstrumentedTest {
             com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
         } finally {
             dbFile.delete(); backup.delete(); marker.delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-8 P0-01 defect A — stranded original database. Live missing, migration
+     * state IN_PROGRESS, original set-aside present and genuine, backup and encrypted
+     * temp MISSING. Pre-activation evidence means the encrypted activation was never
+     * validated: the plaintext original is authoritative and must be restored with its
+     * records verified — never an empty replacement. Two consecutive startups must be
+     * idempotent.
+     */
+    @Test
+    fun startupSequenceStrandedOriginalIsRecoveredWithRecordsIntact() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_stranded_orig.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        val originalAside = java.io.File(dbFile.parentFile, dbName + ".migrated-plaintext")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            createGenuinePlaintextDb(originalAside, "stranded-original-record")
+            stateFile.writeText("IN_PROGRESS|" + System.currentTimeMillis())
+            // First startup: validated restore of the authoritative original.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue("original must be restored to live path", dbFile.exists())
+            assertTrue(
+                "recovered database must contain the actual seeded record after migration reprocessing",
+                encryptedDbContains(dbFile, ByteArray(32) { 1 }, "stranded-original-record") ||
+                    plaintextDbContains(dbFile, "stranded-original-record")
+            )
+            assertFalse("set-aside consumed by the restore", originalAside.exists())
+            // Second consecutive startup: idempotent, no regression.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(dbFile.exists())
+        } finally {
+            dbFile.delete(); stateFile.delete(); originalAside.delete()
+            java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-8 P0-01 defect B — a corrupted or non-database candidate must NEVER be
+     * promoted. Arbitrary bytes in the temp path with activation-intent evidence:
+     * recovery must halt recovery-required and preserve every artifact rather than
+     * activate garbage or create an empty replacement.
+     */
+    @Test
+    fun startupSequenceCorruptCandidateNeverPromoted() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_corrupt_cand.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val temp = java.io.File(dbFile.parentFile, dbName + ".migration-tmp")
+        val stateFile = java.io.File(dbFile.parentFile, dbName + ".migration-state")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete()
+            temp.writeBytes(ByteArray(100) { 7 }) // arbitrary bytes — NOT a database
+            stateFile.writeText("ACTIVATION_INTENT|" + System.currentTimeMillis())
+            var halted = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                halted = true
+            }
+            assertTrue("corrupt candidate must halt startup recovery-required", halted)
+            assertTrue("corrupt candidate evidence must be preserved", temp.isFile)
+            assertFalse("no empty replacement may appear", dbFile.exists())
+        } finally {
+            dbFile.delete(); temp.delete(); stateFile.delete()
             context.deleteDatabase(dbName)
         }
     }

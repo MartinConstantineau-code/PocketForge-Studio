@@ -19,3 +19,6 @@ debug.keystore
 *.jks
 *.keystore
 .android-preview/
+__pycache__/
+*.pyc
+benchmark-collection-diagnostics/

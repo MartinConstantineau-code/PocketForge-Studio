@@ -147,6 +147,55 @@ object LegacyDatabaseMigration {
     }
 
     /**
+     * Round-8 P0-01 defect B: genuine candidate validation. A nonempty file is NEVER
+     * evidence of a valid encrypted database — the candidate must open with the correct
+     * key, pass SQLCipher/SQLite integrity verification and expose a readable schema.
+     * Corrupted, truncated or wrong-key candidates are rejected without destruction.
+     */
+    fun validateEncryptedCandidate(candidate: File, passphrase: ByteArray): Boolean {
+        if (!candidate.isFile || candidate.length() < 100L) return false
+        return try {
+            System.loadLibrary("sqlcipher")
+            val db = SQLiteDatabase.openDatabase(
+                candidate.absolutePath, passphrase, null,
+                SQLiteDatabase.OPEN_READONLY, null, null
+            )
+            val integrity = try {
+                db.rawQuery("PRAGMA integrity_check", null).use { c ->
+                    c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+                }
+            } catch (_: Exception) { false }
+            val schemaReadable = try {
+                db.rawQuery("SELECT count(*) FROM sqlite_master", null).use { c -> c.moveToFirst() }
+            } catch (_: Exception) { false }
+            db.close()
+            integrity && schemaReadable
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Genuine plaintext SQLite validation — header alone is never sufficient. */
+    fun validatePlaintextCandidate(candidate: File): Boolean {
+        if (!candidate.isFile || candidate.length() < 100L) return false
+        return try {
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                candidate.absolutePath, null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+            )
+            val integrity = try {
+                db.rawQuery("PRAGMA integrity_check", null).use { c ->
+                    c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+                }
+            } catch (_: Exception) { false }
+            db.close()
+            integrity
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Round-6 C-01: controlled recovery for the ambiguous activation crash window.
      * Returns true when the live database path is in a definitively correct state
      * afterward (either a validated activation completed or a pre-activation original
@@ -162,38 +211,64 @@ object LegacyDatabaseMigration {
      *    and migration reprocesses normally.
      *  - completion evidence present → intentional deletion or later loss; no action.
      */
-    fun recoverAmbiguousActivation(context: Context, dbName: String = MAIN_DB_NAME): Boolean {
+    fun recoverAmbiguousActivation(
+        context: Context,
+        dbName: String = MAIN_DB_NAME,
+        passphrase: ByteArray? = null
+    ): Boolean {
         val dbFile = context.getDatabasePath(dbName)
         if (dbFile.exists()) return true // live database present — nothing ambiguous
         val backup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX)
-        val originalAside0 = File(dbFile.parentFile, "$dbName.migrated-plaintext")
-        val temp0 = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
+        val originalAside = File(dbFile.parentFile, "$dbName.migrated-plaintext")
+        val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
         // No recovery material in any form: a legitimate fresh installation or a clean
         // post-completion state — nothing to recover, nothing is ambiguous.
-        if (!backup.isFile && !originalAside0.isFile && !temp0.isFile) return true
-        val originalAside = originalAside0
-        val temp = File(dbFile.parentFile, dbName + TEMP_SUFFIX)
+        if (!backup.isFile && !originalAside.isFile && !temp.isFile) return true
         val evidence = restorationEvidence(dbFile, dbName)
+
+        // Round-8 P0-01: candidates are VALIDATED before any irreversible promotion —
+        // a nonempty or headerless file is never evidence of a valid encrypted database.
+        val tempValid = temp.isFile && passphrase != null && validateEncryptedCandidate(temp, passphrase)
+        val asideValid = originalAside.isFile && validatePlaintextCandidate(originalAside)
+        val backupValid = backup.isFile && validatePlaintextCandidate(backup)
+
+        fun restoreOriginal(source: File): Boolean {
+            if (source.renameTo(dbFile)) {
+                persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
+                return true
+            }
+            return false
+        }
+
         return when (evidence) {
             RestorationEvidence.ACTIVATED -> true // intentional deletion or later loss — legitimate fresh start
-            RestorationEvidence.PRE_ACTIVATION -> true // pre-activation restore already handled in migrateIfNeeded
+            RestorationEvidence.PRE_ACTIVATION -> {
+                // Round-8 P0-01 defect A — stranded original: pre-activation evidence means
+                // the encrypted activation was never validated, so the plaintext original is
+                // authoritative when it survives and validates. Restore and reprocess; never
+                // proceed to empty creation beside unresolved material.
+                when {
+                    asideValid -> restoreOriginal(originalAside)
+                    backupValid -> backup.copyTo(dbFile, overwrite = true).let { true }
+                    originalAside.isFile || backup.isFile || temp.isFile -> false // material exists but none valid — halt
+                    else -> true
+                }
+            }
             RestorationEvidence.AMBIGUOUS,
             RestorationEvidence.EVIDENCE_FAILURE -> {
-                if (temp.isFile && temp.length() > 0) {
-                    // Validated encrypted destination survived the crash — complete the activation.
-                    if (temp.renameTo(dbFile)) {
-                        persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
-                        true
-                    } else false
-                } else if (originalAside.isFile) {
-                    // Activation never completed — restore the original; migration reprocesses.
-                    if (originalAside.renameTo(dbFile)) {
-                        persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
-                        true
-                    } else false
-                } else {
-                    // No recovery material in any form — truly ambiguous, nothing safe to do.
-                    false
+                when {
+                    // Validated encrypted destination survived — completing the activation
+                    // finishes exactly the operation migration evidence supports.
+                    tempValid -> {
+                        if (temp.renameTo(dbFile)) {
+                            persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
+                            true
+                        } else false
+                    }
+                    // The validated original survives — unwinding returns to the provable
+                    // pre-activation state; migration reprocesses normally.
+                    asideValid -> restoreOriginal(originalAside)
+                    else -> false // genuinely ambiguous or corrupt candidates — halt, preserve everything
                 }
             }
         }

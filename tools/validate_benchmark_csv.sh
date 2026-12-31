@@ -71,8 +71,20 @@ else:
             pass
         if not (r.get("revision") or "").strip():
             errors.append(f"row {i}: revision missing")
-        elif expected_revision and (r.get("revision") or "").strip() not in (expected_revision, "local"):
-            errors.append(f"row {i} ({sc}): revision {(r.get('revision') or '')[:12]!r} does not match the tested revision {expected_revision[:12]!r}")
+        elif expected_revision:
+            rev = (r.get("revision") or "").strip()
+            # Round-8 P1-04: exact-revision evidence — the literal 'local', empty,
+            # missing, stale or mixed revisions are all rejected when CI supplies the
+            # expected tested revision. 'local' remains acceptable only for explicitly
+            # local development runs (no expected revision supplied).
+            if rev == "local":
+                errors.append(f"row {i} ({sc}): literal 'local' revision is not valid CI evidence")
+            elif rev != expected_revision:
+                errors.append(f"row {i} ({sc}): revision {rev[:12]!r} does not match the tested revision {expected_revision[:12]!r}")
+        # Round-8 P1-04: unresolved interpolation placeholders are never valid evidence.
+        for col, val in r.items():
+            if val and "${" in val:
+                errors.append(f"row {i} ({sc}): unresolved interpolation placeholder in {col}: {val[:40]!r}")
         if not (r.get("device") or "").strip():
             errors.append(f"row {i}: device configuration missing")
         if not (r.get("abi") or "").strip():
