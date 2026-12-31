@@ -64,7 +64,13 @@ class PortableBackupManager(private val context: Context) {
         val recordsJsonFile: java.io.File? = null,
         val workspaceFilesDir: java.io.File? = null,
         val workspaceFilePaths: List<String> = emptyList()
-    )
+    ) {
+        /** Workspace file content regardless of backing (memory map or extraction staging). */
+        fun workspaceFileContent(path: String): String? =
+            if (workspaceFilesDir != null) {
+                java.io.File(workspaceFilesDir, path).takeIf { it.isFile }?.readText()
+            } else files[path]
+    }
 
     enum class BackupResultCode {
         SUCCESS, CANCELLED, NO_PROJECTS, READ_FAILED, WRITE_FAILED,

@@ -547,7 +547,7 @@ class Phase41EndToEndInstrumentedTest {
         assertEquals(1, parsed.entries.size)
         val restored = parsed.entries[0]
         adversarialFiles.forEach { (path, content) ->
-            assertEquals("user file $path survives verbatim", content, restored.files[path])
+            assertEquals("user file $path survives verbatim", content, restored.workspaceFileContent(path))
         }
         assertEquals("database payload intact", "{\"tables\":[]}", restored.recordsJson)
         assertEquals("inventory intact", "[]", restored.recordInventoryJson)
@@ -767,9 +767,9 @@ class Phase41EndToEndInstrumentedTest {
             assertTrue("no validation errors: " + parsed.checksumErrors, parsed.checksumErrors.isEmpty())
             assertEquals(1, parsed.entries.size)
             val restored = parsed.entries[0]
-            assertEquals("user file, not payload", restored.files["records.json"])
-            assertEquals("user directory file", restored.files["records/tasks.json"])
-            assertEquals("pending proposal", restored.files["proposals/app/index.html"])
+            assertEquals("user file, not payload", restored.workspaceFileContent("records.json"))
+            assertEquals("user directory file", restored.workspaceFileContent("records/tasks.json"))
+            assertEquals("pending proposal", restored.workspaceFileContent("proposals/app/index.html"))
             // Records restore exactly into a fresh database.
             val pid2 = System.currentTimeMillis() + 1
             val engine2 = com.example.data.local.UserSqlEngine(context, projectId = pid2)

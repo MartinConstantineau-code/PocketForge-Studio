@@ -29,17 +29,23 @@ class RestorationCleanupLedger(private val context: Context) {
 
     class InjectedCleanupFault(kind: String) : Exception("injected cleanup fault at $kind")
 
+    @Synchronized
     fun record(projectId: Long) {
         dir.mkdirs()
         val f = File(dir, "$projectId.json")
+        if (f.isFile) return // already recorded — evidence must not be rewritten concurrently
         val tmp = File(dir, "$projectId.json.part")
         tmp.writeText(JSONObject().apply {
             put("projectId", projectId)
             put("recordedAt", System.currentTimeMillis())
         }.toString())
         if (!tmp.renameTo(f)) {
-            tmp.copyTo(f, overwrite = true)
-            tmp.delete()
+            if (tmp.isFile) {
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
+            // If tmp vanished a concurrent record() already installed the file — the
+            // evidence exists either way, which is all the durability contract needs.
         }
     }
 

@@ -65,3 +65,7 @@ Honest list, as of the Phase 3 hardening.
   v3 pipelines are fully streamed.
 - **Per-file workspace memory**: a single workspace file is read whole during restore;
   memory is bounded by the largest single file, not the whole workspace.
+- **Ownership metadata across backup/restore**: restored workspace files are re-classified
+  as user-authored because backup archives do not yet carry the ownership registry. No
+  content is lost and preservation defaults become MORE conservative; a future format
+  revision can carry ownership metadata to restore exact regeneration behavior.

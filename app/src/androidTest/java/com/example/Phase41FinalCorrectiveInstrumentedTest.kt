@@ -152,6 +152,10 @@ class Phase41FinalCorrectiveInstrumentedTest {
     fun restorationOutcomeMatrixCountsExactlyOnce() {
         val (context, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {
+            // Isolation: backups include every active project, so purge leftovers from
+            // earlier tests — outcome counts must reflect only this test's project.
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+
             // Build a restorable backup once.
             val seed = repo.createProject("P002Matrix", "t", "Flutter", startBlank = true)
             repo.syncProjectFiles(seed)
@@ -195,6 +199,10 @@ class Phase41FinalCorrectiveInstrumentedTest {
     fun rollbackCleanupConvergesAcrossRestartsDespiteFailures() {
         val (context, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {
+            // Isolation: backups include every active project, so purge leftovers from
+            // earlier tests — outcome counts must reflect only this test's project.
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+
             val seed = repo.createProject("P003Converge", "t", "Flutter", startBlank = true)
             repo.syncProjectFiles(seed)
             repo.previewEngine(seed).addRecordV3Sync("tasks", "r", "Gentle", "Open", "p003-op-1")
@@ -238,12 +246,10 @@ class Phase41FinalCorrectiveInstrumentedTest {
             // The audit's exact matrix: same opId, delimiter-shifted fields.
             val first = engine.addRecordV3Sync("tasks", "A|B", "C", "Open", "delim-op-1")
             assertTrue("first operation must succeed", first.ok)
-            try {
-                engine.addRecordV3Sync("tasks", "A", "B|C", "Open", "delim-op-1")
-                org.junit.Assert.fail("reusing the operation id with a materially different payload must raise an explicit conflict")
-            } catch (e: IllegalStateException) {
-                assertTrue(e.message!!.contains("conflict"))
-            }
+            // The v3 API surfaces conflicts as structured results (never silent success).
+            val conflicted = engine.addRecordV3Sync("tasks", "A", "B|C", "Open", "delim-op-1")
+            assertFalse("reusing the operation id with a materially different payload must conflict, not succeed", conflicted.ok)
+            assertEquals("conflict must be explicit", com.example.data.local.SqlOpError.CONFLICT, conflicted.error)
             // The delimiter-serialization defect would have ACCEPTED the second operation
             // as a replay: verify only the first record exists.
             val sw = java.io.StringWriter()
@@ -267,10 +273,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
 
             // Unicode and empty-value fields round-trip through fingerprinting.
             engine.addRecordV3Sync("tasks", "café — \uD83D\uDE80", "", "Open", "uni-1")
-            try {
-                engine.addRecordV3Sync("tasks", "café — \uD83D\uDE80", "different", "Open", "uni-1")
-                org.junit.Assert.fail("unicode payload divergence must conflict")
-            } catch (_: IllegalStateException) { }
+            val uniConflict = engine.addRecordV3Sync("tasks", "café — \uD83D\uDE80", "different", "Open", "uni-1")
+            assertFalse("unicode payload divergence must conflict", uniConflict.ok)
             repo.deleteProject(pid)
         }
     }
