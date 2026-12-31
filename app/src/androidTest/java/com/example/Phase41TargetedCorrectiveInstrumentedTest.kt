@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.flow.first
 
 /**
  * Targeted corrective round regression tests: durable operation ledger (P0-03),
@@ -159,6 +160,241 @@ class Phase41TargetedCorrectiveInstrumentedTest {
                 java.io.File(dir, "app/index.html.generated-1").exists()
             )
             repo.deleteProject(pid)
+        }
+    }
+
+    // ---------- P0-01/P0-02: editor persistence coordinator ----------
+
+    private fun openEditorSync(vm: com.example.ui.viewmodel.ForgeViewModel, pid: Long) {
+        vm.openProject(pid)
+        var spins = 0
+        while (!(vm.runtime.value.editorOwnerProjectId == pid && !vm.runtime.value.editorLoading) && spins < 400) {
+            Thread.sleep(25); spins++
+        }
+    }
+
+    @Test
+    fun ordinaryDebouncedWriteFailureSurfacesAndPreservesContent() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P401Debounce", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { }
+            openEditorSync(vm, pid)
+            assertTrue(vm.runtime.value.editorOwnerProjectId == pid)
+
+            vm.onEditorTextChange(pid, "debounce-content")
+            // Inject failure BEFORE the debounce window elapses — the ordinary writer fails.
+            repo.editorDraftWriteFaultInjection = true
+            var spins = 0
+            while (!vm.runtime.value.editorPersistenceFailure && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            repo.editorDraftWriteFaultInjection = false
+            val st = vm.runtime.value
+            assertTrue("debounced write failure must surface", st.editorPersistenceFailure)
+            assertEquals("failed", st.editorPersistenceState)
+            assertEquals("content must remain in the editor", "debounce-content", st.editorText)
+            assertTrue("dirty state must be preserved", st.editorDraftDirty)
+            assertEquals(
+                "truthful state must not claim saved",
+                false, st.editorPersistenceState == "saved"
+            )
+            // Repeated failure then successful retry.
+            repo.editorDraftWriteFaultInjection = true
+            vm.retryEditorPersistence()
+            kotlinx.coroutines.delay(300)
+            assertTrue("repeat failure still surfaced", vm.runtime.value.editorPersistenceFailure)
+            repo.editorDraftWriteFaultInjection = false
+            vm.retryEditorPersistence()
+            spins = 0
+            while (vm.runtime.value.editorPersistenceFailure && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            assertFalse(vm.runtime.value.editorPersistenceFailure)
+            val draft = repo.loadEditorDraft(pid, vm.runtime.value.selectedFilePath)
+            assertEquals("debounce-content", draft?.content)
+            repo.deleteProject(pid)
+        }
+    }
+
+    @Test
+    fun saveCompletionNeverOverwritesNewerRevision() {
+        // Audit scenario A: enter revision A, begin saving, enter revision B during the
+        // asynchronous save, verify B survives visible, dirty and recoverable.
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P402Race", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+            val path = vm.runtime.value.selectedFilePath
+
+            vm.onEditorTextChange(pid, "revision-A")
+            kotlinx.coroutines.delay(50)
+            vm.saveWorkspaceFile(pid, path, "revision-A")
+            // User keeps typing while the save is in flight.
+            kotlinx.coroutines.delay(30)
+            vm.onEditorTextChange(pid, "revision-B-newer")
+            // Let everything settle.
+            var spins = 0
+            while (spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+                if (vm.runtime.value.selectedFileContent == "revision-A") break
+            }
+            kotlinx.coroutines.delay(300)
+            val st = vm.runtime.value
+            assertEquals("newer revision must stay visible", "revision-B-newer", st.editorText)
+            assertTrue("newer revision must stay dirty", st.editorDraftDirty)
+            // The newer text must be durably recoverable as a draft.
+            spins = 0
+            var draft: com.example.data.local.EditorDraftStore.Draft? = null
+            while (spins < 200) {
+                draft = repo.loadEditorDraft(pid, path)
+                if (draft?.content == "revision-B-newer") break
+                kotlinx.coroutines.delay(25); spins++
+            }
+            assertEquals("newer revision must be recoverable as a durable draft", "revision-B-newer", draft?.content)
+            repo.deleteProject(pid)
+        }
+    }
+
+    @Test
+    fun rapidTypingThenNavigationNeverLosesLatestKeystrokes() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            val pidA = repo.createProject("P401NavA", "t", "Flutter", startBlank = true)
+            val pidB = repo.createProject("P401NavB", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pidA)
+            repo.syncProjectFiles(pidB)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pidA)
+            val path = vm.runtime.value.selectedFilePath
+            // Rapid typing — inside the debounce window — then immediate navigation.
+            for (i in 1..20) vm.onEditorTextChange(pidA, "rapid-$i")
+            vm.openProject(pidB)
+            var spins = 0
+            while (vm.runtime.value.editorOwnerProjectId != pidB && spins < 400) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            val draft = repo.loadEditorDraft(pidA, path)
+            assertNotNull("the navigation flush must persist the final typed state", draft)
+            assertEquals("rapid-20", draft!!.content)
+            repo.deleteProject(pidA)
+            repo.deleteProject(pidB)
+        }
+    }
+
+    // ---------- Scenario A: complete multi-project disaster recovery ----------
+
+    @Test
+    fun scenarioA_multiProjectDisasterRecovery() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            // 1-3. Create ten projects with varied content and populate databases.
+            val ids = (1..10).map { i ->
+                val pid = repo.createProject("ScenA-Project$i", "d$i", "Flutter", startBlank = true)
+                repo.syncProjectFiles(pid)
+                repo.createWorkspaceFile(pid, "notes/page$i.txt", "user-notes-$i-éè-unicode")
+                val eng = repo.previewEngine(pid)
+                repeat(5) { r -> eng.addRecordV3Sync("tasks", "task-$i-$r-✓", "Gentle", "Open", "scenA-$i-$r") }
+                pid
+            }
+            // 4. Encrypted export. 5. Preview.
+            val bytes = repo.buildEncryptedBackupBytes("scenA".toCharArray(), includeRecords = true)!!
+            val mgr = com.example.data.local.PortableBackupManager(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            )
+            val preview = mgr.parseBackup("scenA".toCharArray(), bytes)
+            assertTrue("preview checksum errors: ${preview.checksumErrors}", preview.checksumErrors.isEmpty())
+            assertEquals("preview must list all ten projects", 10, preview.entries.size)
+            preview.cleanup()
+
+            // 6. Restoration into a clean environment.
+            ids.forEach { repo.deleteProject(it) }
+            val report = repo.restoreEncryptedBackupBytes("scenA".toCharArray(), bytes)
+            assertEquals("all ten restored: ${report.errors}", 10, report.restoredProjects)
+
+            // 7. Complete content verification.
+            repo.projects.first().filter { it.name.startsWith("ScenA-") }.forEach { project ->
+                val i = project.name.removePrefix("ScenA-Project").toInt()
+                assertTrue(
+                    "unicode user file content must round-trip for project $i",
+                    repo.readWorkspaceFile(project.id, "notes/page$i.txt").contains("user-notes-$i-éè-unicode")
+                )
+                val eng = repo.previewEngine(project.id)
+                val json = eng.queryTableRecordsJsonSync("tasks")
+                repeat(5) { r ->
+                    assertTrue("record task-$i-$r must survive", json.contains("task-$i-$r-✓"))
+                }
+            }
+
+            // 8. Regeneration. 9. Proposal acceptance and rejection must not destroy content.
+            val sample = repo.projects.first().first { it.name == "ScenA-Project3" }
+            val fm = com.example.data.local.LocalWorkspaceFileManager(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            )
+            fm.stagedWriteProjectFiles(sample.id, mapOf("notes/page3.txt" to "generated-overwrite-attempt"))
+            // The user file was user-authored — it must be preserved, alternative proposed.
+            assertTrue(
+                "user file must survive regeneration",
+                repo.readWorkspaceFile(sample.id, "notes/page3.txt").contains("user-notes-3")
+            )
+            // 10. Additional database mutations.
+            repo.previewEngine(sample.id).addRecordV3Sync("tasks", "post-restore-mutation", "Gentle", "Open", "scenA-post-1")
+
+            // 11-12. Process restart simulation: fresh repository from durable state,
+            // final verification.
+            val repo2 = com.example.di.AppContainer(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            ).repository
+            val resurgent = repo2.projects.first().first { it.name == "ScenA-Project3" }
+            assertTrue(
+                "content must survive restart",
+                repo2.readWorkspaceFile(resurgent.id, "notes/page3.txt").contains("user-notes-3")
+            )
+            assertTrue(
+                "post-restore mutation must survive restart",
+                repo2.previewEngine(resurgent.id).queryTableRecordsJsonSync("tasks").contains("post-restore-mutation")
+            )
+            repo2.projects.first().filter { it.name.startsWith("ScenA-") }.forEach { repo2.deleteProject(it.id) }
+        }
+    }
+
+    // ---------- Scenario E: deletion and recovery lifecycle ----------
+
+    @Test
+    fun scenarioE_deletionRecoveryLifecycle() {
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            // Create, populate, back up, delete.
+            val pid = repo.createProject("ScenE-Lifecycle", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            repo.previewEngine(pid).addRecordV3Sync("tasks", "lifecycle-record", "Gentle", "Open", "scenE-1")
+            val bytes = repo.buildEncryptedBackupBytes("scenE".toCharArray(), includeRecords = true)!!
+            val outcome = repo.deleteProject(pid)
+            assertTrue("verified deletion: $outcome", outcome.verified)
+
+            // Restart simulation — deleted projects must remain deleted.
+            val repo2 = com.example.di.AppContainer(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            ).repository
+            kotlinx.coroutines.delay(300)
+            assertTrue(
+                "deleted project must not reappear after restart",
+                repo2.projects.first().none { it.name == "ScenE-Lifecycle" }
+            )
+            // Restore from backup — the project returns exactly once.
+            val report = repo2.restoreEncryptedBackupBytes("scenE".toCharArray(), bytes)
+            assertEquals(1, report.restoredProjects)
+            assertTrue(
+                repo2.previewEngine(
+                    repo2.projects.first().first { it.name == "ScenE-Lifecycle" }.id
+                ).queryTableRecordsJsonSync("tasks").contains("lifecycle-record")
+            )
+            repo2.projects.first().filter { it.name == "ScenE-Lifecycle" }.forEach { repo2.deleteProject(it.id) }
         }
     }
 }
