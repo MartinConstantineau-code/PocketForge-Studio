@@ -10,7 +10,8 @@ import unittest
 HDR = ("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,"
        "restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra")
 SCENARIOS = ["1k-records", "10k-records", "100k-records", "100mb-workspace",
-             "many-small-files", "ten-project-recovery", "binary-workspace-content"]
+             "many-small-files", "ten-project-recovery", "binary-workspace-content",
+             "legacy-import", "interrupted-restoration-retry", "insufficient-storage-pressure"]
 REV = "abc123def456"
 
 
@@ -38,10 +39,18 @@ def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def write(tmp, content, name="bench.csv"):
+def write(tmp, content, name="bench.csv", with_json=True):
     p = os.path.join(tmp, name)
     with open(p, "w", newline="") as fh:
         fh.write(content)
+    if with_json:
+        import csv as csvmod, io as io_mod, json as json_mod
+        rows = list(csvmod.DictReader(io_mod.StringIO(content)))
+        payload = {"environment": "standard",
+                   "header": HDR.split(","),
+                   "measurements": rows}
+        with open(p.rsplit(".csv", 1)[0] + ".json", "w") as jf:
+            json_mod.dump(payload, jf)
     return p
 
 
@@ -84,6 +93,65 @@ class TestValidatorEndToEnd(unittest.TestCase):
             p = write(d, csv_text([row(sc) for sc in SCENARIOS])[:200])
             r = validate(p)
             self.assertNotEqual(r.returncode, 0)
+
+    def test_missing_expected_revision_env_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, csv_text([row(sc) for sc in SCENARIOS]))
+            r = validate(p, expected_revision=None)
+            self.assertNotEqual(r.returncode, 0, "missing EXPECTED_REVISION must fail")
+
+    def test_empty_expected_revision_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, csv_text([row(sc) for sc in SCENARIOS]))
+            r = validate(p, expected_revision="")
+            self.assertNotEqual(r.returncode, 0, "empty EXPECTED_REVISION must fail")
+
+    def test_substituted_scenario_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [row(sc) for sc in SCENARIOS]
+            rows[0] = row("unrelated-substitute")
+            p = write(d, csv_text(rows))
+            r = validate(p)
+            self.assertNotEqual(r.returncode, 0, "substituted scenario must fail mandatory inventory")
+
+    def test_missing_scenario_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [row(sc) for sc in SCENARIOS[:-1]]
+            p = write(d, csv_text(rows))
+            r = validate(p)
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_missing_json_companion_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, csv_text([row(sc) for sc in SCENARIOS]), with_json=False)
+            r = validate(p)
+            self.assertNotEqual(r.returncode, 0, "missing JSON companion must fail equivalence")
+
+    def test_csv_json_disagreement_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, csv_text([row(sc) for sc in SCENARIOS]))
+            import json as json_mod
+            jp = p.rsplit(".csv", 1)[0] + ".json"
+            with open(jp) as jf:
+                payload = json_mod.load(jf)
+            payload["measurements"][0]["export_ms"] = "99999"  # disagree with CSV
+            with open(jp, "w") as jf:
+                json_mod.dump(payload, jf)
+            r = validate(p)
+            self.assertNotEqual(r.returncode, 0, "CSV/JSON numerical disagreement must fail")
+
+    def test_csv_json_missing_measurement_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, csv_text([row(sc) for sc in SCENARIOS]))
+            import json as json_mod
+            jp = p.rsplit(".csv", 1)[0] + ".json"
+            with open(jp) as jf:
+                payload = json_mod.load(jf)
+            payload["measurements"] = payload["measurements"][:-1]  # drop one
+            with open(jp, "w") as jf:
+                json_mod.dump(payload, jf)
+            r = validate(p)
+            self.assertNotEqual(r.returncode, 0, "CSV/JSON inventory disagreement must fail")
 
     def test_quoted_comma_metadata_valid(self):
         with tempfile.TemporaryDirectory() as d:

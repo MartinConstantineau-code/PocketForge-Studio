@@ -15,15 +15,27 @@ if [ ! -s "$CSV" ]; then
   exit 1
 fi
 
+# Round-9 P1-04 C: in the CI evidence pipeline the expected tested revision is
+# MANDATORY — missing, empty or literal-local expectations are evidence failures,
+# not warnings. This validator is only invoked from the CI wrapper.
+if [ -z "${EXPECTED_REVISION:-}" ]; then
+  echo "BENCHMARK EVIDENCE FAILURE: EXPECTED_REVISION is missing or empty — CI evidence must be bound to the exact tested revision" >&2
+  exit 1
+fi
+if [ "${EXPECTED_REVISION:-}" = "local" ]; then
+  echo "BENCHMARK EVIDENCE FAILURE: EXPECTED_REVISION must never be the literal 'local'" >&2
+  exit 1
+fi
+
 python3 - "$CSV" "$MIN_SCENARIOS" "${EXPECTED_REVISION:-}" <<'PYEOF'
-import csv, sys, re
+import csv, sys, re, json, os
 
 path, min_scenarios = sys.argv[1], int(sys.argv[2])
 expected_revision = sys.argv[3]
 errors = []
 # Round-6 C-05: the validator must confirm the actual required scenario inventory —
 # a minimum COUNT of unrelated scenario names proves nothing.
-REQUIRED_SCENARIOS_STANDARD = {"1k-records", "10k-records", "100k-records", "100mb-workspace", "many-small-files", "ten-project-recovery", "binary-workspace-content"}
+REQUIRED_SCENARIOS_STANDARD = {"1k-records", "10k-records", "100k-records", "100mb-workspace", "many-small-files", "ten-project-recovery", "binary-workspace-content", "legacy-import", "interrupted-restoration-retry", "insufficient-storage-pressure"}
 try:
     with open(path) as f:
         rows = list(csv.DictReader(f))
@@ -98,6 +110,42 @@ if min_scenarios >= 3:
     missing_required = REQUIRED_SCENARIOS_STANDARD - scenarios
     if missing_required:
         errors.append(f"required benchmark scenarios missing: {sorted(missing_required)}")
+# Round-9 P1-04 D: CSV/JSON equivalence — both published representations must agree
+# exactly on scenario inventory, revisions and numerical values. A missing JSON or any
+# disagreement is an evidence failure.
+json_path = path.rsplit(".csv", 1)[0] + ".json"
+if not os.path.isfile(json_path):
+    errors.append(f"companion JSON evidence missing: {json_path}")
+else:
+    try:
+        with open(json_path) as jf:
+            payload = json.load(jf)
+        measurements = payload.get("measurements")
+        if not isinstance(measurements, list):
+            errors.append("JSON evidence has no measurements list")
+        else:
+            csv_by_scenario = {r.get("scenario"): r for r in rows}
+            json_by_scenario = {m.get("scenario"): m for m in measurements if isinstance(m, dict)}
+            if set(csv_by_scenario) != set(json_by_scenario):
+                errors.append(
+                    "CSV/JSON scenario inventory disagreement: csv-only="
+                    + str(sorted(set(csv_by_scenario) - set(json_by_scenario)))
+                    + " json-only=" + str(sorted(set(json_by_scenario) - set(csv_by_scenario)))
+                )
+            for sc in sorted(set(csv_by_scenario) & set(json_by_scenario)):
+                cr, jr = csv_by_scenario[sc], json_by_scenario[sc]
+                if (jr.get("revision") or "") != (cr.get("revision") or ""):
+                    errors.append(f"{sc}: CSV/JSON revision disagreement")
+                for col in ["export_peak_heap_mb","export_peak_rss_mb","export_ms",
+                            "restore_peak_heap_mb","restore_peak_rss_mb","restore_ms"]:
+                    try:
+                        if float(str(jr.get(col))) != float(str(cr.get(col))):
+                            errors.append(f"{sc}: CSV/JSON numerical disagreement in {col}")
+                    except (TypeError, ValueError):
+                        errors.append(f"{sc}: CSV/JSON unparseable numerical comparison in {col}")
+    except Exception as e:
+        errors.append(f"unparseable JSON evidence: {e}")
+
 if errors:
     print("BENCHMARK EVIDENCE VALIDATION FAILED:", file=sys.stderr)
     for e in errors:

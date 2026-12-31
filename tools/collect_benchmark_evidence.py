@@ -164,6 +164,16 @@ def main():
         return 1
 
     valid, errors = validate_rows(header, rows, expected_revision)
+    # Round-9 P1-04: conflicting duplicates and revision-binding violations corrupt the
+    # meaning of every remaining record — they are FATAL even when valid rows survive.
+    # Silently discarding a conflict and returning success with the residue is prohibited.
+    fatal = [e for e in errors if "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e]
+    if fatal:
+        preserve_diagnostics(logcat_text, "fatal evidence corruption: " + "; ".join(fatal[:10]))
+        print("BENCHMARK EVIDENCE FAILURE: evidence integrity violations are fatal", file=sys.stderr)
+        for e in fatal[:10]:
+            print(f"  - {e}", file=sys.stderr)
+        return 1
     if not valid:
         preserve_diagnostics(logcat_text, "no valid measurement records; errors: " + "; ".join(errors[:20]))
         print("BENCHMARK EVIDENCE FAILURE: no valid measurement records", file=sys.stderr)
