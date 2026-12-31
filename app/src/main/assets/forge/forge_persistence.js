@@ -31,7 +31,9 @@
     read_failed: "Your existing records could not be read. Nothing was changed — your data is preserved.",
     invalid_data: "Stored data is corrupted. Nothing was changed — use recovery before editing.",
     unknown: "Something went wrong while saving. Your information was not saved.",
-    unconfirmed: "We could not confirm whether your changes were saved. Your operation is pending verification."
+    unconfirmed: "We could not confirm whether your changes were saved. Your operation is pending verification.",
+    conflict: "This change could not be saved because its operation identity conflicts with another operation. Nothing was changed.",
+    preparation: "Your changes could not be prepared safely and were not submitted. Nothing was saved — please try again in a moment."
   };
 
   function parseResult(raw) {
@@ -299,9 +301,86 @@
         typeof bridge.listPendingOps === "function" && typeof bridge.opOutcome === "function";
     }
 
-    function persistPending(opId, kind, payload) {
-      if (!pendingSupported()) return;
-      try { bridge.persistPendingOp(opId, kind, TABLE, JSON.stringify(payload || {})); } catch (e) { /* best effort — exactly-once still protects */ }
+    // P0-01 reliability closure: pending persistence is a PREREQUISITE for mutation
+    // submission, never a best-effort decoration. The native bridge returns a
+    // structured outcome; anything unreadable means the write outcome is UNKNOWN —
+    // the write may have happened, so neither silent continuation nor blind retry
+    // of the mutation is acceptable.
+    function persistPendingResult(opId, kind, payload) {
+      if (!pendingSupported()) return { status: "unavailable" };
+      var raw;
+      try {
+        raw = bridge.persistPendingOp(opId, kind, TABLE, JSON.stringify(payload || {}));
+      } catch (e) {
+        return { status: "unknown" };
+      }
+      if (raw == null || typeof raw !== "string") return { status: "unknown" };
+      try {
+        var r = JSON.parse(raw);
+        if (!r || typeof r.status !== "string") return { status: "unknown" };
+        return r;
+      } catch (e) {
+        return { status: "unknown" };
+      }
+    }
+
+    // P0-02 reliability closure: a mutation acknowledgement is a DEFINITE outcome
+    // only when it is well-formed and carries a boolean ok field plus the protocol
+    // fields the operation needs. Null, empty, malformed, missing fields or wrong
+    // types are all uncertain — the commit may already have landed.
+    function definiteResult(raw) {
+      if (raw == null) return null;
+      var r = raw;
+      if (typeof raw === "string") {
+        if (!raw.length) return null;
+        try { r = JSON.parse(raw); } catch (e) { return null; }
+      }
+      if (!r || typeof r !== "object") return null;
+      if (typeof r.ok !== "boolean") return null;
+      return r;
+    }
+
+    // Unified durable-mutation execution (P0-01/P0-02). Every v3 mutation flows
+    // through this exact sequence:
+    //   1. Recovery evidence FIRST — no submission without a confirmed envelope.
+    //   2. Structured submission.
+    //   3. Acknowledgement validation — only well-formed responses are definite.
+    //   4. Envelope finalization ONLY after an authoritative terminal outcome.
+    // Uncertainty at any step preserves the envelope and the user's input, and the
+    // retry closure carries the ORIGINAL operation identity.
+    function executeDurable(kind, opId, payload, submit, retry, succeed) {
+      var pp = persistPendingResult(opId, kind, payload);
+      if (pp.status === "conflict") {
+        return fail("conflict", null);
+      }
+      if (pp.status === "unavailable" || pp.status === "failed") {
+        return fail("preparation", retry);
+      }
+      if (pp.status === "unknown") {
+        // The pending-write outcome cannot be established. Do not submit: a retry
+        // with the same identity resolves the ambiguity — a landed write reports
+        // "identical" and proceeds; an absent write is established fresh.
+        return fail("unconfirmed", retry);
+      }
+      // "persisted" or "identical" — recovery evidence confirmed. Submit.
+      var raw;
+      try {
+        raw = submit();
+      } catch (e) {
+        return fail("unconfirmed", retry);
+      }
+      var res = definiteResult(raw);
+      if (!res) {
+        // Null, empty, malformed or structurally invalid acknowledgement — the
+        // commit state is unknown. The envelope survives; NEVER finalize here.
+        return fail("unconfirmed", retry);
+      }
+      // Authoritative terminal outcome reached — safe to finalize the envelope.
+      finalizePending(opId);
+      if (!res.ok) {
+        return fail(res.error || "database", retry, res.message);
+      }
+      return succeed(res);
     }
 
     function finalizePending(opId) {
@@ -328,6 +407,12 @@
           // The mutation committed before the acknowledgement was lost — drop the
           // envelope WITHOUT re-executing. This is the duplicate-prevention path.
           finalizePending(p.opId);
+        } else if (!outcome) {
+          // Outcome evidence is UNAVAILABLE (lookup failure or unreadable response) —
+          // distinct from confirmed absence. Preserve the envelope untouched; the
+          // next reconciliation pass retries. Exactly-once replay protection makes
+          // a later resubmission safe, but uncertainty must not drive action now.
+          continue;
         } else {
           // Never committed: resubmit with the ORIGINAL operation identity.
           // Exactly-once replay protection makes this safe even in a race.
@@ -371,25 +456,18 @@
       try {
         if (hasBridge) {
           if (hasV3) {
-            // Exactly-once with durable recovery: the envelope is persisted BEFORE
-            // submission. A structured response (ok true or false) is a definite
-            // outcome — the envelope is finalized. A thrown exception means the
-            // operation MAY already have committed: the envelope survives, the
-            // message is honest uncertainty, and reconciliation settles it.
-            persistPending(operationId, "add", { title: clean, tag: tag || "Gentle", status: status || "Open" });
-            var res3;
-            try {
-              res3 = parseResult(bridge.addRecordV3(TABLE, clean, tag || "Gentle", status || "Open", operationId));
-            } catch (e) {
-              return fail("unconfirmed", function () { return add(title, tag, status, operationId); });
-            }
-            finalizePending(operationId);
-            if (!res3.ok) {
-              return fail(res3.error || "database", function () { return add(title, tag, status, operationId); }, res3.message);
-            }
-            loadRecords();
-            lastFailedOp = null;
-            return { ok: true, id: res3.id };
+            var retryAdd = function () { return add(title, tag, status, operationId); };
+            return executeDurable(
+              "add", operationId,
+              { title: clean, tag: tag || "Gentle", status: status || "Open" },
+              function () { return bridge.addRecordV3(TABLE, clean, tag || "Gentle", status || "Open", operationId); },
+              retryAdd,
+              function (res3) {
+                loadRecords();
+                lastFailedOp = null;
+                return { ok: true, id: res3.id };
+              }
+            );
           }
           // Uncertain-outcome protection for pre-v3 bridges only: content
           // matching is a heuristic, not proof — v3+ uses operation ids instead.
@@ -485,20 +563,17 @@
         var retry = function () { return toggle(id, currentStatus, operationId); };
         if (hasBridge) {
           if (hasV3) {
-            persistPending(operationId, "toggle", { id: Number(id) });
-            var res3t;
-            try {
-              res3t = parseResult(bridge.toggleStatusV3(TABLE, Number(id), operationId));
-            } catch (e) {
-              return fail("unconfirmed", retry);
-            }
-            finalizePending(operationId);
-            if (!res3t.ok) {
-              return fail(res3t.error || "database", retry, res3t.message);
-            }
-            loadRecords();
-            lastFailedOp = null;
-            return { ok: true, status: res3t.status };
+            return executeDurable(
+              "toggle", operationId,
+              { id: Number(id) },
+              function () { return bridge.toggleStatusV3(TABLE, Number(id), operationId); },
+              retry,
+              function (res3t) {
+                loadRecords();
+                lastFailedOp = null;
+                return { ok: true, status: res3t.status };
+              }
+            );
           }
           if (hasV2) {
             var res;
@@ -559,20 +634,18 @@
         }
         if (hasBridge) {
           if (hasV3) {
-            persistPending(operationId, "remove", { id: Number(id) });
-            var res3d;
-            try {
-              res3d = parseResult(bridge.deleteRecordV3(TABLE, Number(id), operationId));
-            } catch (e) {
-              return fail("unconfirmed", function () { return remove(id, true, operationId); });
-            }
-            finalizePending(operationId);
-            if (!res3d.ok) {
-              return fail(res3d.error || "database", function () { return remove(id, true, operationId); }, res3d.message);
-            }
-            loadRecords();
-            lastFailedOp = null;
-            return { ok: true };
+            var retryRemove = function () { return remove(id, true, operationId); };
+            return executeDurable(
+              "remove", operationId,
+              { id: Number(id) },
+              function () { return bridge.deleteRecordV3(TABLE, Number(id), operationId); },
+              retryRemove,
+              function (res3d) {
+                loadRecords();
+                lastFailedOp = null;
+                return { ok: true };
+              }
+            );
           }
           if (hasV2) {
             var res;
@@ -621,20 +694,17 @@
       try {
         if (hasBridge) {
           if (hasV3) {
-            persistPending(operationId, "clear", {});
-            var res3c;
-            try {
-              res3c = parseResult(bridge.clearCompletedV3(TABLE, operationId));
-            } catch (e) {
-              return fail("unconfirmed", retryClear);
-            }
-            finalizePending(operationId);
-            if (!res3c.ok) {
-              return fail(res3c.error || "database", retryClear, res3c.message);
-            }
-            loadRecords();
-            lastFailedOp = null;
-            return { ok: true, affected: res3c.affected };
+            return executeDurable(
+              "clear", operationId,
+              {},
+              function () { return bridge.clearCompletedV3(TABLE, operationId); },
+              retryClear,
+              function (res3c) {
+                loadRecords();
+                lastFailedOp = null;
+                return { ok: true, affected: res3c.affected };
+              }
+            );
           }
           if (hasV2) {
             var res;

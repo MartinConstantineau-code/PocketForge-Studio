@@ -806,12 +806,39 @@ class UserSqlEngine(
 
     /** Durably record a pending operation envelope before submission. REPLACE is
      *  safe: the same op id rewritten with identical intent is the same operation. */
-    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): Boolean {
+    /**
+     * Structured pending-envelope persistence (P0-01 reliability closure).
+     *
+     * Returns a JSON object describing the outcome — never a bare boolean, because
+     * the mutation submission decision depends on distinguishing these states:
+     *  - {"status":"persisted"}  — new recovery envelope durably written.
+     *  - {"status":"identical"}  — the same opId+kind+table+payload is already
+     *    persisted (e.g. retry after a lost pending-write acknowledgement):
+     *    safe continuation, no replacement occurred.
+     *  - {"status":"conflict"}   — the opId exists with DIFFERENT intent: nothing
+     *    was written; the caller must surface an explicit conflict.
+     *  - {"status":"failed","message":...} — confirmed persistence failure; nothing
+     *    was written. An unknown outcome cannot be represented here — it surfaces
+     *    as an exception across the bridge instead.
+     *
+     * Blind INSERT OR REPLACE is prohibited: it would overwrite a pending operation
+     * with different intent solely because the identifier matches.
+     */
+    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): String {
         return try {
             val db = openWritable()
             ensurePendingTable(db)
+            db.rawQuery(
+                "SELECT kind, table_name, payload_json FROM _forge_pending WHERE op_id = ?",
+                arrayOf(opId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val identical = c.getString(0) == kind && c.getString(1) == table && c.getString(2) == payloadJson
+                    return if (identical) "{\"status\":\"identical\"}" else "{\"status\":\"conflict\"}"
+                }
+            }
             val stmt = db.compileStatement(
-                "INSERT OR REPLACE INTO _forge_pending (op_id, kind, table_name, payload_json, created_at) VALUES (?,?,?,?,?)"
+                "INSERT INTO _forge_pending (op_id, kind, table_name, payload_json, created_at) VALUES (?,?,?,?,?)"
             )
             stmt.bindString(1, opId)
             stmt.bindString(2, kind)
@@ -819,9 +846,33 @@ class UserSqlEngine(
             stmt.bindString(4, payloadJson)
             stmt.bindLong(5, System.currentTimeMillis())
             stmt.executeInsert()
-            true
-        } catch (_: Exception) {
-            false
+            "{\"status\":\"persisted\"}"
+        } catch (e: Exception) {
+            // The write outcome is genuinely uncertain — classify by re-reading.
+            // (sqlcipher and the plain driver throw different exception types, so
+            // classification must not depend on catching a specific class.)
+            try {
+                val db = openWritable()
+                var existing: Triple<String, String, String>? = null
+                db.rawQuery(
+                    "SELECT kind, table_name, payload_json FROM _forge_pending WHERE op_id = ?",
+                    arrayOf(opId)
+                ).use { c ->
+                    if (c.moveToFirst()) existing = Triple(c.getString(0), c.getString(1), c.getString(2))
+                }
+                val ex = existing
+                if (ex != null) {
+                    val identical = ex.first == kind && ex.second == table && ex.third == payloadJson
+                    return if (identical) "{\"status\":\"identical\"}" else "{\"status\":\"conflict\"}"
+                }
+                return org.json.JSONObject().apply {
+                    put("status", "failed")
+                    put("message", (e.message ?: "persistence failed").take(160))
+                }.toString()
+            } catch (_: Exception) {
+                // Even the classification query failed — the outcome is truly unknown.
+                throw e
+            }
         }
     }
 
@@ -873,8 +924,11 @@ class UserSqlEngine(
                     "{\"committed\":false}"
                 }
             }
-        } catch (_: Exception) {
-            "{\"committed\":false}"
+        } catch (e: Exception) {
+            // P0-02: a failed lookup is NOT evidence the operation never committed.
+            // Rethrow across the bridge so the runtime preserves uncertainty and the
+            // recovery envelope instead of driving decisions on absent evidence.
+            throw e
         }
     }
 

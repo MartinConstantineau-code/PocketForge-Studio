@@ -631,9 +631,20 @@ class ForgeRepository(
     @Volatile
     var editorDraftWriteFaultInjection: Boolean = false
 
+    /**
+     * Deterministic concurrency test boundary (P0-04): when set, invoked at the exact
+     * persistence boundary inside draft write/clear operations, BEFORE the storage
+     * effect. Production never sets this — it exists so instrumented tests can suspend
+     * the operation at a controlled point and interleave user input deterministically
+     * rather than relying on arbitrary delays. The hook receives "write" or "clear".
+     */
+    @Volatile
+    var editorPersistenceTestHook: (suspend (operation: String) -> Unit)? = null
+
     suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) {
         requireWritable(projectId)
         if (editorDraftWriteFaultInjection) throw java.io.IOException("injected draft write fault")
+        editorPersistenceTestHook?.invoke("write")
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)
     }
 
@@ -647,8 +658,10 @@ class ForgeRepository(
 
     suspend fun listEditorDrafts(projectId: Long) = draftStore.listDrafts(projectId)
 
-    suspend fun clearEditorDraft(projectId: Long, relativePath: String) =
+    suspend fun clearEditorDraft(projectId: Long, relativePath: String) {
+        editorPersistenceTestHook?.invoke("clear")
         draftStore.clearDraft(projectId, relativePath)
+    }
 
     suspend fun clearEditorDraftsForProject(projectId: Long) =
         draftStore.clearProject(projectId)
@@ -875,6 +888,13 @@ class ForgeRepository(
                             fileManager.restoreWorkspaceFileBytes(
                                 newId, path, java.io.File(entry.workspaceFilesDir, path)
                             )
+                        } else if (entry.workspaceFilesDir != null && path.startsWith("proposals/")) {
+                            // P0-05: proposals are arbitrary bytes too — the text channel
+                            // corrupts binary proposal content while verification compares
+                            // the same broken representation, hiding the loss.
+                            fileManager.restoreProposalFileBytes(
+                                newId, path.removePrefix("proposals/"), java.io.File(entry.workspaceFilesDir, path)
+                            )
                         } else {
                             val content = workspaceContent(path)
                             if (path.startsWith("proposals/")) {
@@ -889,7 +909,7 @@ class ForgeRepository(
                     // Verify every file landed correctly before activating — byte comparison
                     // for file-backed entries, text comparison for legacy in-memory entries.
                     val verificationFailure = workspacePaths.firstOrNull { path ->
-                        if (entry.workspaceFilesDir != null && !path.startsWith("proposals/")) {
+                        if (entry.workspaceFilesDir != null) {
                             val restored = java.io.File(fileManager.getProjectDir(newId), path)
                             val source = java.io.File(entry.workspaceFilesDir, path)
                             !restored.isFile || restored.length() != source.length() ||

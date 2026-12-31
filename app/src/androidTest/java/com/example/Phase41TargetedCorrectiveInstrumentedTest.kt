@@ -29,7 +29,7 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             // 1. Persist an envelope, then commit the operation — simulating a commit
             //    whose acknowledgement never reached the runtime.
             val engine1 = repo.previewEngine(pid)
-            assertTrue(engine1.persistPendingOp("op-x", "add", "tasks", "{\"title\":\"Lunch\"}"))
+            assertTrue(engine1.persistPendingOp("op-x", "add", "tasks", "{\"title\":\"Lunch\"}").contains("persisted"))
             engine1.addRecordV3Sync("tasks", "Lunch", "Gentle", "Open", "op-x")
 
             // 2. Engine recreation: the pending envelope survives because it lives in

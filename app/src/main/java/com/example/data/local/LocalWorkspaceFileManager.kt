@@ -195,6 +195,25 @@ class LocalWorkspaceFileManager(private val context: Context) {
         atomicWrite(File(state, digest("proposals/$relPath")), digest(content))
     }
 
+    private fun stampProposalBytes(stateDir: File, rel: String, source: File) {
+        try {
+            stateDir.mkdirs()
+            val f = File(stateDir, "proposal-stamps.json")
+            val obj = if (f.isFile) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            source.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            obj.put(rel, digest.digest().joinToString("") { "%02x".format(it) })
+            f.writeText(obj.toString())
+        } catch (_: Exception) { /* stamps accelerate classification; never block restoration */ }
+    }
+
     /**
      * Dedicated restoration channel for internal proposal files (P1-12). A proposal
      * restored as a plain workspace file would lose its provenance and corrupt the
@@ -203,7 +222,36 @@ class LocalWorkspaceFileManager(private val context: Context) {
      * regeneration pipeline produced — reviewable, archivable, never mistaken for
      * user-authored content.
      */
-    suspend fun restoreProposalFile(projectId: Long, originalPath: String, content: String) =
+    /**
+     * Byte-exact proposal restoration (P0-05): proposal content is arbitrary user
+     * bytes — a binary file under proposals/ corrupted by text transcoding while
+     * verification compares the same broken representation is a silent-loss path.
+     * Content bytes and ownership metadata are separate channels.
+     */
+    suspend fun restoreProposalFileBytes(projectId: Long, originalPath: String, source: File) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                candidate.parentFile?.mkdirs()
+                val tmp = File(candidate.parentFile, candidate.name + ".restore-tmp")
+                source.inputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (candidate.exists()) candidate.delete()
+                if (!tmp.renameTo(candidate)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore proposal atomically: $clean")
+                }
+                stampProposalBytes(state, clean, source)
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
+                recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
+            }
+        }
+
+        suspend fun restoreProposalFile(projectId: Long, originalPath: String, content: String) =
         withContext(Dispatchers.IO) {
             writes.withLock {
                 val dir = getProjectDir(projectId)

@@ -64,7 +64,7 @@ class OfflineAppJsBridge(
     private val onToggleStatusV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onDeleteRecordV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onClearCompletedV3: (tableName: String, opId: String) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
-    private val onPersistPendingOp: (opId: String, kind: String, table: String, payloadJson: String) -> Boolean = { _, _, _, _ -> false },
+    private val onPersistPendingOp: (opId: String, kind: String, table: String, payloadJson: String) -> String = { _, _, _, _ -> "{\"status\":\"unavailable\"}" },
     private val onListPendingOps: () -> String = { "[]" },
     private val onFinalizePendingOp: (opId: String) -> Unit = { _ -> },
     private val onOpOutcome: (opId: String) -> String = { _ -> "{\"committed\":false}" }
@@ -142,7 +142,7 @@ class OfflineAppJsBridge(
      * lost acknowledgement can never strand or duplicate the user's operation.
      */
     @JavascriptInterface
-    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): Boolean =
+    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): String =
         onPersistPendingOp(opId, kind, table, payloadJson)
 
     @JavascriptInterface

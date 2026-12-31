@@ -1170,15 +1170,24 @@ class ForgeViewModel(
             //    the newer text is written rather than cleared.
             var userTypedMore = false
             draftMutex.withLock {
-                // Revision awareness evaluated INSIDE the lock against live state: the
-                // user may type between the pre-check and lock acquisition. Only a check
-                // inside the mutex makes the save-completion and the debounced writer
-                // mutually exclusive with typing-time revision bumps.
-                userTypedMore = editorRevision != saveRevision
-                if (userTypedMore) {
+                // Revision awareness evaluated INSIDE the lock against live state (P0-04).
+                // The storage operation itself may suspend, and typing continues on the
+                // main thread outside this mutex — so the decision must be revalidated
+                // AFTER the final suspension, not only before it. An older completion
+                // must never delete or overwrite a newer durable draft.
+                val typedAtEntry = editorRevision != saveRevision
+                if (typedAtEntry) {
                     repository.saveEditorDraft(projectId, relativePath, editorBaseSha, _runtime.value.editorText)
                 } else {
                     repository.clearEditorDraft(projectId, relativePath)
+                }
+                // Post-suspension revalidation: if the revision advanced while the
+                // storage operation was suspended, its effect must be corrected now —
+                // a draft deletion that raced newer input is reversed by rewriting the
+                // live content, and the published dirty state reflects the true revision.
+                userTypedMore = editorRevision != saveRevision
+                if (userTypedMore && !typedAtEntry) {
+                    repository.saveEditorDraft(projectId, relativePath, editorBaseSha, _runtime.value.editorText)
                 }
             }
             if (!userTypedMore) {

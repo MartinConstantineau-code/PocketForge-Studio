@@ -389,11 +389,12 @@ function v2Bridge(behavior) {
 
 // ---------- P0-9 exactly-once logical operations (Phase 4.1) ----------
 function makeV3Bridge() {
-  const tables = {}; const ops = {}; let nextId = 1;
+  const tables = {}; const ops = {}; const pending = {}; let nextId = 1;
   const rows = (t) => (tables[t] || []);
-  return {
+  const bridge = {
     _tables: tables,
     _ops: ops,
+    _pending: pending,
     listRecords: (t) => JSON.stringify(rows(t).slice().reverse()),
     addRecordV3: (t, title, tag, status, opId) => {
       if (ops[opId]) return ops[opId];
@@ -428,8 +429,27 @@ function makeV3Bridge() {
       const r = JSON.stringify({ ok: true, affected: before - rows(t).length });
       ops[opId] = r;
       return r;
-    }
+    },
+    // Structured pending-operation persistence mirroring the native contract exactly:
+    // no blind replacement — identical reuse continues, conflicting reuse is explicit.
+    persistPendingOp: (opId, kind, table, payloadJson) => {
+      const ex = pending[opId];
+      if (ex) {
+        const identical = ex.kind === kind && ex.table === table && ex.payloadJson === payloadJson;
+        return JSON.stringify({ status: identical ? "identical" : "conflict" });
+      }
+      pending[opId] = { opId, kind, table, payloadJson };
+      return JSON.stringify({ status: "persisted" });
+    },
+    listPendingOps: () => JSON.stringify(Object.values(pending).map((e) => ({
+      opId: e.opId, kind: e.kind, table: e.table, payload: JSON.parse(e.payloadJson)
+    }))),
+    finalizePendingOp: (opId) => { delete pending[opId]; },
+    opOutcome: (opId) => ops[opId]
+      ? JSON.stringify({ committed: true, result: ops[opId] })
+      : JSON.stringify({ committed: false })
   };
+  return bridge;
 }
 
 function makeV3Store(bridge) {
@@ -592,14 +612,24 @@ function v3NativeWorld() {
     nextId: 1,
     ops: {},       // opId -> recorded result json (durable, survives runtime recreation)
     pending: {},   // opId -> envelope (durable)
-    failAfterCommit: false
+    failAfterCommit: false,
+    failPendingWrite: false,
+    rejectPendingWrite: false,
+    ackMode: null  // "null" | "malformed" | "missing-fields" — corrupts acks after commit
   };
   function makeBridge() {
     return {
       listRecordsV2() { return JSON.stringify({ ok: true, rows: native.rows }); },
       persistPendingOp(opId, kind, table, payloadJson) {
-        native.pending[opId] = { opId, kind, table, payload: JSON.parse(payloadJson) };
-        return true;
+        if (native.failPendingWrite) throw new Error("pending write interrupted");
+        if (native.rejectPendingWrite) return JSON.stringify({ status: "failed", message: "storage exhausted" });
+        const ex = native.pending[opId];
+        if (ex) {
+          const identical = ex.kind === kind && ex.table === table && ex.payloadJson === payloadJson;
+          return JSON.stringify({ status: identical ? "identical" : "conflict" });
+        }
+        native.pending[opId] = { opId, kind, table, payloadJson, payload: JSON.parse(payloadJson) };
+        return JSON.stringify({ status: "persisted" });
       },
       listPendingOps() {
         return JSON.stringify(Object.keys(native.pending).map((k) => native.pending[k]));
@@ -617,6 +647,9 @@ function v3NativeWorld() {
         const result = JSON.stringify({ ok: true, id });
         native.ops[opId] = result; // commit recorded atomically
         if (native.failAfterCommit) throw new Error("ack lost: bridge disconnected after commit");
+        if (native.ackMode === "null") return null;
+        if (native.ackMode === "malformed") return "{ok: tru";
+        if (native.ackMode === "missing-fields") return JSON.stringify({ status: "weird" });
         return result;
       },
       toggleStatusV3(table, id, opId) {
@@ -709,6 +742,124 @@ function v3NativeWorld() {
   rt.add("Same title", "Gentle", "Open");
   rt.add("Same title", "Gentle", "Open");
   check("two intentional identical records both persist", native.rows.length === 2);
+}
+
+// ---------- Round-4 reliability closure: P0-01/P0-02 mandatory matrix ----------
+
+// P0-01: pending persistence failure must prevent mutation submission.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  native.rejectPendingWrite = true;
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("important user input", "Gentle", "Open");
+  check("P0-01: persistence refusal → mutation NOT submitted", native.rows.length === 0);
+  check("P0-01: refusal surfaces explicit recoverable failure", res.ok === false);
+  check("P0-01: refusal never claims durable recovery exists", !/pending verification/.test(res.message));
+  check("P0-01: retry remains available with input preserved", typeof rt.retryLast === "function");
+  native.rejectPendingWrite = false;
+  const retry = rt.retryLast();
+  check("P0-01: retry after storage recovery succeeds", retry.ok === true);
+  check("P0-01: exactly one record after recovery", native.rows.length === 1);
+}
+
+// P0-01: pending persistence exception must prevent mutation submission.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  native.failPendingWrite = true;
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("must not be lost", "Gentle", "Open");
+  check("P0-01: persistence exception → mutation NOT submitted", native.rows.length === 0);
+  check("P0-01: exception outcome is honest uncertainty", res.error === "unconfirmed" || res.error === "preparation");
+  native.failPendingWrite = false;
+  const retry = rt.retryLast();
+  check("P0-01: retry with original identity succeeds after recovery", retry.ok === true);
+  check("P0-01: exactly one record — no duplication through ambiguity resolution", native.rows.length === 1);
+}
+
+// P0-01: ambiguous pending write resolves through original identity.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  // The pending write LANDED but its acknowledgement was lost: the durable envelope
+  // exists even though the submitting runtime never learned that.
+  bridge.persistPendingOp("op-ambiguous", "add", "t", JSON.stringify({ title: "landed write", tag: "Gentle", status: "Open" }));
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  // A retry carrying the ORIGINAL operation identity must observe "identical" and proceed.
+  const res = rt.add("landed write", "Gentle", "Open", "op-ambiguous");
+  check("P0-01: retry with original identity proceeds through identical-envelope resolution", res.ok === true);
+  check("P0-01: exactly one record after ambiguity resolution", native.rows.length === 1);
+  check("P0-01: envelope finalized after successful resolution", Object.keys(native.pending).length === 0);
+}
+
+// P0-01: conflicting pending identity is explicit, never silent replacement.
+{
+  const { makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  bridge.persistPendingOp("op-x", "add", "t", JSON.stringify({ title: "original intent" }));
+  const second = bridge.persistPendingOp("op-x", "toggle", "t", JSON.stringify({ id: 5 }));
+  check("P0-01: conflicting reuse reports conflict", JSON.parse(second).status === "conflict");
+  const third = bridge.persistPendingOp("op-x", "add", "t", JSON.stringify({ title: "original intent" }));
+  check("P0-01: identical reuse reports identical", JSON.parse(third).status === "identical");
+}
+
+// P0-02: malformed acknowledgement after commit — uncertainty preserved, envelope survives.
+for (const mode of ["null", "malformed", "missing-fields"]) {
+  const { native, makeBridge } = v3NativeWorld();
+  native.ackMode = mode;
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("committed but unreadable", "Gentle", "Open");
+  check("P0-02 [" + mode + "]: malformed ack is uncertainty, never false failure", res.error === "unconfirmed");
+  check("P0-02 [" + mode + "]: never claims not-saved when possibly committed", !/not saved/.test(res.message) || /pending verification/.test(res.message));
+  check("P0-02 [" + mode + "]: commit actually landed natively", native.rows.length === 1);
+  check("P0-02 [" + mode + "]: recovery envelope SURVIVES malformed ack", Object.keys(native.pending).length === 1);
+  // Recreation reconciles without duplication.
+  const w2 = makeWorld({ bridge: makeBridge() });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords();
+  check("P0-02 [" + mode + "]: reconciliation finalizes without duplication", native.rows.length === 1 && Object.keys(native.pending).length === 0);
+}
+
+// P0-02: confirmed rejection finalizes and reports explicit failure.
+{
+  const { native, makeBridge } = v3NativeWorld();
+  const bridge = makeBridge();
+  bridge.addRecordV3 = function (table, title, tag, status, opId) {
+    const result = JSON.stringify({ ok: false, error: "validation", message: "rejected definitely" });
+    native.ops[opId] = result;
+    return result;
+  };
+  const w = makeWorld({ bridge });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  const res = rt.add("rejected item", "Gentle", "Open");
+  check("P0-02: definite rejection is explicit failure", res.ok === false && res.error === "validation");
+  check("P0-02: definite rejection finalizes the envelope", Object.keys(native.pending).length === 0);
+  check("P0-02: definite rejection commits nothing", native.rows.length === 0);
+}
+
+// P0-02: outcome lookup failure preserves uncertainty (reconciliation still safe).
+{
+  const { native, makeBridge } = v3NativeWorld();
+  native.failAfterCommit = true;
+  const w = makeWorld({ bridge: makeBridge() });
+  const rt = w.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt.loadRecords();
+  rt.add("uncertain outcome", "Gentle", "Open");
+  const bridge2 = makeBridge();
+  const realOutcome = bridge2.opOutcome;
+  bridge2.opOutcome = function () { throw new Error("lookup failed"); };
+  const w2 = makeWorld({ bridge: bridge2 });
+  const rt2 = w2.ForgePersistence.createRuntime({ table: "t", storageKey: "k" });
+  rt2.loadRecords(); // reconciliation runs with a failing lookup
+  check("P0-02: failed outcome lookup never duplicates", native.rows.length === 1);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
