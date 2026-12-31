@@ -123,21 +123,7 @@ jobs:
           script: |
             adb logcat -G 4M 2>/dev/null || true
             adb logcat -c 2>/dev/null || true
-            set +e
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
-            TEST_RC=$?
-            set -e
-            # Round-7 F-05: measurement collection executes even when an unrelated
-            # test fails — successful measurements are never discarded. The original
-            # test outcome is propagated after collection.
-            COLLECT_RC=0
-            python3 tools/collect_benchmark_evidence.py benchmark-results.csv standard || COLLECT_RC=$?
-            if [ -f benchmark-results.csv ]; then
-              EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results.csv 7 || COLLECT_RC=1
-              cat benchmark-results.csv
-            fi
-            if [ $TEST_RC -ne 0 ]; then exit $TEST_RC; fi
-            exit $COLLECT_RC
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA" benchmark-results.csv standard 7
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -183,18 +169,7 @@ jobs:
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
-            set +e
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
-            TEST_RC=$?
-            set -e
-            COLLECT_RC=0
-            python3 tools/collect_benchmark_evidence.py benchmark-results-constrained.csv constrained || COLLECT_RC=$?
-            if [ -f benchmark-results-constrained.csv ]; then
-              EXPECTED_REVISION=$GITHUB_SHA bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 7 || COLLECT_RC=1
-              cat benchmark-results-constrained.csv
-            fi
-            if [ $TEST_RC -ne 0 ]; then exit $TEST_RC; fi
-            exit $COLLECT_RC
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA" benchmark-results-constrained.csv constrained 7
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
