@@ -94,6 +94,54 @@ def validate_rows(header, rows, expected_revision=None):
                         break
         if numeric_failed:
             continue
+        # Round-10 P1-04/P1-07: structural and logical-relationship validation.
+        if not rec["scenario"].strip():
+            errors.append("empty scenario name")
+            continue
+        def numval(f):
+            try:
+                return float(rec[f])
+            except (ValueError, KeyError):
+                return None
+        # NaN is numeric for float() but is not a measurement.
+        import math
+        nan_found = False
+        for nf in ("export_baseline_heap_bytes", "export_ms"):
+            v = numval(nf)
+            if v is not None and math.isnan(v):
+                errors.append(f"NaN measurement {nf} in {rec.get('scenario')!r} — not a measurement")
+                nan_found = True
+                break
+        if nan_found:
+            continue
+        for dur in ("export_ms", "restore_ms"):
+            v = numval(dur)
+            if v is not None and v < 0:
+                errors.append(f"negative duration {dur} in {rec.get('scenario')!r}")
+                numeric_failed = True
+                break
+        if numeric_failed:
+            continue
+        # Logical relationships: peak must never be below baseline for heap and RSS.
+        logical_bad = False
+        for base, peak in (
+            ("export_baseline_heap_bytes", "export_peak_heap_bytes"),
+            ("export_baseline_rss_bytes", "export_peak_rss_bytes"),
+            ("restore_baseline_heap_bytes", "restore_peak_heap_bytes"),
+            ("restore_baseline_rss_bytes", "restore_peak_rss_bytes"),
+        ):
+            bv, pv = numval(base), numval(peak)
+            if bv is not None and pv is not None and pv < bv:
+                errors.append(f"logical violation in {rec.get('scenario')!r}: {peak} ({pv}) below {base} ({bv})")
+                logical_bad = True
+                break
+        if logical_bad:
+            continue
+        # Constrained outcome vocabulary (round-10 P1-05): outcomes are machine-meaningful.
+        ao = rec.get("actual_outcome", "")
+        if not (ao == "pass" or ao == "interrupted" or ao.startswith("failure:") or ao == "unavailable"):
+            errors.append(f"unconstrained actual_outcome in {rec.get('scenario')!r}: {ao!r}")
+            continue
         if True:
             if not rec["abi"] or rec["abi"] == "unknown":
                 errors.append(f"missing ABI in {rec.get('scenario')!r}")

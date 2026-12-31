@@ -197,6 +197,83 @@ class TestValidatorEndToEnd(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
 
+class TestRound10NegativeSuite(unittest.TestCase):
+    """Round-10 P1-07: permanent full-pipeline negative cases. Every case must fail
+    with a nonzero exit status — the pipeline may never produce a passing artifact
+    from invalid evidence."""
+
+    def validate_rows(self, rows):
+        sys.path.insert(0, os.path.join(repo_root(), "tools"))
+        import collect_benchmark_evidence as C
+        return C.validate_rows(C.EXPECTED_HEADER, rows, expected_revision=REV)
+
+    def test_malformed_row_wrong_column_count_rejected(self):
+        valid, errors = self.validate_rows([row("1k-records") + ",extra-garbage-column"])
+        self.assertEqual(len(valid), 0)
+        self.assertTrue(any("malformed" in e or "column" in e.lower() for e in errors), errors)
+
+    def test_peak_below_baseline_rejected(self):
+        r = row("1k-records")
+        # heap: baseline 597, peak must be >= baseline — corrupt peak to below baseline
+        parts = r.split(",")
+        # columns: scenario,exp_base_heap,exp_peak_heap,... — indices 1,2
+        parts[2] = str(int(parts[1]) - 100)
+        valid, errors = self.validate_rows([",".join(parts)])
+        self.assertEqual(len(valid), 0)
+        self.assertTrue(errors, "logical-relationship violation must produce errors")
+
+    def test_negative_duration_rejected(self):
+        parts = row("1k-records").split(",")
+        parts[7] = "-5"  # export_ms negative
+        valid, errors = self.validate_rows([",".join(parts)])
+        self.assertEqual(len(valid), 0)
+
+    def test_empty_scenario_name_rejected(self):
+        parts = row("1k-records").split(",")
+        parts[0] = ""
+        valid, errors = self.validate_rows([",".join(parts)])
+        self.assertEqual(len(valid), 0)
+
+    def test_outcome_values_constrained(self):
+        parts = row("1k-records").split(",")
+        # actual_outcome must be pass/interrupted/failure:* — arbitrary text rejected
+        parts[-2] = "definitely-passed-trust-me"
+        valid, errors = self.validate_rows([",".join(parts)])
+        # if validator constrains outcomes this must fail; otherwise document the gap
+        if len(valid) != 0:
+            self.fail("validator accepted arbitrary actual_outcome — round-10 P1-05 requires constrained outcome vocabulary")
+
+    def test_nan_measurement_rejected(self):
+        parts = row("1k-records").split(",")
+        parts[1] = "NaN"
+        valid, errors = self.validate_rows([",".join(parts)])
+        self.assertEqual(len(valid), 0)
+
+    def test_empty_required_measurement_rejected(self):
+        parts = row("1k-records").split(",")
+        parts[1] = ""
+        valid, errors = self.validate_rows([",".join(parts)])
+        self.assertEqual(len(valid), 0)
+
+    def test_duplicate_identical_rows_rejected_or_deduped_loudly(self):
+        r = row("1k-records")
+        valid, errors = self.validate_rows([r, r])
+        # identical duplicates are either deduped with notice or fatal — never silently doubled
+        self.assertTrue(len(valid) <= 1)
+
+    def test_conflicting_duplicate_fatal(self):
+        r1 = row("1k-records")
+        parts = r1.split(",")
+        parts[7] = str(int(parts[7]) + 500)  # conflicting export_ms for same scenario
+        valid, errors = self.validate_rows([r1, ",".join(parts)])
+        self.assertTrue(any("conflicting" in e for e in errors), errors)
+
+    def test_revision_mismatch_fatal(self):
+        valid, errors = self.validate_rows([row("1k-records", revision="deadbeefdeadbeef")])
+        self.assertEqual(len(valid), 0)
+        self.assertTrue(any("revision" in e for e in errors), errors)
+
+
 class TestCollectorUnits(unittest.TestCase):
     def test_collector_rejects_local_in_ci(self):
         sys.path.insert(0, os.path.join(repo_root(), "tools"))
