@@ -664,10 +664,50 @@ class UserSqlEngine(
         }
     }
 
-    private fun payloadFingerprint(vararg parts: Any?): String {
+    /**
+     * Legacy (v1) fingerprint: delimiter-concatenated. Collision-prone — distinct field
+     * combinations can serialize identically ("A|B"+"C" vs "A"+"B|C"). Retained ONLY to
+     * compare against operation rows recorded before the v2 format existed.
+     */
+    private fun legacyPayloadFingerprint(vararg parts: Any?): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         digest.update(parts.joinToString("") { (it?.toString() ?: "") + "|" }.toByteArray(Charsets.UTF_8))
         return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    /**
+     * Versioned unambiguous payload serialization: every field is length-prefixed and
+     * nulls are distinct from empty strings, so no two different field combinations can
+     * ever produce the same serialized form regardless of delimiters, unicode or empty
+     * values. The fingerprint is prefixed with its format version so rows recorded
+     * under any future format remain comparable.
+     */
+    private fun serializePayloadV2(parts: List<Any?>): String {
+        val sb = StringBuilder("PF2")
+        for (part in parts) {
+            if (part == null) {
+                sb.append("!N")
+            } else {
+                val text = part.toString()
+                // Length in UTF-8 bytes, not chars: unambiguous for all unicode input.
+                val byteLen = text.toByteArray(Charsets.UTF_8).size
+                sb.append('|').append(byteLen).append(':').append(text)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun payloadFingerprintV2(parts: List<Any?>): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(serializePayloadV2(parts).toByteArray(Charsets.UTF_8))
+        return "v2:" + digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    /** True when the recorded fingerprint matches this payload under its own format. */
+    private fun fingerprintMatches(recorded: String, parts: List<Any?>): Boolean = when {
+        recorded.isEmpty() -> true // pre-fingerprint rows: identity check falls back to table+kind
+        recorded.startsWith("v2:") -> recorded == payloadFingerprintV2(parts)
+        else -> recorded == legacyPayloadFingerprint(*parts.toTypedArray())
     }
 
     /**
@@ -680,7 +720,7 @@ class UserSqlEngine(
         opId: String,
         table: String,
         kind: String,
-        payloadFp: String,
+        payloadParts: List<Any?>,
         resultToJson: (T) -> String,
         mutation: (SandboxDb) -> T
     ): String {
@@ -691,7 +731,7 @@ class UserSqlEngine(
                 val recordedTable = c.getString(1)
                 val recordedKind = c.getString(2)
                 val recordedFp = c.getString(3)
-                if (recordedTable == table && recordedKind == kind && (recordedFp.isEmpty() || recordedFp == payloadFp)) {
+                if (recordedTable == table && recordedKind == kind && fingerprintMatches(recordedFp, payloadParts)) {
                     return c.getString(0)
                 }
                 throw IllegalStateException(
@@ -707,7 +747,7 @@ class UserSqlEngine(
                     val existing = c.getString(0)
                     val fp = c.getString(1)
                     db.execSQL("COMMIT")
-                    if (fp.isEmpty() || fp == payloadFp) return existing
+                    if (fingerprintMatches(fp, payloadParts)) return existing
                     throw IllegalStateException(
                         "Operation id conflict: $opId was already used for a different mutation — nothing was changed."
                     )
@@ -723,7 +763,7 @@ class UserSqlEngine(
             stmt.bindString(3, kind)
             stmt.bindString(4, json)
             stmt.bindLong(5, System.currentTimeMillis())
-            stmt.bindString(6, payloadFp)
+            stmt.bindString(6, payloadFingerprintV2(payloadParts))
             stmt.executeInsert()
             db.execSQL("COMMIT")
             // Retention pruning is post-commit maintenance: a failure here must never
@@ -783,7 +823,7 @@ class UserSqlEngine(
         if (title.trim().isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "The entry is empty.")
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "insert", payloadFingerprint(tableName, title.trim(), tag, status), { id -> SqlOpResult(ok = true, id = id as Long).toJson() }) { db ->
+            val json = executeIdempotent(opId, tableName, "insert", listOf<Any?>(tableName, title.trim(), tag, status), { id -> SqlOpResult(ok = true, id = id as Long).toJson() }) { db ->
                 insertRecordInTx(db, tableName, title.trim(), tag, status)
             }
             val obj = org.json.JSONObject(json)
@@ -797,7 +837,7 @@ class UserSqlEngine(
     fun toggleStatusV3Sync(tableName: String, id: Long, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "toggle", payloadFingerprint(tableName, id), { st ->
+            val json = executeIdempotent(opId, tableName, "toggle", listOf<Any?>(tableName, id), { st ->
                 SqlOpResult(ok = true, status = st as String).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -824,7 +864,7 @@ class UserSqlEngine(
     fun deleteRecordV3Sync(tableName: String, id: Long, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            executeIdempotent(opId, tableName, "delete", payloadFingerprint(tableName, id), { affected ->
+            executeIdempotent(opId, tableName, "delete", listOf<Any?>(tableName, id), { affected ->
                 SqlOpResult(ok = true, affected = affected as Int).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)
@@ -844,7 +884,7 @@ class UserSqlEngine(
     fun clearCompletedV3Sync(tableName: String, opId: String): SqlOpResult {
         if (opId.isBlank()) return SqlOpResult.failure(SqlOpError.VALIDATION, "Missing operation id.")
         return try {
-            val json = executeIdempotent(opId, tableName, "clear_completed", payloadFingerprint(tableName), { affected ->
+            val json = executeIdempotent(opId, tableName, "clear_completed", listOf<Any?>(tableName), { affected ->
                 SqlOpResult(ok = true, affected = affected as Int).toJson()
             }) { db ->
                 val safeTable = sanitizeTableName(tableName)

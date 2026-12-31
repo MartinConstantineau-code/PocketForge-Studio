@@ -53,7 +53,17 @@ class PortableBackupManager(private val context: Context) {
         // Build-time streaming hook: when present, record rows are written directly
         // into the ZIP entry through this callback (which returns the inventory JSON)
         // instead of ever materializing the complete records document in memory.
-        val recordsWriter: ((java.io.Writer) -> String?)? = null
+        val recordsWriter: ((java.io.Writer) -> String?)? = null,
+        // Bounded-memory build hook: when present, workspace file bytes are streamed
+        // directly from this directory into the archive in chunks — the workspace is
+        // never assembled as an in-memory map (P1-08).
+        val workspaceRoot: java.io.File? = null,
+        // Bounded-memory parse hooks: populated by the streaming parser instead of the
+        // in-memory fields. The records document and workspace file bytes stay on disk
+        // in the extraction staging area; restoration streams them from there.
+        val recordsJsonFile: java.io.File? = null,
+        val workspaceFilesDir: java.io.File? = null,
+        val workspaceFilePaths: List<String> = emptyList()
     )
 
     enum class BackupResultCode {
@@ -65,7 +75,10 @@ class PortableBackupManager(private val context: Context) {
     data class RestoreReport(
         val restoredProjects: Int,
         val skippedEntries: Int,
-        val errors: List<String>
+        val errors: List<String>,
+        /** Post-activation cleanup gaps or incomplete rollbacks — the projects are in a
+         *  durable, recoverable state, but the user should know cleanup is pending. */
+        val cleanupWarnings: List<String> = emptyList()
     )
 
     private val random = SecureRandom()
@@ -275,9 +288,40 @@ class PortableBackupManager(private val context: Context) {
                         put("targetStack", entry.targetStack)
                     }.toString(2)
                     addBytes("project_metadata", "$base/meta/project.json", projectJson.toByteArray(), null, true)
-                    entry.files.forEach { (path, content) ->
-                        val category = if (path.startsWith("proposals/")) "proposal_file" else "workspace_file"
-                        addBytes(category, "$base/workspace/$path", content.toByteArray(), path, true)
+                    if (entry.workspaceRoot != null) {
+                        // Streamed workspace: enumerate on disk, copy in 64 KiB chunks,
+                        // hash while writing. Peak memory per file is one chunk.
+                        entry.workspaceRoot.walkTopDown().filter { it.isFile }.forEach { f ->
+                            val path = f.relativeTo(entry.workspaceRoot).invariantSeparatorsPath
+                            val category = if (path.startsWith("proposals/")) "proposal_file" else "workspace_file"
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            var length = 0L
+                            zip.putNextEntry(ZipEntry("$base/workspace/$path"))
+                            f.inputStream().use { input ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    zip.write(buf, 0, n)
+                                    digest.update(buf, 0, n)
+                                    length += n
+                                }
+                            }
+                            zip.closeEntry()
+                            itemsArr.put(JSONObject().apply {
+                                put("category", category)
+                                put("archivePath", "$base/workspace/$path")
+                                put("workspacePath", path)
+                                put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
+                                put("length", length)
+                                put("required", true)
+                            })
+                        }
+                    } else {
+                        entry.files.forEach { (path, content) ->
+                            val category = if (path.startsWith("proposals/")) "proposal_file" else "workspace_file"
+                            addBytes(category, "$base/workspace/$path", content.toByteArray(), path, true)
+                        }
                     }
                     // Records: streamed row-by-row directly into the archive entry when a
                     // writer is present — never assembled as one in-memory document.
@@ -340,7 +384,23 @@ class PortableBackupManager(private val context: Context) {
             override fun write(b: ByteArray, off: Int, len: Int) { zip.write(b, off, len) }
         }
 
-    data class ParsedBackup(val entries: List<BackupEntry>, val checksumErrors: List<String>)
+    data class ParsedBackup(
+        val entries: List<BackupEntry>,
+        val checksumErrors: List<String>,
+        /** Temp extraction staging dir for file-backed entries — deleted by cleanup(). */
+        val extractionDir: java.io.File? = null
+    ) {
+        fun cleanup() {
+            extractionDir?.deleteRecursively()
+        }
+    }
+
+    /** Sweep interrupted extraction staging areas older than one hour (crash leftovers). */
+    fun sweepStaleExtractions() {
+        context.cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("pf-extract-") }
+            ?.filter { System.currentTimeMillis() - it.lastModified() > 3600_000L }
+            ?.forEach { it.deleteRecursively() }
+    }
 
     /**
      * Streaming parse: the container decrypts chunk-by-chunk to a temporary file —
@@ -348,22 +408,152 @@ class PortableBackupManager(private val context: Context) {
      * is always deleted. Falls back to the in-memory path for small direct inputs.
      */
     fun parseBackupStreaming(passphrase: CharArray, containerStream: java.io.InputStream): ParsedBackup {
+        sweepStaleExtractions()
         val tmp = File.createTempFile("pf-restore", ".zip", context.cacheDir)
+        val extractDir = File(context.cacheDir, "pf-extract-" + System.nanoTime())
+        extractDir.mkdirs()
         try {
             tmp.outputStream().use { sink -> decryptToStream(passphrase, containerStream, sink) }
-            val files = mutableMapOf<String, ByteArray>()
+            // Extraction pass: every archive entry streams to disk in 64 KiB chunks —
+            // peak memory is one chunk regardless of archive size.
             ZipInputStream(tmp.inputStream().buffered(64 * 1024)).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
-                    if (!entry.isDirectory) files[entry.name] = zip.readBytes()
+                    if (!entry.isDirectory) {
+                        val target = File(extractDir, entry.name)
+                        target.parentFile?.mkdirs()
+                        target.outputStream().buffered(64 * 1024).use { sink ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                sink.write(buf, 0, n)
+                            }
+                        }
+                    }
                     zip.closeEntry()
                     entry = zip.nextEntry
                 }
             }
-            return parseZipFiles(files)
+            val manifestFile = File(extractDir, "manifest.json")
+            if (!manifestFile.isFile) throw IllegalArgumentException("Backup has no manifest")
+            val manifest = JSONObject(manifestFile.readText())
+            val backupVersion = manifest.optInt("backupVersion")
+            require(backupVersion in 1..3) { "Unsupported backup version $backupVersion" }
+            if (backupVersion == 3) return parseV3Streaming(extractDir, manifest)
+            // Legacy v1/v2 backups: small-format parse retained for compatibility.
+            // Their records are capped per-table rows-only (v1) or single-document
+            // exact rows (v2) — they are read file-by-file, never the whole archive.
+            val files = mutableMapOf<String, ByteArray>()
+            extractDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                files[f.relativeTo(extractDir).invariantSeparatorsPath] = f.readBytes()
+            }
+            val parsed = parseZipFiles(files)
+            return ParsedBackup(parsed.entries, parsed.checksumErrors, extractDir)
+        } catch (e: Exception) {
+            extractDir.deleteRecursively()
+            throw e
         } finally {
             tmp.delete()
         }
+    }
+
+    /**
+     * File-backed v3 parse: workspace payloads and records documents stay on disk in
+     * the extraction area; only small metadata documents are materialized. Checksums
+     * are verified by streaming each file in chunks. Memory is bounded regardless of
+     * backup size (P1-08).
+     */
+    private fun parseV3Streaming(extractDir: File, manifest: JSONObject): ParsedBackup {
+        val checksumErrors = mutableListOf<String>()
+        val entriesArr = manifest.getJSONArray("entries")
+        val declaredCount = manifest.optInt("projectCount", entriesArr.length())
+        if (entriesArr.length() != declaredCount) {
+            checksumErrors.add("manifest declares $declaredCount projects but lists ${entriesArr.length()}")
+        }
+        val entries = mutableListOf<BackupEntry>()
+        val seenArchivePaths = mutableSetOf<String>()
+        for (i in 0 until entriesArr.length()) {
+            val e = entriesArr.getJSONObject(i)
+            val items = e.optJSONArray("items")
+            if (items == null) {
+                checksumErrors.add("project entry $i has no typed items")
+                continue
+            }
+            var projectJson: JSONObject? = null
+            var recordsJsonFile: File? = null
+            var inventoryJson: String? = null
+            val workspacePaths = mutableListOf<String>()
+            val workspaceRoot = File(extractDir, "project_$i/workspace")
+            for (j in 0 until items.length()) {
+                val item = items.getJSONObject(j)
+                val archivePath = item.getString("archivePath")
+                if (!seenArchivePaths.add(archivePath)) {
+                    checksumErrors.add("duplicate archive path in manifest: $archivePath")
+                    continue
+                }
+                val dataFile = File(extractDir, archivePath)
+                if (!dataFile.isFile) {
+                    if (item.optBoolean("required", false)) {
+                        checksumErrors.add("$archivePath (required but missing)")
+                    }
+                    continue
+                }
+                // Streamed checksum + length verification — the file is never loaded whole.
+                val digest = MessageDigest.getInstance("SHA-256")
+                var length = 0L
+                dataFile.inputStream().buffered(64 * 1024).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                        length += n
+                    }
+                }
+                val hex = digest.digest().joinToString("") { "%02x".format(it) }
+                if (hex != item.getString("sha256")) {
+                    checksumErrors.add("$archivePath (checksum mismatch)")
+                    continue
+                }
+                if (item.optLong("length", length) != length) {
+                    checksumErrors.add("$archivePath (length mismatch)")
+                    continue
+                }
+                when (item.getString("category")) {
+                    // Small metadata documents only — bounded by format, a few KB.
+                    "project_metadata" -> projectJson = JSONObject(dataFile.readText())
+                    "workspace_file", "proposal_file" -> {
+                        val wp = item.optString("workspacePath", "")
+                        if (wp.isBlank()) checksumErrors.add("$archivePath missing workspace path")
+                        else workspacePaths.add(wp)
+                    }
+                    "database_records" -> recordsJsonFile = dataFile
+                    "database_inventory" -> inventoryJson = dataFile.readText()
+                }
+            }
+            if (projectJson == null) {
+                checksumErrors.add("project entry $i missing required metadata")
+                continue
+            }
+            entries.add(
+                BackupEntry(
+                    name = projectJson!!.getString("name"),
+                    description = projectJson!!.optString("description", ""),
+                    blueprintJson = projectJson!!.optString("blueprintJson", "{}"),
+                    targetStack = projectJson!!.optString("targetStack", "Flutter"),
+                    files = emptyMap(),
+                    recordInventoryJson = inventoryJson,
+                    recordsJsonFile = recordsJsonFile,
+                    workspaceFilesDir = if (workspacePaths.isNotEmpty()) workspaceRoot else null,
+                    workspaceFilePaths = workspacePaths
+                )
+            )
+        }
+        if (entries.size != declaredCount) {
+            checksumErrors.add("expected $declaredCount restorable projects, found ${entries.size}")
+        }
+        return ParsedBackup(entries, checksumErrors, extractDir)
     }
 
     /** Decrypt and validate a backup container. Throws on wrong passphrase/corruption. */

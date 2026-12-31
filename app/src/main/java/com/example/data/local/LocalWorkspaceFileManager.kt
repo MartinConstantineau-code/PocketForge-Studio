@@ -114,8 +114,38 @@ class LocalWorkspaceFileManager(private val context: Context) {
         val cls = ownershipOf(projectId, "proposals/$relPath")
         val knownGenerated = cls in setOf("GENERATED", "PENDING_PROPOSAL") &&
             stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
-        if (!knownGenerated) archive(projectId, "proposals/$relPath", candidate.readText())
+        if (!knownGenerated) {
+            // Unknown or user-authored content at this path is NEVER displaced: an
+            // archived copy in history does not preserve the user's original workspace.
+            // The file stays exactly where the user put it.
+            archive(projectId, "proposals/$relPath", candidate.readText())
+            return
+        }
         candidate.delete()
+    }
+
+    /**
+     * Non-colliding proposal path: when unknown or user-authored content already lives
+     * at proposals/<rel>, the generated alternative is written to a distinct suffixed
+     * path instead of overwriting or displacing it (P1-05: unknown ownership defaults
+     * to preservation, always).
+     */
+    private fun proposalTargetFor(projectId: Long, staging: File, relPath: String): File {
+        val primary = File(staging, "proposals/$relPath")
+        if (!primary.isFile) return primary
+        val cls = ownershipOf(projectId, "proposals/$relPath")
+        val stamp = File(stateDir(projectId), digest("proposals/$relPath"))
+        val isKnownProposal = cls in setOf("GENERATED", "PENDING_PROPOSAL") &&
+            stamp.isFile && runCatching { stamp.readText() == digest(primary.readText()) }.getOrDefault(false)
+        if (isKnownProposal) return primary
+        var n = 1
+        while (true) {
+            val alt = File(staging, "proposals/$relPath.generated-$n")
+            if (!alt.isFile) return alt
+            val altCls = ownershipOf(projectId, "proposals/$relPath.generated-$n")
+            if (altCls in setOf("GENERATED", "PENDING_PROPOSAL")) return alt
+            n++
+        }
     }
 
     private fun stampProposal(state: File, relPath: String, content: String) {
@@ -269,14 +299,17 @@ class LocalWorkspaceFileManager(private val context: Context) {
                         (!stamp.isFile || stamp.readText() != digest(old))) {
                         // User-modified: keep user content, stage the alternative as a proposal.
                         preserved.add(rel)
-                        if (candidate.isFile && candidate.readText() != content) {
-                            archive(projectId, "proposals/$rel", candidate.readText())
+                        val proposalTarget = proposalTargetFor(projectId, staging, rel)
+                        val proposalRel = proposalTarget.relativeTo(staging).invariantSeparatorsPath
+                        if (proposalTarget.isFile && proposalTarget.readText() != content &&
+                            ownershipOf(projectId, proposalRel) in setOf("GENERATED", "PENDING_PROPOSAL")) {
+                            archive(projectId, proposalRel, proposalTarget.readText())
                         }
-                        atomicWrite(candidate, content)
-                        stampProposal(state, rel, content)
-                        recordOwnership(projectId, "proposals/$rel", "PENDING_PROPOSAL")
+                        atomicWrite(proposalTarget, content)
+                        stampProposal(state, if (proposalRel == "proposals/$rel") rel else proposalRel.removePrefix("proposals/"), content)
+                        recordOwnership(projectId, proposalRel, "PENDING_PROPOSAL")
                         recordOwnership(projectId, rel, "USER_AUTHORED")
-                        proposals.add("proposals/$rel")
+                        proposals.add(proposalRel)
                     } else {
                         if (old != content) {
                             atomicWrite(target, content)

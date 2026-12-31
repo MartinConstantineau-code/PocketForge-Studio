@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 data class SecurityLabState(
     val hardwareKeystoreReady: Boolean = true,
@@ -97,7 +98,11 @@ data class WorkspaceRuntimeState(
     val editorCanRedo: Boolean = false,
     val editorOwnerProjectId: Long? = null,
     val editorLoading: Boolean = false,
-    val editorSessionId: Int = 0
+    val editorSessionId: Int = 0,
+    /** True when the last draft-persistence attempt failed. While set, navigation is
+     *  blocked from discarding the editor: the user's only copy of their text stays
+     *  visible until they retry (success), copy it out, or explicitly discard it. */
+    val editorPersistenceFailure: Boolean = false
 )
 
 class ForgeViewModel(
@@ -117,6 +122,10 @@ class ForgeViewModel(
     // capture the revision they commit; completion must never mark a NEWER revision clean.
     private var editorRevision = 0L
     private val draftWriteTokens = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Serializes every draft mutation (debounced writes, flushes, save-completion
+    // draft handling) so concurrent operations on the same file execute in a
+    // deterministic order instead of interleaving.
+    private val draftMutex = kotlinx.coroutines.sync.Mutex()
 
     val localModels: StateFlow<List<LocalModelEntity>> = repository.localModels
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -209,17 +218,48 @@ class ForgeViewModel(
      * the UI thread: the draft write completes (or fails visibly) before the editor is
      * detached, and ownership is revalidated after the suspension.
      */
-    private suspend fun flushPendingDraftNowSuspend() {
+    /**
+     * Persist any dirty editor draft before navigation. Returns false when the write
+     * failed — callers MUST then abort navigation, because proceeding would discard
+     * the only remaining copy of user-authored content. Serialized through the shared
+     * draft mutex so a flush can never overlap a debounced write of the same file.
+     */
+    private suspend fun flushPendingDraftNowSuspend(): Boolean {
         val state = _runtime.value
         val owner = state.editorOwnerProjectId
         val path = state.selectedFilePath
-        if (state.editorDraftDirty && owner != null && path.isNotBlank()) {
-            try {
+        if (!state.editorDraftDirty || owner == null || path.isBlank()) return true
+        return try {
+            draftMutex.withLock {
                 repository.saveEditorDraft(owner, path, editorBaseSha, state.editorText)
-            } catch (_: Exception) {
-                postStatus("Draft could not be written before leaving — copy your text somewhere safe.")
+            }
+            _runtime.update { it.copy(editorPersistenceFailure = false) }
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _runtime.update { it.copy(editorPersistenceFailure = true) }
+            postStatus(
+                "Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. " +
+                    "Copy it somewhere safe, use Retry, or choose Discard if you no longer need it."
+            )
+            false
+        }
+    }
+
+    /** Retry persisting the blocked editor draft after a failure. */
+    fun retryEditorPersistence() {
+        viewModelScope.launch {
+            if (flushPendingDraftNowSuspend()) {
+                postStatus("Your edits are now safely stored — you can navigate away.")
             }
         }
+    }
+
+    /** Explicit user choice: abandon the unsaved editor content that failed to persist. */
+    fun discardFailedEditorDraft() {
+        _runtime.update { it.copy(editorDraftDirty = false, editorPersistenceFailure = false) }
+        postStatus("Unsaved editor content discarded at your request.")
     }
 
     fun toggleDarkTheme() {
@@ -265,14 +305,16 @@ class ForgeViewModel(
     fun openProject(projectId: Long, startOnPreview: Boolean = false) {
         editorDebounceJob?.cancel()
         editorSessionCounter++
-        editorUndo.clear()
-        editorRedo.clear()
         val session = editorSessionCounter
         viewModelScope.launch {
             // Draft first, detach second: navigation never discards unsaved work, and
-            // nothing blocks the UI thread.
-            flushPendingDraftNowSuspend()
+            // nothing blocks the UI thread. If the draft cannot be persisted the
+            // navigation is ABORTED — the editor keeps its text, ownership, dirty
+            // state and undo/redo history until the user recovers or discards it.
+            if (!flushPendingDraftNowSuspend()) return@launch
             if (session != editorSessionCounter) return@launch
+            editorUndo.clear()
+            editorRedo.clear()
             _runtime.update {
                 it.copy(
                     editorText = "",
@@ -320,12 +362,12 @@ class ForgeViewModel(
     fun closeProject() {
         editorDebounceJob?.cancel()
         editorSessionCounter++
-        editorUndo.clear()
-        editorRedo.clear()
         val session = editorSessionCounter
         viewModelScope.launch {
-            flushPendingDraftNowSuspend()
+            if (!flushPendingDraftNowSuspend()) return@launch
             if (session != editorSessionCounter) return@launch
+            editorUndo.clear()
+            editorRedo.clear()
             _runtime.update {
                 it.copy(
                     selectedProjectId = null,
@@ -783,9 +825,28 @@ class ForgeViewModel(
         val session = editorSessionCounter
         viewModelScope.launch {
             // Flush the outgoing draft synchronously before binding the new file,
-            // so a fast switch can never cancel a pending write.
+            // so a fast switch can never cancel a pending write. On failure the
+            // switch is aborted: the editor keeps the outgoing file and its content.
             if (prevDirty && prevOwner != null && prevPath.isNotBlank()) {
-                repository.saveEditorDraft(prevOwner, prevPath, prevBase, prevText)
+                val flushed = try {
+                    draftMutex.withLock {
+                        repository.saveEditorDraft(prevOwner, prevPath, prevBase, prevText)
+                    }
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!flushed) {
+                    _runtime.update { it.copy(editorPersistenceFailure = true) }
+                    postStatus(
+                        "Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. " +
+                            "Copy it somewhere safe, use Retry, or choose Discard if you no longer need it."
+                    )
+                    return@launch
+                }
+                _runtime.update { it.copy(editorPersistenceFailure = false) }
             }
             _runtime.update {
                 it.copy(
@@ -954,8 +1015,14 @@ class ForgeViewModel(
         editorDebounceJob = viewModelScope.launch {
             kotlinx.coroutines.delay(800L)
             if (draftWriteTokens["$projectId:$path"] != token) return@launch
-            if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
-            else repository.clearEditorDraft(projectId, path)
+            draftMutex.withLock {
+                // Revalidate inside the lock: an interleaved flush or save may have
+                // already persisted this exact content.
+                if (draftWriteTokens["$projectId:$path"] == token) {
+                    if (dirty) repository.saveEditorDraft(projectId, path, baseSha, text)
+                    else repository.clearEditorDraft(projectId, path)
+                }
+            }
         }
     }
 
@@ -1032,10 +1099,14 @@ class ForgeViewModel(
             //    the save of revision N never marks revision N+1 clean, and the draft of
             //    the newer text is written rather than cleared.
             val userTypedMore = editorRevision != saveRevision
-            if (userTypedMore) {
-                repository.saveEditorDraft(projectId, relativePath, editorBaseSha, current.editorText)
-            } else {
-                repository.clearEditorDraft(projectId, relativePath)
+            draftMutex.withLock {
+                // Recheck inside the lock: the debounced writer must not interleave
+                // with save-completion draft handling.
+                if (userTypedMore) {
+                    repository.saveEditorDraft(projectId, relativePath, editorBaseSha, current.editorText)
+                } else {
+                    repository.clearEditorDraft(projectId, relativePath)
+                }
             }
             if (!userTypedMore) {
                 editorUndo.clear()

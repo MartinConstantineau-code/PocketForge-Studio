@@ -52,17 +52,44 @@ object LegacyDatabaseMigration {
     fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {
         val dbFile = context.getDatabasePath(dbName)
         val marker = File(dbFile.parentFile, dbName + MARKER_SUFFIX)
-        if (!marker.isFile) return
+        if (!marker.isFile) {
+            // Evidence repair: an encrypted live database alongside plaintext migration
+            // leftovers proves the migration completed even if the marker write failed.
+            // Recreate the durable evidence rather than relying on its absence — the
+            // absence of the marker must never be interpretable as "migration never
+            // completed" when plaintext backups still exist.
+            val backupExists = File(dbFile.parentFile, dbName + BACKUP_SUFFIX).isFile ||
+                File(dbFile.parentFile, "$dbName.migrated-plaintext").isFile
+            if (backupExists && dbFile.isFile && dbFile.length() > 0L && !isPlaintextSqlite(dbFile)) {
+                stampMigrationCompleted(dbFile, dbName)
+            }
+            return
+        }
         val completedAt = runCatching { marker.readText().trim().toLong() }.getOrDefault(0L)
         if (completedAt <= 0L) return
         if (System.currentTimeMillis() - completedAt < RETENTION_MS) return
         // Only delete when the encrypted live database is present and non-empty.
         if (!dbFile.isFile || dbFile.length() == 0L || isPlaintextSqlite(dbFile)) return
-        listOf(
+        // Verified, ordered retention cleanup (P1-09): plaintext artifacts are deleted
+        // FIRST and each deletion is verified. The completion marker is removed ONLY
+        // after both plaintext copies are confirmed gone — if any deletion fails, the
+        // marker survives and cleanup retries on the next startup. The reverse order
+        // (marker first) would destroy the evidence that separates an interrupted
+        // migration from a completed one, allowing the plaintext backup to resurrect
+        // data the user already deleted.
+        val plaintextArtifacts = listOf(
             File(dbFile.parentFile, dbName + BACKUP_SUFFIX),
-            File(dbFile.parentFile, "$dbName.migrated-plaintext"),
-            marker
-        ).forEach { it.delete() }
+            File(dbFile.parentFile, "$dbName.migrated-plaintext")
+        )
+        var artifactsGone = true
+        plaintextArtifacts.forEach { artifact ->
+            if (artifact.exists()) artifact.delete()
+            if (artifact.exists()) artifactsGone = false
+        }
+        if (!artifactsGone) return
+        marker.delete()
+        // Marker deletion failure is harmless: the plaintext artifacts are already
+        // verified gone, so nothing can resurrect; the next startup retries.
     }
 
     /** Record successful migration completion for the retention policy clock. */

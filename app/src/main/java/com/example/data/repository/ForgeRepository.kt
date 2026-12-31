@@ -627,8 +627,13 @@ class ForgeRepository(
         fileManager.createSingleFile(projectId, relativePath, content)
     }
 
+    /** Test-only fault injection: when true, draft writes fail as if the storage layer errored. */
+    @Volatile
+    var editorDraftWriteFaultInjection: Boolean = false
+
     suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) {
         requireWritable(projectId)
+        if (editorDraftWriteFaultInjection) throw java.io.IOException("injected draft write fault")
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)
     }
 
@@ -676,6 +681,7 @@ class ForgeRepository(
 
     private val backupManager = com.example.data.local.PortableBackupManager(appContext)
     private val restoreJournal = com.example.data.local.RestoreJournal(appContext)
+    private val cleanupLedger = com.example.data.local.RestorationCleanupLedger(appContext)
 
     /** Write an encrypted portable backup of all active projects to a user-chosen location. */
     /**
@@ -718,7 +724,8 @@ class ForgeRepository(
                 description = project.description,
                 blueprintJson = project.blueprintJson,
                 targetStack = project.targetStack,
-                files = fileManager.snapshotForExport(project.id),
+                files = emptyMap(),
+                workspaceRoot = fileManager.getProjectDir(project.id),
                 recordsWriter = recordsWriter
             )
         }
@@ -791,7 +798,13 @@ class ForgeRepository(
             } catch (e: Exception) {
                 return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
             }
-            restoreParsedEntries(parsed)
+            try {
+                restoreParsedEntries(parsed)
+            } finally {
+                // Extraction staging is temporary working storage: always released,
+                // and stale areas from interrupted restores are swept on next parse.
+                parsed.cleanup()
+            }
         }
 
     private suspend fun restoreParsedBackup(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
@@ -826,6 +839,7 @@ class ForgeRepository(
             }
             var restored = 0
             val errors = mutableListOf<String>()
+        val cleanupWarnings = mutableListOf<String>()
             var skipped = 0
             parsed.entries.forEach { entry ->
                 var newId: Long? = null
@@ -843,28 +857,44 @@ class ForgeRepository(
                     // the workspace starts empty and receives exactly the backed-up files.
                     // Internal proposal files go through their dedicated restoration
                     // channel so workspace ownership stays consistent after restore.
+                    // Workspace restoration is file-backed when the streaming parser
+                    // produced it: each file is read individually from the extraction
+                    // staging area — memory is bounded by the largest single file,
+                    // never by the whole workspace (P1-08).
+                    val workspacePaths: List<String> =
+                        if (entry.workspaceFilesDir != null) entry.workspaceFilePaths else entry.files.keys.toList()
+                    fun workspaceContent(path: String): String =
+                        if (entry.workspaceFilesDir != null) {
+                            java.io.File(entry.workspaceFilesDir, path).readText()
+                        } else entry.files.getValue(path)
                     var fileIndex = 0
-                    entry.files.forEach { (path, content) ->
+                    workspacePaths.forEach { path ->
+                        val content = workspaceContent(path)
                         if (path.startsWith("proposals/")) {
                             fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
                         } else {
                             fileManager.writeSingleFile(newId, path, content)
                         }
                         fileIndex++
-                        if (fileIndex == entry.files.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
+                        if (fileIndex == workspacePaths.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
                     }
                     // Verify every file landed correctly before activating.
-                    val verificationFailure = entry.files.entries.firstOrNull { (path, content) ->
-                        fileManager.readSingleFile(newId, path) != content
+                    val verificationFailure = workspacePaths.firstOrNull { path ->
+                        fileManager.readSingleFile(newId, path) != workspaceContent(path)
                     }
                     if (verificationFailure != null) {
-                        throw java.io.IOException("Restored file failed verification: ${verificationFailure.key}")
+                        throw java.io.IOException("Restored file failed verification: $verificationFailure")
                     }
                     // Restore application records into the new project's own preview database.
-                    if (entry.recordsJson != null) {
+                    val recordsReader: java.io.Reader? = when {
+                        entry.recordsJsonFile != null -> java.io.FileReader(entry.recordsJsonFile)
+                        entry.recordsJson != null -> java.io.StringReader(entry.recordsJson)
+                        else -> null
+                    }
+                    if (recordsReader != null) {
                         // v2 exact restoration: schemas, original ids, exact typed values.
                         maybeInjectFault("midway_database_restoration")
-                        val stats = previewEngine(newId).restoreBackupJson(java.io.StringReader(entry.recordsJson))
+                        val stats = previewEngine(newId).restoreBackupJson(recordsReader)
                         // Post-restore verification against the backup inventory.
                         entry.recordInventoryJson?.let { invText ->
                             val invArr = org.json.JSONArray(invText)
@@ -883,34 +913,40 @@ class ForgeRepository(
                         // v1 legacy backups: rows-only without schema or original ids.
                         restoreLegacyRecordsIntoPreview(newId, entry.legacyRecords)
                     }
-                    restored++
                     maybeInjectFault("before_activation")
-                    // Activation only after every verification passed — the project
-                    // becomes visible atomically, then the journal entry is cleared.
+                    // Activation is the atomic commit point of the restoration lifecycle:
+                    // the row becomes visible exactly once, and the restored counter
+                    // increments only after that commit is durable.
                     db.projectDao().updateRestoreState(newId!!, "active")
                     activated = true
+                    restored++
                     maybeInjectFault("after_activation")
                     restoreJournal.finish(newId!!)
                     maybeInjectFault("during_cleanup")
                 } catch (e: Exception) {
-                    skipped++
-                    errors.add("${entry.name}: ${e.message}")
-                    // Roll back everything for this entry — but NEVER after activation:
-                    // an activated project is complete and visible; a post-activation
-                    // failure must not delete it. Startup recovery converges journal state.
-                    if (newId != null && !activated) {
-                        try {
-                            if (restoreFaultInjection != "during_rollback") db.projectDao().deleteById(newId)
-                            fileManager.deleteProjectStorage(newId)
-                            synchronized(this@ForgeRepository) { previews.remove(newId)?.close() }
-                            appContext.deleteDatabase("preview_$newId.db")
-                        } catch (_: Exception) { }
+                    if (activated) {
+                        // Post-activation failure: the project IS durably restored and
+                        // visible. It counts as restored exactly once — never skipped —
+                        // and the cleanup gap is surfaced as an explicit warning. The
+                        // journal entry is preserved so startup recovery converges it.
+                        cleanupWarnings.add(
+                            "${entry.name}: restored successfully, but post-activation cleanup did not complete (${e.message}) — recovery finishes it on next startup."
+                        )
+                    } else {
+                        skipped++
+                        errors.add("${entry.name}: ${e.message}")
+                        if (newId != null) {
+                            val rollbackComplete = rollbackRestoredProject(newId)
+                            if (!rollbackComplete) {
+                                cleanupWarnings.add(
+                                    "${entry.name}: rollback incomplete — cleanup remains pending and retries automatically on startup."
+                                )
+                            }
+                        }
                     }
-                    // Rollback complete — nothing in flight remains for this entry.
-                    newId?.let { restoreJournal.finish(it) }
                 }
             }
-            com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors)
+            com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors, cleanupWarnings)
         }
 
     data class BackupPreview(
@@ -922,25 +958,31 @@ class ForgeRepository(
 
     /** Parse and validate a backup without importing anything — for restoration preview. */
     suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
-        val container = try {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } catch (_: Exception) { null } ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+        // Streaming preview: the container is never read whole into memory (P1-08).
         try {
-            val parsed = backupManager.parseBackup(passphrase, container)
-            Result.success(
-                BackupPreview(
-                    projects = parsed.entries.map { it.name },
-                    fileCounts = parsed.entries.associate { it.name to it.files.size },
-                    recordTables = parsed.entries.associate { entry ->
-                        entry.name to when {
-                            entry.recordsJson != null -> listOf("complete records (exact)")
-                            entry.legacyRecords.isNotEmpty() -> entry.legacyRecords.keys.map { "$it (legacy — ids/dates not preserved)" }
-                            else -> emptyList()
-                        }
-                    },
-                    checksumErrors = parsed.checksumErrors
+            val stream = appContext.contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+            val parsed = stream.use { backupManager.parseBackupStreaming(passphrase, it) }
+            try {
+                Result.success(
+                    BackupPreview(
+                        projects = parsed.entries.map { it.name },
+                        fileCounts = parsed.entries.associate {
+                            it.name to if (it.workspaceFilesDir != null) it.workspaceFilePaths.size else it.files.size
+                        },
+                        recordTables = parsed.entries.associate { entry ->
+                            entry.name to when {
+                                entry.recordsJson != null || entry.recordsJsonFile != null -> listOf("complete records (exact)")
+                                entry.legacyRecords.isNotEmpty() -> entry.legacyRecords.keys.map { "$it (legacy — ids/dates not preserved)" }
+                                else -> emptyList()
+                            }
+                        },
+                        checksumErrors = parsed.checksumErrors
+                    )
                 )
-            )
+            } finally {
+                parsed.cleanup()
+            }
         } catch (e: javax.crypto.AEADBadTagException) {
             Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
         } catch (e: Exception) {
@@ -981,6 +1023,68 @@ class ForgeRepository(
         db.projectDao().updateRestoreState(projectId, state)
     }
 
+    /**
+     * Durable, retryable, idempotent rollback of a never-activated restoration (P0-03).
+     * Every artifact deletion is verified; the cleanup ledger record survives until ALL
+     * artifacts are confirmed gone, so an interrupted or failed rollback remains
+     * discoverable and converges on later attempts. Never touches an activated row.
+     */
+    suspend fun rollbackRestoredProject(id: Long): Boolean {
+        cleanupLedger.record(id)
+        var complete = true
+        // 1. workspace + internal artifact directories.
+        try {
+            if (cleanupLedger.faultInjection == "workspace") throw java.io.IOException("injected cleanup fault at workspace")
+            val res = fileManager.deleteProjectStorage(id)
+            if (!(res.workspaceGone && res.historyGone && res.generatedStateGone && res.snapshotsGone && res.stagingGone)) complete = false
+        } catch (_: Exception) { complete = false }
+        // 2. preview database and sidecar files.
+        try {
+            if (cleanupLedger.faultInjection == "preview_db") throw java.io.IOException("injected cleanup fault at preview_db")
+            synchronized(this@ForgeRepository) { previews.remove(id)?.close() }
+            appContext.deleteDatabase("preview_$id.db")
+            val base = appContext.getDatabasePath("preview_$id.db").path
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val f = java.io.File(base + suffix)
+                if (f.exists()) f.delete()
+                if (f.exists()) complete = false
+            }
+        } catch (_: Exception) { complete = false }
+        // 3. editor drafts.
+        try {
+            if (cleanupLedger.faultInjection == "drafts") throw java.io.IOException("injected cleanup fault at drafts")
+            clearEditorDraftsForProject(id)
+            if (draftStoreHasResidue(id)) complete = false
+        } catch (_: Exception) { complete = false }
+        // 4. database row — NEVER for an activated project.
+        try {
+            if (cleanupLedger.faultInjection == "db_row" || restoreFaultInjection == "during_rollback") {
+                throw java.io.IOException("injected cleanup fault at db_row")
+            }
+            val row = db.projectDao().getById(id)
+            if (row != null && row.restoreState != "active") {
+                db.projectDao().deleteById(id)
+            }
+            if (db.projectDao().getById(id) != null && row?.restoreState != "active") complete = false
+        } catch (_: Exception) { complete = false }
+        if (!complete) return false
+        // 5. journal entry released last: journal + ledger together are the recovery
+        // evidence and must survive until cleanup is verified complete.
+        try {
+            if (cleanupLedger.faultInjection == "journal") throw java.io.IOException("injected cleanup fault at journal")
+            restoreJournal.finish(id)
+        } catch (_: Exception) { return false }
+        java.io.File(appContext.noBackupFilesDir, "cleanup-ledger/$id.json").delete()
+        return !cleanupLedger.hasPending(id)
+    }
+
+    private fun draftStoreHasResidue(projectId: Long): Boolean =
+        java.io.File(appContext.filesDir, "editor_drafts/$projectId").exists()
+
+    /** Test hook: expose the cleanup ledger for fault-injection scenarios. */
+    val cleanupLedgerForTesting: com.example.data.local.RestorationCleanupLedger
+        get() = cleanupLedger
+
     suspend fun resumeInterruptedRestores(): List<String> = withContext(Dispatchers.IO) {
         val resumedNames = mutableListOf<String>()
         val journalCorrupt = restoreJournal.isCorrupt()
@@ -991,13 +1095,9 @@ class ForgeRepository(
                 // Activation completed before the interruption — only journal cleanup remains.
                 restoreJournal.finish(entry.projectId)
             } else {
-                try {
-                    db.projectDao().deleteById(entry.projectId)
-                    fileManager.deleteProjectStorage(entry.projectId)
-                    synchronized(this@ForgeRepository) { previews.remove(entry.projectId)?.close() }
-                    appContext.deleteDatabase("preview_${entry.projectId}.db")
-                } catch (_: Exception) { }
-                restoreJournal.finish(entry.projectId)
+                // Durable rollback: verified per-artifact, ledger-retained until complete,
+                // so a recovery interrupted by yet another restart still converges later.
+                rollbackRestoredProject(entry.projectId)
                 resumedNames.add(entry.name)
             }
         }
@@ -1006,13 +1106,17 @@ class ForgeRepository(
         // A partial restoration never survives startup recovery.
         val journaled = stuck.map { it.projectId }.toSet()
         db.projectDao().idsWithIncompleteRestore().filter { it !in journaled }.forEach { id ->
-            try {
-                db.projectDao().deleteById(id)
-                fileManager.deleteProjectStorage(id)
-                synchronized(this@ForgeRepository) { previews.remove(id)?.close() }
-                appContext.deleteDatabase("preview_$id.db")
-                resumedNames.add("interrupted restoration #$id")
-            } catch (_: Exception) { }
+            rollbackRestoredProject(id)
+            resumedNames.add("interrupted restoration #$id")
+        }
+        // Orphaned cleanup: ledger records without any journal entry or database row
+        // (e.g. a rollback whose row deletion succeeded but whose filesystem cleanup was
+        // interrupted). Retried until every artifact is verified gone.
+        cleanupLedger.pending().filter { it !in journaled }.forEach { id ->
+            val row = db.projectDao().getById(id)
+            if (row == null || row.restoreState != "active") {
+                rollbackRestoredProject(id)
+            }
         }
         if (journalCorrupt) {
             // The journal itself was unreadable: recovery ran conservatively against the
