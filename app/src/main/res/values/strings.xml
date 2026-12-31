@@ -56,4 +56,9 @@
     <string name="backup_result_recovery_required">A previous restore was interrupted. Recovery has run; please try again.</string>
     <string name="backup_result_insufficient_storage">Not enough storage or memory to complete the backup.</string>
     <string name="op_conflict_message">This change was not applied because its operation identity was already used for a different change.</string>
+    <string name="editor_persistence_failure_banner">Your edits could not be saved to disk. Nothing was lost — your text is still in the editor.</string>
+    <string name="editor_retry">Retry</string>
+    <string name="editor_discard">Discard</string>
+    <string name="op_unconfirmed_message">We could not confirm whether your changes were saved. Your operation is pending verification.</string>
+    <string name="restore_cleanup_pending_message">Restoration completed, but cleanup of one restoration is incomplete. No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
 </resources>

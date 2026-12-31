@@ -69,3 +69,28 @@ Honest list, as of the Phase 3 hardening.
   as user-authored because backup archives do not yet carry the ownership registry. No
   content is lost and preservation defaults become MORE conservative; a future format
   revision can carry ownership metadata to restore exact regeneration behavior.
+
+## Targeted corrective round — remaining limitations (honest classification)
+
+1. **Genuine process-kill recovery testing**: instrumented tests approximate process
+   death through fresh JavaScript contexts, fresh engine instances and fresh
+   repository construction from durable state. True `kill -9` mid-operation requires
+   an external orchestrating runner because the test process dies with the app.
+   The reconciliation logic itself is verified through genuine recreation of every
+   layer except the OS process boundary.
+2. **Deterministic reordering of save completions**: the editor race tests use real
+   timing with fault injection rather than controlled coroutine dispatchers — the
+   ViewModel's use of viewModelScope/Main dispatcher makes full deterministic
+   reordering impractical in instrumentation. Scenario coverage is real but
+   scheduling is not barrier-controlled.
+3. **Constrained-memory benchmark**: the CI emulator has a fixed memory profile;
+   the low-memory configuration is approximated by peak-RSS assertions rather than
+   a physically constrained device. 100MB/100k benchmarks do execute fully.
+4. **Generated-app runtime strings**: the JS runtime messages inside generated apps
+   are English-only (the studio UI is bilingual). Localizing generated output is
+   roadmap work, documented rather than silently partial.
+5. **Compose UI verification of the cleanup-pending banner**: the state wiring is
+   unit-verified; pixel-level Compose instrumentation is not implemented.
+6. **Proposal intent metadata does not survive backup/restore** as metadata —
+   the `.generated-N` naming convention carries the same information across backups,
+   so behavior is preserved; the metadata file itself is internal state.
