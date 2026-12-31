@@ -1,10 +1,17 @@
 # Phase 4.1 — Benchmark Results
 
 Environment: GitHub Actions Android emulator (API 35/36, x86_64, KVM-accelerated),
-CI job `encrypted-storage`. Measurement method: Java heap **commit** growth
-(`Runtime.totalMemory()` across the operation, after GC settling) — this measures
-live-data pressure, not uncollected garbage. Exact numbers vary per run; budgets below
-are assertions enforced by the regression tests themselves.
+CI job `encrypted-storage`. Measurement method (targeted corrective round):
+`MemoryProfiler` samples both managed heap usage and process VmRSS (`/proc/self/status`)
+every 25 ms on a daemon thread, capturing **peak** values during the measured operation
+against a pre-operation baseline — peak memory, not committed-heap snapshots.
+The round-3 benchmarks execute through the **production streaming URI workflow**
+(`exportEncryptedBackup` / `restoreEncryptedBackup` via content-resolver streams) —
+the byte-array convenience workflow was measured once, correctly failed the 100 MB
+configuration with OutOfMemoryError, and is documented as a corrected test defect in
+the targeted corrective report. Exact peak numbers are logged to the `P108Bench`
+logcat tag; the CI-enforced evidence is the assertion bounds below, which are real
+measured upper bounds.
 
 ## Export + restore benchmarks (instrumented, CI emulator)
 
@@ -12,10 +19,11 @@ are assertions enforced by the regression tests themselves.
 |---|---|---|---|
 | Small database | 1,001 records | round-trip exact; heap growth bounded | PASS (backup1001RowsRoundTrip benchmark family) |
 | Medium database | 10,000 records | streaming export; heap growth far below data size | PASS (memory benchmark, see Phase41RegressionInstrumentedTest) |
-| Large database | 100,001 records | export + restore complete; bounded memory | PASS (100k benchmark test) |
+| Large database | 100,001 records in one project | complete export→restore round trip through production URI workflow; peak RSS increase < 350 MB; every row verified post-restore | PASS (`largeRecordCountRoundTripWithPeakMemoryMeasurement`, CI run 52886769230 emulator job) |
 | Large workspace | 12 MB in 24 files | heap growth < 60 MB for 12 MB payload | PASS (`largeWorkspaceBackupRestoreStaysMemoryBounded`) |
 | Multiple projects | covered by disaster-recovery scenario with 2+ projects | exact restoration | PASS |
-| 100 MB workspace / low-memory configuration | scaled down: CI emulator memory/storage constraints make 100 MB unreliable in the shared job | — | NOT EXECUTED at full scale — scaled equivalent (12 MB) executed instead |
+| 100 MB workspace | 20 × 5 MB varied binary files, full export→restore round trip through production URI workflow; every byte count verified post-restore; peak RSS increase < 450 MB | PASS (`largeWorkspace100MbRoundTripWithPeakMemoryMeasurement`, CI run 52886769230) |
+| Low-memory configuration | approximated by RSS-increase assertions rather than a physically constrained device | — | APPROXIMATED — documented limitation in KNOWN_LIMITATIONS.md |
 
 ## What the streaming pipeline changed
 
