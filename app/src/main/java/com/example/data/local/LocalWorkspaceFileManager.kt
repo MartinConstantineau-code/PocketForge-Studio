@@ -306,6 +306,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val candidate = File(dir, "proposals/$clean")
                 candidate.parentFile?.mkdirs()
                 val tmp = File(candidate.parentFile, candidate.name + ".restore-tmp")
+                writeFaultInjector?.invoke()
                 tmp.outputStream().use { it.write(bytes) }
                 if (candidate.exists()) candidate.delete()
                 if (!tmp.renameTo(candidate)) {
@@ -704,7 +705,8 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val target = File(getProjectDir(projectId), path)
                 target.parentFile?.mkdirs()
                 val tmp = File(target.parentFile, target.name + ".restore-tmp")
-                source.inputStream().use { input ->
+                writeFaultInjector?.invoke()
+            source.inputStream().use { input ->
                     tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
                 }
                 if (target.exists()) target.delete()
