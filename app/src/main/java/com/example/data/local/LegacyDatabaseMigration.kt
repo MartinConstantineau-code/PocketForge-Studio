@@ -196,6 +196,67 @@ object LegacyDatabaseMigration {
     }
 
     /**
+     * Round-9 P0-01/P0-02: authoritative live-database validation. A database path
+     * existing, a nonempty file, or the absence of a plaintext SQLite header NEVER
+     * establishes authority. Authority requires: successful open with the expected
+     * encryption key, successful integrity verification, readable schema inventory,
+     * and — when durable migration evidence implies application data was copied —
+     * a non-empty schema. This single validation pathway is shared by startup and
+     * retention so no conflicting duplicate logic can diverge.
+     */
+    enum class LiveDatabaseAuthority {
+        /** Opened with the correct key, integrity verified, schema consistent with evidence. */
+        VALID,
+        /** No file at the live path — legitimate for fresh install or proven deletion only. */
+        MISSING,
+        /** File exists but cannot be opened with the expected key or fails integrity. */
+        INVALID_OR_UNREADABLE,
+        /** Valid encrypted database but zero application tables despite completion evidence
+         *  implying data was copied — an empty schema can never silently satisfy authority. */
+        EMPTY_SCHEMA_CONFLICT,
+        /** Plaintext database at the live path — migration still required, not yet authoritative. */
+        PLAINTEXT_UNMIGRATED
+    }
+
+    fun validateLiveDatabaseAuthority(dbFile: File, passphrase: ByteArray?, completionEvidenceExists: Boolean): LiveDatabaseAuthority {
+        if (!dbFile.isFile) return LiveDatabaseAuthority.MISSING
+        if (isPlaintextSqlite(dbFile)) return LiveDatabaseAuthority.PLAINTEXT_UNMIGRATED
+        if (passphrase == null || dbFile.length() < 100L) return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
+        return try {
+            System.loadLibrary("sqlcipher")
+            val db = SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, passphrase, null,
+                SQLiteDatabase.OPEN_READONLY, null, null
+            )
+            val integrity = try {
+                db.rawQuery("PRAGMA integrity_check", null).use { c ->
+                    c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
+                }
+            } catch (_: Exception) { false }
+            if (!integrity) {
+                db.close()
+                return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
+            }
+            val tableCount = try {
+                db.rawQuery(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'",
+                    null
+                ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+            } catch (_: Exception) { -1L }
+            db.close()
+            if (tableCount < 0) return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
+            if (tableCount == 0L && completionEvidenceExists) return LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT
+            LiveDatabaseAuthority.VALID
+        } catch (_: Exception) {
+            LiveDatabaseAuthority.INVALID_OR_UNREADABLE
+        }
+    }
+
+    /** True when the authority verdict permits destruction of surviving recovery material. */
+    fun authorityPermitsCleanup(authority: LiveDatabaseAuthority): Boolean =
+        authority == LiveDatabaseAuthority.VALID
+
+    /**
      * Round-6 C-01: controlled recovery for the ambiguous activation crash window.
      * Returns true when the live database path is in a definitively correct state
      * afterward (either a validated activation completed or a pre-activation original
@@ -299,7 +360,7 @@ object LegacyDatabaseMigration {
     class MigrationRecoveryRequiredException(message: String) : IllegalStateException(message)
 
     @Synchronized
-    fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {
+    fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME, passphrase: ByteArray? = null) {
         val dbFile = context.getDatabasePath(dbName)
         val marker = File(dbFile.parentFile, dbName + MARKER_SUFFIX)
         if (!marker.isFile) {
@@ -310,7 +371,12 @@ object LegacyDatabaseMigration {
             // completed" when plaintext backups still exist.
             val backupExists = File(dbFile.parentFile, dbName + BACKUP_SUFFIX).isFile ||
                 File(dbFile.parentFile, "$dbName.migrated-plaintext").isFile
-            if (backupExists && dbFile.isFile && dbFile.length() > 0L && !isPlaintextSqlite(dbFile)) {
+            // Round-9 P0-02: completion evidence may only be reconstructed for a live
+            // database that passes authoritative validation — never for a merely nonempty
+            // file lacking a plaintext header.
+            if (backupExists && dbFile.isFile &&
+                validateLiveDatabaseAuthority(dbFile, passphrase, completionEvidenceExists = false) == LiveDatabaseAuthority.VALID
+            ) {
                 stampMigrationCompleted(dbFile, dbName)
             }
             return
@@ -318,8 +384,19 @@ object LegacyDatabaseMigration {
         val completedAt = runCatching { marker.readText().trim().toLong() }.getOrDefault(0L)
         if (completedAt <= 0L) return
         if (System.currentTimeMillis() - completedAt < RETENTION_MS) return
-        // Only delete when the encrypted live database is present and non-empty.
-        if (!dbFile.isFile || dbFile.length() == 0L || isPlaintextSqlite(dbFile)) return
+        // Round-9 P0-01: retention cleanup is eligible ONLY after positive authoritative
+        // validation of the live database — successful key-based open, integrity verification
+        // and schema consistency. A path existing, a nonempty file or a missing plaintext
+        // header can never authorize destruction of the only surviving recovery material.
+        val authority = validateLiveDatabaseAuthority(dbFile, passphrase, completionEvidenceExists = true)
+        if (!authorityPermitsCleanup(authority)) {
+            android.util.Log.w(
+                "LegacyMigration",
+                "retention cleanup BLOCKED for $dbName: live database authority is $authority — " +
+                    "surviving recovery material preserved"
+            )
+            return
+        }
         // Verified, ordered retention cleanup (P1-09): plaintext artifacts are deleted
         // FIRST and each deletion is verified. The completion marker is removed ONLY
         // after both plaintext copies are confirmed gone — if any deletion fails, the

@@ -1110,6 +1110,170 @@ class Phase41EndToEndInstrumentedTest {
      * recovery must halt recovery-required and preserve every artifact rather than
      * activate garbage or create an empty replacement.
      */
+    // ---------- Round 9 P0-01: retention safety matrix ----------
+
+    private fun stampOldCompletionMarker(stateDir: java.io.File, dbName: String, daysAgo: Long) {
+        java.io.File(stateDir, dbName + ".migration-completed-at")
+            .writeText((System.currentTimeMillis() - daysAgo * 24 * 60 * 60 * 1000).toString())
+    }
+
+    /**
+     * Healthy validated encrypted live database with expired retention: cleanup is
+     * eligible and proceeds — the plaintext backup is removed, live database intact.
+     */
+    @Test
+    fun retentionCleanupProceedsOnlyAfterPositiveValidation() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_retention_ok.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            createGenuineEncryptedDb(dbFile, ByteArray(32) { 1 }, "retention-live-record")
+            createGenuinePlaintextDb(backup, "retention-backup-record")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue("validated live database must survive", dbFile.exists())
+            assertFalse("expired plaintext backup eligible for cleanup after positive validation", backup.exists())
+            assertTrue(
+                encryptedDbContains(dbFile, ByteArray(32) { 1 }, "retention-live-record")
+            )
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Corrupted live database with valid surviving plaintext backup and expired
+     * retention: startup MUST halt recovery-required and the backup MUST survive —
+     * a garbage file at the live path can never authorize destroying the only
+     * usable recovery material.
+     */
+    @Test
+    fun corruptLiveDatabaseNeverAuthorizesRecoveryMaterialDestruction() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_retention_corrupt.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            dbFile.writeBytes(ByteArray(2048) { 42 }) // corrupted garbage — not any database
+            createGenuinePlaintextDb(backup, "corrupt-live-backup-record")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            var halted = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                halted = true
+            }
+            assertTrue("corrupted live database with surviving material MUST halt recovery-required", halted)
+            assertTrue("the only usable recovery material MUST survive", backup.exists())
+            assertTrue(
+                "surviving backup must still contain the seeded record",
+                plaintextDbContains(backup, "corrupt-live-backup-record")
+            )
+            // Repeat startup: idempotent halt, still no destruction.
+            var haltedAgain = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                haltedAgain = true
+            }
+            assertTrue("repeated startup must halt idempotently", haltedAgain)
+            assertTrue("repeated startup must still preserve recovery material", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Valid encrypted database under a DIFFERENT key with surviving backup: indistinguishable
+     * from corruption for authority purposes — no destructive cleanup may occur.
+     */
+    @Test
+    fun wrongKeyLiveDatabaseNeverAuthorizesCleanup() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_retention_wrongkey.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            createGenuineEncryptedDb(dbFile, ByteArray(32) { 9 }, "wrong-key-record") // different key
+            createGenuinePlaintextDb(backup, "wrongkey-backup-record")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            var halted = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                halted = true
+            }
+            assertTrue("wrong-key live database MUST halt recovery-required", halted)
+            assertTrue("recovery material MUST survive a wrong-key live database", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Empty-schema encrypted database with completion evidence implying migrated data:
+     * a valid sqlite_master count can never establish application authority — startup
+     * halts and surviving material is preserved.
+     */
+    @Test
+    fun emptySchemaLiveDatabaseRejectedDespiteValidEncryption() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_retention_empty.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            // Genuine encrypted database with ZERO application tables.
+            System.loadLibrary("sqlcipher")
+            val empty = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, ByteArray(32) { 1 }, null, null)
+            empty.close()
+            createGenuinePlaintextDb(backup, "empty-schema-backup-record")
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            stampOldCompletionMarker(dbFile.parentFile!!, dbName, 8)
+            var halted = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                halted = true
+            }
+            assertTrue("empty-schema database with completion evidence MUST halt", halted)
+            assertTrue("recovery material MUST survive", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
     @Test
     fun startupSequenceCorruptCandidateNeverPromoted() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

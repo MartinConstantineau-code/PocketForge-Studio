@@ -56,7 +56,56 @@ object DatabaseStartupCoordinator {
                     "clearing app data, which would destroy the recovery material."
             )
         }
-        // Step 5: retention cleanup last — only once the recovery decision is final.
-        LegacyDatabaseMigration.enforceRetentionPolicy(context.applicationContext, dbName)
+        // Step 5: authoritative live-database validation BEFORE any destructive cleanup.
+        // Round-9 P0-01: an invalid live database with surviving recovery material is a
+        // recovery-required halt — retention must never destroy the only usable material
+        // on the strength of a file existing at the live path.
+        val dbFile = context.applicationContext.getDatabasePath(dbName)
+        val hasRecoveryMaterial = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup").isFile ||
+            java.io.File(dbFile.parentFile, "$dbName.migrated-plaintext").isFile
+        val authority = LegacyDatabaseMigration.validateLiveDatabaseAuthority(
+            dbFile, passphrase,
+            completionEvidenceExists = java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").isFile ||
+                LegacyDatabaseMigration.readMigrationState(dbFile, dbName) in listOf(
+                    LegacyDatabaseMigration.MigrationState.ACTIVATION_COMPLETED,
+                    LegacyDatabaseMigration.MigrationState.COMPLETION_EVIDENCE_PENDING,
+                    LegacyDatabaseMigration.MigrationState.RETENTION_CLEANUP_COMPLETED
+                )
+        )
+        when (authority) {
+            LegacyDatabaseMigration.LiveDatabaseAuthority.VALID,
+            LegacyDatabaseMigration.LiveDatabaseAuthority.MISSING -> {
+                // MISSING is legitimate here only after recovery/migration resolved cleanly
+                // (fresh install or proven intentional deletion): retention has nothing to
+                // destroy when no database and no recovery material exist.
+            }
+            LegacyDatabaseMigration.LiveDatabaseAuthority.INVALID_OR_UNREADABLE,
+            LegacyDatabaseMigration.LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT -> {
+                if (hasRecoveryMaterial) {
+                    throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
+                        "Your data needs recovery before the app can safely start. " +
+                            "The live database could not be validated ($authority) and recovery " +
+                            "material survives — nothing has been deleted or replaced. Please " +
+                            "contact support rather than clearing app data."
+                    )
+                }
+                throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
+                    "Your data needs recovery before the app can safely start. " +
+                        "The live database could not be validated ($authority). Nothing has been " +
+                        "deleted or replaced. Please contact support rather than clearing app data."
+                )
+            }
+            LegacyDatabaseMigration.LiveDatabaseAuthority.PLAINTEXT_UNMIGRATED -> {
+                // Migration step above should have processed this; reaching it here means
+                // migration could not complete — halt rather than proceed destructively.
+                throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
+                    "Your data needs recovery before the app can safely start. " +
+                        "Database migration could not be completed and no data has been deleted. " +
+                        "Please contact support rather than clearing app data."
+                )
+            }
+        }
+        // Step 6: retention cleanup last — gated internally on the same validation pathway.
+        LegacyDatabaseMigration.enforceRetentionPolicy(context.applicationContext, dbName, passphrase)
     }
 }
