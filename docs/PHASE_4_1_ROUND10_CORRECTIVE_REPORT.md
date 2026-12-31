@@ -63,6 +63,16 @@ baseline, heap-commit measurement methodology, type mismatch) — each documente
 Requirements honestly classified NOT IMPLEMENTED or PARTIALLY VERIFIED remain open work;
 nothing in this report claims them.
 
+## Final validation evidence
+
+CI run 53046824875 on the exact final revision 836c8dc798a37ab2c840b36ff663da3fd12d8db9:
+build-test SUCCESS, encrypted-storage SUCCESS — 106/106 instrumented tests discovered and
+executed with zero failures and zero skips; all 10 mandatory benchmark scenarios recorded
+valid measurements in both standard and constrained environments; the published artifact was
+downloaded and independently re-validated; the test-discovery protection confirmed the full
+inventory. A second consecutive full pass was triggered on the same revision per the round-10
+closure requirement.
+
 ## Concurrency execution-model investigation (P1-08, documentation)
 
 The audit required an accurate account of why operation B never completed while operation A
