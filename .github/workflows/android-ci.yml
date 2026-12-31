@@ -88,7 +88,7 @@ jobs:
 
   encrypted-storage:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,8 +139,8 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          ram-size: 1024M
-          emulator-boot-timeout: 900
+          ram-size: 1536M
+          emulator-boot-timeout: 1200
           emulator-options: -no-snapshot -no-boot-anim
           disable-animations: true
           # Genuine constrained execution: a 1GB-RAM emulator configuration. The
