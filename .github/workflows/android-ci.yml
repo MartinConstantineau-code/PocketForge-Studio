@@ -149,7 +149,8 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          ram-size: 1024
+          ram-size: 1024M
+          emulator-boot-timeout: 900
           emulator-options: -no-snapshot -no-boot-anim
           disable-animations: true
           # Genuine constrained execution: a 1GB-RAM emulator configuration. The
