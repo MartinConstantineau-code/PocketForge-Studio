@@ -47,11 +47,13 @@ class PortableBackupTest {
         assertTrue(parsed.checksumErrors.isEmpty())
         val first = parsed.entries[0]
         assertEquals("Habit Tracker", first.name)
+        // v3 parse is file-backed by design (streaming, byte-exact for binary content):
+        // workspace text is read through the file-backed accessor, not an in-memory map.
         assertEquals(
             "<!DOCTYPE html><html><body>app</body></html>",
-            first.files["app/index.html"]
+            first.workspaceFileContent("app/index.html")
         )
-        assertEquals("user notes", parsed.entries[1].files["notes.md"])
+        assertEquals("user notes", parsed.entries[1].workspaceFileContent("notes.md"))
     }
 
     @Test
