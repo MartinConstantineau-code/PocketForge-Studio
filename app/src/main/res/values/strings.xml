@@ -68,4 +68,7 @@
     <string name="restore_result_cleanup_pending_detail">Cleanup of one restoration is incomplete (%1$d warning(s)). No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
     <string name="restore_result_empty">Restored 0 app(s) — the backup contained no restorable projects.</string>
     <string name="editor_retry_success">Your edits are now safely stored — you can navigate away.</string>
+    <string name="save_failed_draft_kept">Save failed. Your edits are kept as a draft.</string>
+    <string name="save_failed_draft_failed">Save failed and the draft could not be written — copy your text somewhere safe before closing.</string>
+    <string name="editor_discard_confirmed">Unsaved editor content discarded at your request.</string>
 </resources>

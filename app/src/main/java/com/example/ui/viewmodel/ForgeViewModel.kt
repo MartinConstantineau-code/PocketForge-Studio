@@ -277,7 +277,7 @@ class ForgeViewModel(
     /** Explicit user choice: abandon the unsaved editor content that failed to persist. */
     fun discardFailedEditorDraft() {
         _runtime.update { it.copy(editorDraftDirty = false, editorPersistenceFailure = false) }
-        postStatus("Unsaved editor content discarded at your request.")
+        postStatus(repository.appContext.getString(com.example.R.string.editor_discard_confirmed))
     }
 
     fun toggleDarkTheme() {
@@ -1150,8 +1150,10 @@ class ForgeViewModel(
                         false
                     }
                     postStatus(
-                        if (draftOk) "Save failed. Your edits are kept as a draft."
-                        else "Save failed and the draft could not be written — copy your text somewhere safe before closing."
+                        repository.appContext.getString(
+                            if (draftOk) com.example.R.string.save_failed_draft_kept
+                            else com.example.R.string.save_failed_draft_failed
+                        )
                     )
                 }
                 return@launch

@@ -68,4 +68,7 @@
     <string name="restore_result_cleanup_pending_detail">Le nettoyage d’une restauration est incomplet (%1$d avertissement(s)). Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
     <string name="restore_result_empty">0 application restaurée — la sauvegarde ne contenait aucun projet restaurable.</string>
     <string name="editor_retry_success">Vos modifications sont maintenant enregistrées en toute sécurité — vous pouvez naviguer ailleurs.</string>
+    <string name="save_failed_draft_kept">L’enregistrement a échoué. Vos modifications sont conservées comme brouillon.</string>
+    <string name="save_failed_draft_failed">L’enregistrement a échoué et le brouillon n’a pas pu être écrit — copiez votre texte en lieu sûr avant de fermer.</string>
+    <string name="editor_discard_confirmed">Contenu non enregistré abandonné à votre demande.</string>
 </resources>
