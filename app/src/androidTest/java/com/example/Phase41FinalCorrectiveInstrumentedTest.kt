@@ -476,10 +476,14 @@ class Phase41FinalCorrectiveInstrumentedTest {
     /** Round-5 P1-04: the record-count benchmark matrix is parameterized — every
      *  mandated count executes the identical production streaming workflow. */
     @Test
-    fun recordCount1kRoundTripBenchmark() = recordCountRoundTripBenchmark(1_000, "1k-records")
+    fun recordCount1kRoundTripBenchmark() {
+        recordCountRoundTripBenchmark(1_000, "1k-records")
+    }
 
     @Test
-    fun recordCount10kRoundTripBenchmark() = recordCountRoundTripBenchmark(10_000, "10k-records")
+    fun recordCount10kRoundTripBenchmark() {
+        recordCountRoundTripBenchmark(10_000, "10k-records")
+    }
 
     /**
      * Round-7 §9 benchmark — many small files: a workspace of 500 small files through
@@ -926,17 +930,18 @@ class Phase41FinalCorrectiveInstrumentedTest {
 
         // Genuine in-progress interruption at the database restoration boundary.
         repo.restoreFaultInjection = "midway_database_restoration"
-        var interruptionOccurred = false
         val interruptStart = System.nanoTime()
-        try {
-            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-        } catch (e: Exception) {
-            interruptionOccurred = true
-        } finally {
-            repo.restoreFaultInjection = null
-        }
+        // Round-10 P1-01: the production contract for entry-level failure is a failure
+        // REPORT, not a thrown exception. The test asserts the report's actual fields —
+        // zero activations, error classification present — never a fabricated catch block.
+        val interruptedReport = repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+        repo.restoreFaultInjection = null
         val interruptionMs = (System.nanoTime() - interruptStart) / 1_000_000
-        assertTrue("the injected mid-restoration interruption must actually occur", interruptionOccurred)
+        assertEquals("the interrupted restoration must not activate any project", 0, interruptedReport.restoredProjects)
+        assertTrue(
+            "the failure report must classify the injected interruption",
+            interruptedReport.errors.any { it.contains("midway_database_restoration") || it.contains("injected") }
+        )
         assertTrue(
             "no partially restored project may become usable",
             repo.projects.first().none { it.name == "P108Interrupt" && it.restoreState == "active" }

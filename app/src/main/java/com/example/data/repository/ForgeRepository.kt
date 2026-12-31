@@ -1010,8 +1010,22 @@ class ForgeRepository(
                     }
                     if (recordsReader != null) {
                         // v2 exact restoration: schemas, original ids, exact typed values.
-                        maybeInjectFault("midway_database_restoration")
-                        val stats = recordsReader.use { previewEngine(newId).restoreBackupJson(it) }
+                        // Round-10 P1-01: the mid-import interruption is genuine — the fault
+                        // fires AFTER rows have actually been inserted inside the import
+                        // transaction (rolled back by the failure), never merely before the
+                        // import begins. Previously the checkpoint fired before record zero.
+                        val injectMidImport = restoreFaultInjection == "midway_database_restoration" ||
+                            restoreFaultInjection == "during_rollback"
+                        if (injectMidImport) {
+                            com.example.data.local.UserSqlEngine.midwayRowFaultInjector = { rows ->
+                                if (rows >= 3) throw InjectedRestoreFault("midway_database_restoration")
+                            }
+                        }
+                        val stats = try {
+                            recordsReader.use { previewEngine(newId).restoreBackupJson(it) }
+                        } finally {
+                            if (injectMidImport) com.example.data.local.UserSqlEngine.midwayRowFaultInjector = null
+                        }
                         // Post-restore verification against the backup inventory.
                         entry.recordInventoryJson?.let { invText ->
                             val invArr = org.json.JSONArray(invText)

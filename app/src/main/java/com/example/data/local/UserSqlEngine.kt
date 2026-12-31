@@ -1204,6 +1204,7 @@ class UserSqlEngine(
                             val colCount = cursor.columnCount
                             while (cursor.moveToNext()) {
                                 rowCount++
+                            UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
                                 json.beginArray()
                                 for (i in 0 until colCount) {
                                     when (cursor.getType(i)) {
@@ -1321,6 +1322,14 @@ class UserSqlEngine(
         RestoreStats(tables, rows)
     }
 
+    companion object {
+        /** Round-10 P1-01 fault hook: invoked with the running inserted-row count inside the
+         *  import transaction, so a mid-import interruption is genuine — rows have already
+         *  been written (and are rolled back), never merely anticipated. Test-only; null in
+         *  production. */
+        @Volatile var midwayRowFaultInjector: ((Long) -> Unit)? = null
+    }
+
     private fun restoreOneTable(json: android.util.JsonReader, db: SandboxDb): Long {
         var ddl: String? = null
         val indexes = mutableListOf<String>()
@@ -1417,6 +1426,9 @@ class UserSqlEngine(
                 throw BackupReadException("Insert failed restoring $table at row ${count + 1}")
             }
             count++
+            // Round-10 P1-01: genuine mid-import interruption hook — fires with rows
+            // already inserted inside the transaction (rolled back on failure).
+            midwayRowFaultInjector?.invoke(count)
         }
         json.endArray()
         return count
