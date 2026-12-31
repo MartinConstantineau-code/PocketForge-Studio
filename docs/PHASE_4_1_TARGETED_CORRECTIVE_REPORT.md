@@ -145,3 +145,50 @@ durable pending-operation ledger was added (P0-03) — a backward-compatible
 capability addition, since v3 runtimes simply lack reconciliation. Pinning the
 exact version was incorrect because it rejected correct evolution rather than
 regressions; corrected to a version floor (>= 3).
+
+## Final engineering self-audit (mandated, 22 categories)
+
+Performed after all corrections on the final revision. Findings:
+
+1. **Silent data loss** — no new instances. The status-banner surfacing was audited:
+   `postStatus` messages render through the snackbar in ForgeLocalApp (verified —
+   initial concern was a false alarm).
+2. **Duplicate operation execution** — reconciliation finalizes without re-executing
+   committed operations; verified in the two-WebView test.
+3. **Incorrect acknowledgement handling** — structured outcomes finalize; exceptions
+   leave envelopes outstanding. Verified.
+4. **Lost pending operations** — persist-before-submit ordering verified; persist
+   failure degrades to exactly-once protection only (documented in code), never to
+   silent loss because `_forge_ops` dedup still prevents duplication.
+5. **Incorrect editor ownership** — session-token gating verified by round-2 tests.
+6. **Stale asynchronous completions** — in-mutex live-state revalidation verified.
+7. **Unhandled coroutine exceptions** — debounced/immediate/save writers catch and
+   surface. Verified by fault-injection tests.
+8. **Inconsistent synchronization** — all draft mutations through one mutex.
+9. **Project isolation** — unchanged from round-2 green evidence.
+10. **Incomplete rollback** — authoritative artifact inventory; verified test.
+11. **Unverified deletion** — unchanged verified-deletion pipeline.
+12. **Temporary data retention** — `pf-extract-*` and `pf-restore*.zip` both swept
+    with age guard. Verified by inspection and the sweep unit test.
+13. **Backup corruption** — byte-exact workspace path fixed a genuine binary
+    corruption defect found during this round; verification is chunked byte comparison.
+14. **Unbounded resource consumption** — the byte-array benchmark defect was caught
+    by CI and corrected to the production streaming workflow; no production path
+    materializes unbounded content. Remaining: legacy v1/v2 parsing is capped at
+    16 MiB per entry with explicit failure.
+15. **Migration ambiguity** — evidence-pending state explicit; startup repair verified.
+16. **AI storage reassignment** — role-preserving validation; 16/16 contract tests.
+17. **Incorrect proposal destinations** — intent metadata; verified test.
+18. **Misleading success messages** — cleanup-incomplete restoration now distinct;
+    unconfirmed operations say "pending verification", never false failure.
+19. **Missing localization** — recovery banner localized en/fr-CA; snackbar
+    transient messages honestly documented as English-only in KNOWN_LIMITATIONS.
+20. **Incorrect test assumptions** — two test defects found and corrected this round,
+    each documented (benchmark byte-array workflow; version pinning).
+21. **Tests passing without exercising required behavior** — benchmarks now execute
+    the production URI workflow; scenario A executes the complete lifecycle.
+22. **Inaccurate documentation** — benchmark methodology doc corrected to peak-RSS
+    measurement; acceptance report updated with round-3 scenario mapping.
+
+No additional unresolved defects were discovered beyond those documented in
+KNOWN_LIMITATIONS.md.
