@@ -177,6 +177,10 @@ normal purge ordering plus obstructed-deletion survival and convergence.
 ---
 
 
+### Additional defect (2d1c322): benchmark seeding double-sanitized table names
+
+`seedBenchmarkRows` pre-sanitized the logical table name and then `insertRecordInTx` sanitized it again. The valid-name branch returns a bracket-quoted identifier (`[tasks]`); re-sanitizing that string failed the valid-name regex and fell into the hash branch, so benchmark rows landed in `preview_<sha256("[tasks]>")` instead of the real runtime table. Consequence: memory benchmarks exercised a table the runtime never uses, and inventory assertions filtering by logical names could never match. Corrected by passing the raw name through (single sanitization inside `insertRecordInTx`). Post-fix the full chain — seed, streaming export, encrypted parse, inventory, restore, post-restore inventory — verifies end-to-end at exact row counts in the instrumented suite (CI run 52878181679, both jobs green, zero failures).
+
 ### Test correction (d4580c4): backup inventory assertions used logical table names
 
 The multi-project benchmark and seed-visibility probe originally failed with `expected:<100> but was:<0>`. Diagnosis through a local reproduction probe (Robolectric, plain-mode engine): the export inventory listed the seeded data correctly — under the **physical** table name `preview_<hash>`. Per-project isolation (introduced in Phase 2) deterministically renames logical tables to hashed physical names inside preview databases; the logical name `tasks` never exists physically. Backups store and restore the physical DDL, so data round-trips losslessly — the production behavior is correct and intentional. The tests were incorrect: they filtered the inventory by the logical name. Assertions now count all non-internal rows. This correction changes test expectations only after proving the production behavior correct; no production code was altered.
