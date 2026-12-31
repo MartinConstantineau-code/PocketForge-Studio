@@ -192,4 +192,115 @@ class ProcessDeathTest {
         // The fixture is intentionally left for the host orchestrator (process-identity
         // verification); phase 1 always rewrites it on the next run.
     }
+    // ---------- externally orchestrated mid-operation interruption (round 5) ----------
+
+    /**
+     * Phase 1 in orchestrated mode: a REAL production-order mutation sequence is
+     * executed and suspended INSIDE the operation at the checkpoint named by the
+     * instrumentation argument. The engine is never closed, the operation never
+     * returns — the process is genuinely mid-operation when the host kills it.
+     */
+    @Test
+    fun phase1SuspendInsideOperation() {
+        val args = InstrumentationRegistry.getArguments()
+        val checkpoint = args.getString("checkpoint") ?: return // not orchestrated — in-suite no-op
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().filter { it.name == projectName }.forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject(projectName, "process death test", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            // Fixture: project identity + phase-1 process id — read by the host
+            // controller and by phase 2. Never the operation identity.
+            fixtureFile().writeText(org.json.JSONObject().apply {
+                put("projectId", pid)
+                put("processId", android.os.Process.myPid())
+                put("checkpoint", checkpoint)
+            }.toString())
+            com.example.data.local.MutationTestCheckpoints.readinessFile =
+                java.io.File(context.filesDir, "pd-checkpoint-ready.json")
+            com.example.data.local.MutationTestCheckpoints.armedCheckpoint = checkpoint
+            // Production mutation order: durable pending evidence FIRST, then the mutation.
+            val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+            val opId = "orch-" + System.nanoTime()
+            engine.persistPendingOp(opId, "add", "pd", "{\"title\":\"$recordTitle\"}")
+            engine.addRecordV3Sync("pd", recordTitle, "Gentle", "Open", opId)
+            // If the checkpoint fired, execution never reaches here. Reaching here means
+            // the checkpoint ordering did not cover the path — fail loudly.
+            org.junit.Assert.fail("checkpoint '$checkpoint' was never hit — the operation completed normally")
+        }
+    }
+
+    /**
+     * Phase 2 in orchestrated mode: recover from actual persisted state and verify the
+     * checkpoint-appropriate outcome through the production reconciliation pathway.
+     */
+    @Test
+    fun phase2VerifyMidOperationRecovery() {
+        val args = InstrumentationRegistry.getArguments()
+        val checkpoint = args.getString("checkpoint") ?: return
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        org.junit.Assume.assumeTrue("phase-1 fixture missing", fixtureFile().isFile)
+        val fixture = org.json.JSONObject(fixtureFile().readText())
+        val pid = fixture.getLong("projectId")
+        fixture.put("processIdPhase2", android.os.Process.myPid())
+        fixtureFile().writeText(fixture.toString())
+
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val pendingBefore = org.json.JSONArray(engine.listPendingOpsJson())
+        val rowsBefore = engine.queryTableRecordsJsonSync("pd")
+        val committedBefore = rowsBefore.split(recordTitle).size - 1
+
+        when (checkpoint) {
+            "before_pending_persistence" -> {
+                assertEquals("killed before the envelope write: no pending evidence may exist", 0, pendingBefore.length())
+                assertEquals("killed before the envelope write: no mutation may have committed", 0, committedBefore)
+            }
+            "after_pending_persistence", "before_mutation", "during_transaction" -> {
+                assertEquals("the durable envelope must survive process death", 1, pendingBefore.length())
+                assertEquals("an uncommitted mutation must not exist (atomic transaction)", 0, committedBefore)
+            }
+            "after_commit_before_ack" -> {
+                assertEquals("the committed record must survive", 1, committedBefore)
+            }
+        }
+
+        // Recover the operation identity from actual persisted state and reconcile
+        // through the production WebView pathway.
+        val bridge = fullBridge(engine, pid, loseAckAfterCommit = false)
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        evaluateInWebView(context, bridge, """
+            $persistenceJs
+            (function() {
+              var rt = window.ForgePersistence.createRuntime({ table: "pd", storageKey: "pd" });
+              rt.loadRecords();
+              return JSON.stringify({ loaded: true });
+            })();
+        """.trimIndent())
+
+        val rowsAfter = engine.queryTableRecordsJsonSync("pd")
+        val occurrencesAfter = rowsAfter.split(recordTitle).size - 1
+        val pendingAfter = org.json.JSONArray(engine.listPendingOpsJson())
+        when (checkpoint) {
+            "before_pending_persistence" -> {
+                assertEquals("nothing to reconcile: still no record", 0, occurrencesAfter)
+            }
+            else -> {
+                assertEquals(
+                    "exactly one record after reconciliation — never zero, never duplicated",
+                    1, occurrencesAfter
+                )
+                assertEquals("reconciliation must settle the envelope", 0, pendingAfter.length())
+            }
+        }
+        engine.close()
+        val container = com.example.di.AppContainer(context)
+        kotlinx.coroutines.runBlocking {
+            container.repository.projects.first().filter { it.name == projectName }.forEach {
+                container.repository.deleteProject(it.id)
+            }
+        }
+    }
 }
+

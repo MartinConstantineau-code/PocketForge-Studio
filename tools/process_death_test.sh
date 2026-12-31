@@ -1,75 +1,126 @@
 #!/bin/bash
-# Genuine process-termination recovery orchestration (P0-03).
+# Genuine mid-operation process-termination verification (P0-02 round 5).
 #
-# Runs the two-phase recovery verification with a real application process kill
-# in between. The test controller (this host script) survives termination of the
-# application under test. Requires: connected emulator/device, app + test APKs
-# installed (run `adb install` for both, or gradle installDebug installDebugAndroidTest).
+# For each checkpoint in the interruption matrix:
+#   1. Phase 1 executes a real production-order mutation and suspends INSIDE the
+#      active operation at the checkpoint — engine open, operation never returned.
+#   2. The host confirms checkpoint readiness, reads the application-recorded PID,
+#      verifies the process is alive, then force-stops it and confirms death.
+#   3. Phase 2 runs in a genuinely new process and verifies checkpoint-appropriate
+#      recovery through production reconciliation.
 #
-# Usage: tools/process_death_test.sh
-# Exits non-zero if any phase fails or the process identity did not change.
+# PID evidence uses a proper JSON parser (python3) — never regex extraction.
+# Missing, malformed or contradictory PID evidence FAILS the verification.
 
 set -e
 PKG=com.aistudio.forgelocal.vqxkzn
 TESTPKG=com.aistudio.forgelocal.vqxkzn.test
 RUNNER=androidx.test.runner.AndroidJUnitRunner
 CLASS=com.example.ProcessDeathTest
+FIXTURE=files/pd-test-state.json
+READY=files/pd-checkpoint-ready.json
 
-# Install both APKs with package-manager readiness retries: gradle install tasks
-# can race a freshly booted emulator.
-for i in $(seq 1 30); do
-  if adb shell pm path android >/dev/null 2>&1; then break; fi
-  sleep 2
-done
-for attempt in 1 2 3; do
-  if adb install -r app/build/outputs/apk/debug/app-debug.apk; then break; fi
-  sleep 5
-done
-for attempt in 1 2 3; do
-  if adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; then break; fi
-  sleep 5
-done
-adb shell pm list packages | grep com.example || true
+json_field() {
+  python3 -c "
+import json,sys
+try:
+    d=json.loads(sys.stdin.read())
+    v=d.get(sys.argv[1])
+    print(v if v is not None else '')
+except Exception:
+    print('')
+" "$1" 2>/dev/null
+}
 
-echo "== process-death phase 1: setup =="
-adb shell am instrument -w -e class "${CLASS}#setupLeavesVerifiablePendingOperation" "${TESTPKG}/${RUNNER}" 2>&1 | tee /tmp/pd-phase1.log
-grep -q "OK (1 test)" /tmp/pd-phase1.log && echo "phase 1 PASSED" || { echo "phase 1 FAILED"; exit 1; }
+read_app_file() {
+  adb shell "run-as $PKG cat $1 2>/dev/null" 2>/dev/null | tr -d '\r'
+}
 
-PID_BEFORE=$(adb shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')
-echo "process id before kill: ${PID_BEFORE:-none}"
+positive_int() {
+  case "$1" in ''|*[!0-9]*) return 1;; esac
+  [ "$1" -gt 0 ] 2>/dev/null
+}
 
-echo "== killing application process =="
-adb shell am force-stop "$PKG"
-sleep 2
-PID_AFTER_KILL=$(adb shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')
-if [ -n "$PID_AFTER_KILL" ]; then
-  echo "FAIL: application process still running after force-stop (pid $PID_AFTER_KILL)"
-  exit 1
-fi
-echo "process verified dead"
-
-echo "== process-death phase 2: verify recovery =="
-adb shell am instrument -w -e class "${CLASS}#verifyRecoveryAfterProcessDeath" "${TESTPKG}/${RUNNER}" 2>&1 | tee /tmp/pd-phase2.log
-grep -q "OK (1 test)" /tmp/pd-phase2.log && echo "phase 2 PASSED" || { echo "phase 2 FAILED"; exit 1; }
-
-PID_AFTER=$(adb shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')
-echo "process id after relaunch: ${PID_AFTER:-exited}"
-if [ -n "$PID_BEFORE" ] && [ -n "$PID_AFTER" ] && [ "$PID_BEFORE" = "$PID_AFTER" ]; then
-  echo "FAIL: process identifier did not change — this was not genuine process termination"
-  exit 1
-fi
-# Genuine termination proof from the application's own records: the fixture holds
-# the phase-1 and phase-2 process identifiers — they must differ.
-FIXTURE_JSON=$(adb shell "run-as $PKG cat files/pd-test-state.json 2>/dev/null" | tr -d '\r' || true)
-P1=$(echo "$FIXTURE_JSON" | grep -o '"processId":[0-9]*' | head -1 | grep -o '[0-9]*' || true)
-P2=$(echo "$FIXTURE_JSON" | grep -o '"processIdPhase2":[0-9]*' | head -1 | grep -o '[0-9]*' || true)
-if [ -n "$P1" ] && [ -n "$P2" ]; then
-  if [ "$P1" = "$P2" ]; then
-    echo "FAIL: identical process identifiers ($P1) — no genuine process termination occurred"
+verify_pid_evidence() {
+  # $1 = phase label. Reads the fixture, validates structure, echoes "PID1 PID2".
+  local fixture_json p1 p2
+  fixture_json=$(read_app_file "$FIXTURE")
+  if [ -z "$fixture_json" ]; then
+    echo "FAIL: no fixture evidence ($1)"; exit 1
+  fi
+  p1=$(echo "$fixture_json" | json_field processId)
+  p2=$(echo "$fixture_json" | json_field processIdPhase2)
+  if ! positive_int "$p1"; then echo "FAIL: missing or invalid phase-1 PID evidence ($1): '$p1'"; exit 1; fi
+  if ! positive_int "$p2"; then echo "FAIL: missing or invalid phase-2 PID evidence ($1): '$p2'"; exit 1; fi
+  if [ "$p1" = "$p2" ]; then
+    echo "FAIL: identical process identifiers ($p1) — no genuine process termination ($1)"
     exit 1
   fi
-  echo "process identity verified changed: $P1 -> $P2"
-else
-  echo "WARNING: process identifiers not captured — termination proof incomplete"
-fi
-echo "PROCESS-DEATH RECOVERY VERIFIED (pid ${P1:-na} -> ${P2:-na})"
+  echo "$p1 $p2"
+}
+
+CHECKPOINTS="before_pending_persistence after_pending_persistence before_mutation during_transaction after_commit_before_ack"
+OVERALL=0
+
+for CP in $CHECKPOINTS; do
+  echo "================ checkpoint: $CP ================"
+  # Clean prior evidence.
+  adb shell "run-as $PKG rm -f $READY $FIXTURE" 2>/dev/null || true
+
+  # Phase 1: launched in the background — it will never complete (process killed mid-test).
+  adb shell am instrument -w -e class "${CLASS}#phase1SuspendInsideOperation" -e checkpoint "$CP" "${TESTPKG}/${RUNNER}" >/tmp/pd-p1.log 2>&1 &
+  INSTRUMENT_PID=$!
+
+  # Wait for checkpoint readiness evidence (the operation suspending at the boundary).
+  READY_PID=""
+  for i in $(seq 1 60); do
+    READY_JSON=$(read_app_file "$READY")
+    if [ -n "$READY_JSON" ]; then
+      READY_CP=$(echo "$READY_JSON" | json_field checkpoint)
+      READY_PID=$(echo "$READY_JSON" | json_field pid)
+      if [ "$READY_CP" = "$CP" ] && positive_int "$READY_PID"; then break; fi
+    fi
+    sleep 1
+  done
+  if ! positive_int "$READY_PID"; then
+    echo "FAIL: checkpoint readiness never established for $CP — the operation was not active at the boundary"
+    kill $INSTRUMENT_PID 2>/dev/null || true
+    adb shell am force-stop "$PKG" 2>/dev/null || true
+    exit 1
+  fi
+  echo "checkpoint readiness confirmed inside active operation (pid $READY_PID)"
+
+  # The application-recorded PID must match a REAL live process.
+  LIVE_PID=$(adb shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')
+  if ! positive_int "$LIVE_PID"; then
+    echo "FAIL: no live application process found before termination"; exit 1
+  fi
+  if [ "$LIVE_PID" != "$READY_PID" ]; then
+    echo "FAIL: live pid ($LIVE_PID) does not match application-recorded pid ($READY_PID)"; exit 1
+  fi
+  echo "application confirmed alive mid-operation at pid $LIVE_PID"
+
+  # External termination.
+  adb shell am force-stop "$PKG"
+  sleep 2
+  REMAINING=$(adb shell pidof "$PKG" | tr -d '\r' | awk '{print $1}')
+  if [ -n "$REMAINING" ]; then
+    echo "FAIL: application process $REMAINING still running after force-stop"; exit 1
+  fi
+  echo "original process $LIVE_PID verified absent after termination"
+  kill $INSTRUMENT_PID 2>/dev/null || true
+  wait $INSTRUMENT_PID 2>/dev/null || true
+
+  # Phase 2: new process recovery verification.
+  adb shell am instrument -w -e class "${CLASS}#phase2VerifyMidOperationRecovery" -e checkpoint "$CP" "${TESTPKG}/${RUNNER}" 2>&1 | tee /tmp/pd-p2.log
+  if ! grep -q "OK (1 test)" /tmp/pd-p2.log; then
+    echo "FAIL: phase 2 recovery verification failed for $CP"
+    sed -n '1,40p' /tmp/pd-p2.log
+    exit 1
+  fi
+
+  PIDS=$(verify_pid_evidence "$CP")
+  echo "process identity verified changed: $PIDS — checkpoint $CP PASSED"
+done
+
+echo "ALL MID-OPERATION PROCESS-DEATH CHECKPOINTS VERIFIED"

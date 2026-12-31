@@ -753,7 +753,9 @@ class UserSqlEngine(
                     )
                 }
             }
+            com.example.data.local.MutationTestCheckpoints.hit("before_mutation")
             val result = mutation(db)
+            com.example.data.local.MutationTestCheckpoints.hit("during_transaction")
             val json = resultToJson(result)
             val stmt = db.compileStatement(
                 "INSERT INTO _forge_ops (op_id, table_name, kind, result_json, created_at, payload_fp) VALUES (?,?,?,?,?,?)"
@@ -766,6 +768,7 @@ class UserSqlEngine(
             stmt.bindString(6, payloadFingerprintV2(payloadParts))
             stmt.executeInsert()
             db.execSQL("COMMIT")
+            com.example.data.local.MutationTestCheckpoints.hit("after_commit_before_ack")
             // Retention pruning is post-commit maintenance: a failure here must never
             // be reported as a failed user mutation. Replay protection is bounded to
             // the newest 10,000 operations per project — documented, not indefinite.
@@ -825,6 +828,7 @@ class UserSqlEngine(
      * with different intent solely because the identifier matches.
      */
     fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): String {
+        com.example.data.local.MutationTestCheckpoints.hit("before_pending_persistence")
         return try {
             val db = openWritable()
             ensurePendingTable(db)
@@ -846,6 +850,7 @@ class UserSqlEngine(
             stmt.bindString(4, payloadJson)
             stmt.bindLong(5, System.currentTimeMillis())
             stmt.executeInsert()
+            com.example.data.local.MutationTestCheckpoints.hit("after_pending_persistence")
             "{\"status\":\"persisted\"}"
         } catch (e: Exception) {
             // The write outcome is genuinely uncertain — classify by re-reading.
