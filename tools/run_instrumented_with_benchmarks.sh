@@ -19,5 +19,16 @@ if [ -f "$OUT_CSV" ]; then
   EXPECTED_REVISION="${GITHUB_SHA:-}" bash tools/validate_benchmark_csv.sh "$OUT_CSV" "$MIN_SCENARIOS" || COLLECT_RC=1
   cat "$OUT_CSV"
 fi
+# Round-10 Stage A: permanent test-discovery protection. Applies to FULL-suite runs only —
+# filtered benchmark runs legitimately execute a subset. Detects initialization failures,
+# missing classes, undiscovered methods, inventory reductions and unjustified skips.
+DISCOVERY_RC=0
+case "$GRADLE_ARGS" in
+  *RunnerArguments.class=*) : ;;  # filtered run — inventory check not applicable
+  *)
+    python3 tools/check_test_discovery.py app/build/outputs/androidTest-results tools/test_inventory_baseline.txt || DISCOVERY_RC=$?
+    ;;
+esac
 if [ "$TEST_RC" -ne 0 ]; then exit "$TEST_RC"; fi
+if [ "$DISCOVERY_RC" -ne 0 ]; then exit "$DISCOVERY_RC"; fi
 exit "$COLLECT_RC"
