@@ -179,3 +179,22 @@ not deterministic barriers.
 The evidence hierarchy (intent → activation → completion, positive-evidence restoration)
 is implemented; the 11-case interruption matrix is architecturally covered by the state
 machine but not each case individually automated.
+
+
+## Round 7 honest additions
+
+- **Startup matrix coverage**: the four most critical startup sequences (interrupted
+  activation completion, ambiguous halt, pre-activation unwind, fresh/intentional) are
+  verified end-to-end through the real coordinator. The full 15-case permutation matrix
+  is covered at helper level, not each through full startup — PARTIALLY VERIFIED.
+- **during_acknowledgement_handling** drives the real JavaScript runtime in a WebView;
+  the other eight checkpoints drive the production native sequence directly. All nine
+  verify genuine process termination with independent pid evidence.
+- **Benchmark scenarios**: seven scenarios measured (1k/10k/100k records, 100MB
+  workspace, many-small-files, ten-project-recovery, binary-workspace-content). Legacy
+  backup import, interrupted restoration and insufficient-storage measurements exist as
+  correctness tests but are not yet benchmark-instrumented — PARTIALLY VERIFIED.
+- **Recovery-required UX**: the halt prevents empty replacement and preserves material;
+  the dedicated user-facing recovery screen (guided repair actions) remains future work.
+  The current surface is the explicit startup exception, en/fr-CA messages for editor
+  recovery paths.
