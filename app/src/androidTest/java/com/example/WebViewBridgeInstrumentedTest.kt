@@ -55,7 +55,11 @@ class WebViewBridgeInstrumentedTest {
             onAddRecordV3 = { table, title, tag, status, opId -> engine.addRecordV3Sync(table, title, tag, status, opId).toJson() },
             onToggleStatusV3 = { table, id, opId -> engine.toggleStatusV3Sync(table, id, opId).toJson() },
             onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
-            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() }
+            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() },
+            onPersistPendingOp = { opId, kind, table, payload -> engine.persistPendingOp(opId, kind, table, payload) },
+            onListPendingOps = { engine.listPendingOpsJson() },
+            onFinalizePendingOp = { opId -> engine.finalizePendingOp(opId) },
+            onOpOutcome = { opId -> engine.opOutcomeJson(opId) }
         )
 
     @Test
@@ -192,5 +196,88 @@ class WebViewBridgeInstrumentedTest {
             engine.close()
             context.deleteDatabase("preview_$pid.db")
         }
+    }
+
+    @Test
+    fun pendingOperationReconcilesAcrossWebViewRecreationWithoutDuplication() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.currentTimeMillis() + 1
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        // Fault injection: the mutation commits natively, then the bridge throws —
+        // the exact lost-acknowledgement reproduction from the independent audit.
+        val ackLoss = java.util.concurrent.atomic.AtomicBoolean(true)
+        val base = makeBridge(context, engine, pid)
+        val lossyBridge = com.example.ui.components.OfflineAppJsBridge(
+            projectId = pid,
+            onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
+            onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
+            onToggleStatus = { table, id -> engine.toggleRecordStatusSync(table, id) },
+            onDeleteRecord = { table, id -> engine.deleteRecordByIdSync(table, id) },
+            onClearCompleted = { table -> engine.clearCompletedRecordsSync(table) },
+            onSearchNotes = { _, _ -> "[]" },
+            onListRecordsV2 = { table -> engine.queryTableRecordsResultSync(table) },
+            onAddRecordV3 = { table, title, tag, status, opId ->
+                val r = engine.addRecordV3Sync(table, title, tag, status, opId).toJson()
+                if (ackLoss.get() && !org.json.JSONObject(r).optBoolean("deduplicated", false)) {
+                    val already = org.json.JSONObject(engine.opOutcomeJson(opId)).optBoolean("committed", false)
+                    if (already) throw IllegalStateException("simulated ack loss after commit")
+                }
+                r
+            },
+            onToggleStatusV3 = { table, id, opId -> engine.toggleStatusV3Sync(table, id, opId).toJson() },
+            onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
+            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() },
+            onPersistPendingOp = { opId, kind, table, payload -> engine.persistPendingOp(opId, kind, table, payload) },
+            onListPendingOps = { engine.listPendingOpsJson() },
+            onFinalizePendingOp = { opId -> engine.finalizePendingOp(opId) },
+            onOpOutcome = { opId -> engine.opOutcomeJson(opId) }
+        )
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+
+        // Phase 1: in the first WebView, the user adds a record — commit lands, ack is lost.
+        val phase1 = evaluateInWebView(context, lossyBridge, """
+            $persistenceJs
+            (function() {
+              var out = {};
+              var rt = window.ForgePersistence.createRuntime({ table: "wvr", storageKey: "wvr" });
+              rt.loadRecords();
+              var res = rt.add("Lunch with Sam", "Gentle", "Open");
+              out.error = res.error || null;
+              out.message = res.message || null;
+              out.ok = res.ok === true;
+              return JSON.stringify(out);
+            })();
+        """.trimIndent())
+        assertEquals("lost ack must surface as uncertainty, never false failure", "unconfirmed", phase1.getString("error"))
+        assertTrue(
+            "uncertainty message must be honest about pending verification",
+            phase1.getString("message").contains("pending verification")
+        )
+        // The commit DID land natively.
+        assertTrue(
+            "record must be committed natively despite the lost ack",
+            engine.queryTableRecordsJsonSync("wvr").contains("Lunch with Sam")
+        )
+        ackLoss.set(false)
+
+        // Phase 2: a genuinely independent new WebView — fresh JavaScript context, as after
+        // process death. The pending envelope must reconcile WITHOUT duplicating the record.
+        val phase2 = evaluateInWebView(context, base, """
+            $persistenceJs
+            (function() {
+              var out = {};
+              var rt = window.ForgePersistence.createRuntime({ table: "wvr", storageKey: "wvr" });
+              var rows = rt.loadRecords();
+              out.count = rows.filter(function(r) { return r.title === "Lunch with Sam"; }).length;
+              return JSON.stringify(out);
+            })();
+        """.trimIndent())
+        assertEquals(
+            "reconciliation after recreation must not duplicate the committed record",
+            1, phase2.getInt("count")
+        )
+        // And the envelope must be finalized — nothing outstanding.
+        assertEquals(0, org.json.JSONArray(engine.listPendingOpsJson()).length())
+        engine.close()
     }
 }
