@@ -39,3 +39,17 @@ regression tests written, but the controlling evidence — green emulator execut
 suite on the final revision — is still pending at the time of writing. Several round-10 requirements
 are honestly classified NOT IMPLEMENTED rather than claimed; they remain open work. This report
 will be updated with execution evidence as CI completes.
+
+## Concurrency execution-model investigation (P1-08, documentation)
+
+The audit required an accurate account of why operation B never completed while operation A
+remained parked. Investigation conclusion, verified against the implementation: the WebView
+bridge executes JavaScript evaluation and result delivery FIFO on the Android main thread, and
+JavascriptInterface methods execute on JavaBridge binder threads. Genuine execution overlap of
+synchronous bridge operations is therefore impossible by platform construction — the round-9
+pause-barrier test measures the correct overlap window (native processing in-flight), and the
+observed serialization of completion is the platform's actual behavior, not a test artifact.
+The durable operation ledger, not concurrent execution, is what provides cross-instance
+exactly-once semantics. The remaining concurrency matrix scenarios (interleaving across
+destruction, ordering under rapid submission) are honestly classified as NOT IMPLEMENTED
+in the matrix above rather than inferred.
