@@ -588,18 +588,31 @@ class Phase41FinalCorrectiveInstrumentedTest {
         }
     }
 
+    /**
+     * Round-5 P1-03: benchmark evidence recording is MANDATORY — a recording failure
+     * fails the benchmark itself, because green CI without inspectable measurement
+     * artifacts is exactly the defect this round closes. Every record carries the
+     * build revision and the device configuration so artifacts are independently
+     * interpretable.
+     */
     private fun recordBenchmark(scenario: String, exportM: com.example.data.local.MemoryProfiler.Measurement, restoreM: com.example.data.local.MemoryProfiler.Measurement, extra: String = "") {
-        try {
-            val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
-            val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
-            f.parentFile?.mkdirs()
-            if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,extra\n")
-            f.appendText("$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$extra\n")
-            android.util.Log.i("Benchmark", "recorded $scenario -> ${f.absolutePath} (${f.length()} bytes)")
-        } catch (e: Exception) {
-            // Reporting must never fail the benchmark — but it must never be silent either.
-            android.util.Log.e("Benchmark", "recording failed for $scenario: ${e.message}")
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val ctx = instr.targetContext
+        val revision = instr.arguments.getString("revision") ?: "local"
+        val device = android.os.Build.MODEL.replace(",", ";")
+        val api = android.os.Build.VERSION.SDK_INT
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
+        val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+        val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
+        f.parentFile?.mkdirs()
+        if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra\n")
+        f.appendText("$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$revision,$device,$api,$abi,$heapLimitMb,$extra\n")
+        // Verify the write actually landed — a silent no-op write is not evidence.
+        val verify = f.readText()
+        if (!verify.contains("$scenario,")) {
+            throw IllegalStateException("benchmark evidence for $scenario was not durably recorded")
         }
+        android.util.Log.i("Benchmark", "recorded $scenario -> ${f.absolutePath} (${f.length()} bytes)")
     }
 
     private fun measureTimeMillis(block: () -> Unit): Long {

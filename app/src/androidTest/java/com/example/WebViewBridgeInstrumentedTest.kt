@@ -280,4 +280,147 @@ class WebViewBridgeInstrumentedTest {
         assertEquals(0, org.json.JSONArray(engine.listPendingOpsJson()).length())
         engine.close()
     }
+    // ---------- Round 5 P1-02: AI modification integration workflow ----------
+
+    private fun loadHtmlInWebView(context: android.content.Context, bridge: Any, html: String) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val webView = WebView(context)
+            webView.settings.javaScriptEnabled = true
+            webView.settings.allowFileAccess = true
+            webView.addJavascriptInterface(bridge, "ForgeLocal")
+            webView.loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
+            webViewHolders.add(webView)
+        }
+    }
+
+    private val webViewHolders = java.util.Collections.synchronizedList(mutableListOf<WebView>())
+
+    private fun scrapeDisplays(timeoutSec: Long = 25): org.json.JSONObject {
+        // Poll the live DOM until all three components have rendered content — the
+        // persistence runtime initializes asynchronously inside the executing page.
+        val deadline = System.currentTimeMillis() + timeoutSec * 1000
+        var last: org.json.JSONObject? = null
+        while (System.currentTimeMillis() < deadline) {
+            val latch = CountDownLatch(1)
+            var resultJson: String? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                webViewHolders.lastOrNull()?.evaluateJavascript(
+                    "(function(){try{return JSON.stringify({" +
+                        "expenses:(document.getElementById('expenses-list')||{textContent:''}).textContent," +
+                        "customers:(document.getElementById('customers-list')||{textContent:''}).textContent," +
+                        "tasks:(document.getElementById('tasks-list')||{textContent:''}).textContent" +
+                        "})}catch(e){return JSON.stringify({error:String(e)})}})()"
+                ) { value -> resultJson = value; latch.countDown() }
+            }
+            latch.await(10, TimeUnit.SECONDS)
+            if (resultJson != null && resultJson != "null") {
+                val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
+                val obj = org.json.JSONObject(unwrapped)
+                last = obj
+                val e = obj.optString("expenses"); val c = obj.optString("customers"); val t = obj.optString("tasks")
+                if (e.isNotBlank() && c.isNotBlank() && t.isNotBlank()) return obj
+            }
+            Thread.sleep(400)
+        }
+        return last ?: org.json.JSONObject().put("error", "no dom scrape")
+    }
+
+    /**
+     * Round-5 mandatory integration workflow: three populated datasets, candidate
+     * applied through the PRODUCTION acceptance mechanism (applyModelOutput — the
+     * exact gate the AI editing pipeline uses), the resulting application launched
+     * and its runtime EXECUTED in a real WebView, verifying which records each
+     * component actually displays. Direct database inspection alone is insufficient.
+     */
+    @Test
+    fun aiModificationIntegrationWorkflowVerifiesActualDisplays() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = com.example.data.local.ForgeDatabase.getInstance(context)
+        _ = db
+        val engine = com.example.data.local.UserSqlEngine(context, 950001L)
+        // 1. Three genuinely distinct populated datasets with the mandated content.
+        engine.addRecordV3Sync("expenses", "Lunch — " + "$" + "12.50", "", "Open", "wf-e1")
+        engine.addRecordV3Sync("customers", "Acme Corporation", "", "Open", "wf-c1")
+        engine.addRecordV3Sync("tasks", "File quarterly report", "", "Open", "wf-t1")
+
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        fun appHtml(): String {
+            return "<!DOCTYPE html><html><head></head><body>" +
+                "<div id=" + 34.toChar() + "expenses-list" + 34.toChar() + "></div>" +
+                "<div id=" + 34.toChar() + "customers-list" + 34.toChar() + "></div>" +
+                "<div id=" + 34.toChar() + "tasks-list" + 34.toChar() + "></div>" +
+                "<script>" + persistenceJs + "</script>" +
+                "<script>" +
+                "var expensesRuntime = ForgePersistence.createRuntime({ table: 'expenses', storageKey: 'expenses' });" +
+                "var customersRuntime = ForgePersistence.createRuntime({ table: 'customers', storageKey: 'customers' });" +
+                "var tasksRuntime = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks' });" +
+                "function renderAll(){" +
+                "  expensesRuntime.list().then(function(rs){document.getElementById('expenses-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
+                "  customersRuntime.list().then(function(rs){document.getElementById('customers-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
+                "  tasksRuntime.list().then(function(rs){document.getElementById('tasks-list').textContent=rs.map(function(r){return r.title}).join('|')});" +
+                "}" +
+                "renderAll();setInterval(renderAll,500);" +
+                "</script></body></html>"
+        }
+        val base = appHtml()
+
+        val bridge = makeBridge(context, engine, 950001L)
+
+        // 2. Positive control: launch the unmodified application, execute its runtime,
+        //    verify each component displays ITS OWN dataset.
+        webViewHolders.clear()
+        loadHtmlInWebView(context, bridge, base)
+        val baseDisplays = scrapeDisplays()
+        assertTrue(
+            "expenses component must display the expense record, got: " + baseDisplays.toString(),
+            baseDisplays.optString("expenses").contains("Lunch")
+        )
+        assertTrue(
+            "customers component must display the customer record, got: " + baseDisplays.toString(),
+            baseDisplays.optString("customers").contains("Acme Corporation")
+        )
+        assertTrue(
+            "tasks component must display the task record, got: " + baseDisplays.toString(),
+            baseDisplays.optString("tasks").contains("File quarterly report")
+        )
+        // No component may display another dataset's records.
+        assertFalse(baseDisplays.optString("expenses").contains("Acme"))
+        assertFalse(baseDisplays.optString("customers").contains("Lunch"))
+        assertFalse(baseDisplays.optString("tasks").contains("Acme"))
+
+        // 3. Position-preserving reassignment attack through the PRODUCTION acceptance
+        //    mechanism — the candidate must be rejected, so no resulting application exists.
+        val attackDoc = base.replace("expensesRuntime", "alphaRuntime").replace("customersRuntime", "expensesRuntime")
+        val attackOutput = "```html\n" + attackDoc + "\n```"
+        val attackResult = com.example.engine.IncrementalAiEditor.applyModelOutput(base, attackOutput)
+        assertNull(
+            "position-preserving reassignment MUST be rejected by the production acceptance mechanism",
+            attackResult
+        )
+
+        // 4. Complete dataset-exchange attack — likewise rejected.
+        val exchanged = base
+            .replace("{ table: 'expenses', storageKey: 'expenses' }", "{ table: 'customers', storageKey: 'customers' }")
+        val exchangeResult = com.example.engine.IncrementalAiEditor.applyModelOutput(base, "```html\n" + exchanged + "\n```")
+        assertNull("dataset exchange MUST be rejected by the production acceptance mechanism", exchangeResult)
+
+        // 5. Legitimate visual edit IS accepted — apply it, launch the resulting
+        //    application, execute its runtime, verify displays remain correct.
+        val visualEdit = base.replace("<body>", "<body class=" + 34.toChar() + "theme-calm" + 34.toChar() + ">")
+        val accepted = com.example.engine.IncrementalAiEditor.applyModelOutput(base, "```html\n" + visualEdit + "\n```")
+        assertNotNull("legitimate visual edit must be accepted", accepted)
+        webViewHolders.clear()
+        loadHtmlInWebView(context, bridge, accepted!!.html)
+        val editedDisplays = scrapeDisplays()
+        assertTrue(
+            "after legitimate edit, expenses component still displays expense data: " + editedDisplays.toString(),
+            editedDisplays.optString("expenses").contains("Lunch")
+        )
+        assertTrue(editedDisplays.optString("customers").contains("Acme Corporation"))
+        assertTrue(editedDisplays.optString("tasks").contains("File quarterly report"))
+        assertFalse(editedDisplays.optString("expenses").contains("Acme"))
+        assertFalse(editedDisplays.optString("customers").contains("Lunch"))
+        engine.close()
+    }
 }
+

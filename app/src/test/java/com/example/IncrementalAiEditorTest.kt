@@ -511,4 +511,41 @@ class IncrementalAiEditorStorageContractTest {
         )
         assertTrue(IncrementalAiEditor.stripJsComments(withUrl).contains("http://example.com//not-a-comment"))
     }
+    @Test
+    fun positionPreservingReassignmentOfNamedComponentIsRejected() {
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script src="forge_persistence.js"></script>
+            <script>
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            var customersRuntime = ForgePersistence.createRuntime({ table: "customers", storageKey: "customers" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        // The audit's rejection2 construction: positions preserved, but the name
+        // expensesRuntime now holds the CUSTOMERS binding — mutations through the
+        // expenses UI would silently write into the customers dataset.
+        val reassigned = base.replace("expensesRuntime", "alphaRuntime").replace("customersRuntime", "expensesRuntime")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, reassigned)
+        org.junit.Assert.assertNotNull(
+            "a named component persisting across the edit with a changed storage binding must be rejected",
+            verdict
+        )
+    }
+
+    @Test
+    fun consistentRenameOfAllReferencesRemainsAccepted() {
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script src="forge_persistence.js"></script>
+            <script>
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        val renamed = base.replace("expensesRuntime", "expenseTracker")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, renamed)
+        org.junit.Assert.assertNull("consistent rename must be accepted: $verdict", verdict)
+    }
 }
+

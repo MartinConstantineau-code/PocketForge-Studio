@@ -64,6 +64,7 @@ object LegacyDatabaseMigration {
         NEVER_STARTED,
         IN_PROGRESS,
         DESTINATION_VALIDATED,
+        ACTIVATION_INTENT,
         ACTIVATION_COMPLETED,
         COMPLETION_EVIDENCE_PENDING,
         RETENTION_CLEANUP_COMPLETED
@@ -109,6 +110,41 @@ object LegacyDatabaseMigration {
             MigrationState.RETENTION_CLEANUP_COMPLETED -> true
             else -> false
         }
+    }
+
+    /**
+     * Round-5 P0-04: restoration authorization requires POSITIVE evidence that the
+     * irreversible activation never began — never the mere absence of completion
+     * evidence. Returns one of:
+     *  - PRE_ACTIVATION: state proves activation never started — plaintext restore safe
+     *  - ACTIVATED: completion evidence exists — restore would resurrect deleted data
+     *  - AMBIGUOUS: evidence missing, incomplete or corrupted — never silently restore
+     *  - EVIDENCE_FAILURE: durable evidence could not be written or read at all
+     */
+    enum class RestorationEvidence { PRE_ACTIVATION, ACTIVATED, AMBIGUOUS, EVIDENCE_FAILURE }
+
+    fun restorationEvidence(dbFile: File, dbName: String): RestorationEvidence {
+        val stateFilePresent = stateFile(dbFile, dbName).isFile
+        val state = readMigrationState(dbFile, dbName)
+        if (stateFilePresent && state == null) return RestorationEvidence.AMBIGUOUS // corrupted evidence
+        return when (state) {
+            null -> {
+                // No state machine evidence at all. Legacy completion marker still
+                // proves activation; its absence is ambiguous rather than authorizing,
+                // because a process death between activation and the first durable
+                // write is exactly the window this evidence hierarchy exists for.
+                if (File(dbFile.parentFile, dbName + MARKER_SUFFIX).isFile) RestorationEvidence.ACTIVATED
+                else RestorationEvidence.AMBIGUOUS
+            }
+            MigrationState.NEVER_STARTED,
+            MigrationState.IN_PROGRESS,
+            MigrationState.DESTINATION_VALIDATED -> RestorationEvidence.PRE_ACTIVATION
+            MigrationState.ACTIVATION_INTENT -> RestorationEvidence.AMBIGUOUS
+            MigrationState.ACTIVATION_COMPLETED,
+            MigrationState.COMPLETION_EVIDENCE_PENDING,
+            MigrationState.RETENTION_CLEANUP_COMPLETED -> RestorationEvidence.ACTIVATED
+        }
+    }
     }
 
     @Synchronized
@@ -187,13 +223,24 @@ object LegacyDatabaseMigration {
         // intentional deletion or post-migration data loss — restoring the plaintext
         // backup here would resurrect state the user deliberately removed, including
         // deleted projects, and re-expose plaintext indefinitely.
-        if (!dbFile.exists() && backup.isFile && !migrationCompletionEvidence(dbFile, dbName)) {
-            // Crash after the original was moved aside but before activation: restore.
-            // Completion evidence — the marker OR the durable state machine — bars this
-            // path: a missing live database after proven activation means intentional
-            // deletion or later data loss, and restoring the plaintext backup would
-            // resurrect obsolete information (P0-06).
-            backup.copyTo(dbFile, overwrite = true)
+        if (!dbFile.exists() && backup.isFile) {
+            // Round-5 P0-04: restoration requires POSITIVE proof the irreversible
+            // activation never began. Absence of completion evidence alone is NEVER
+            // sufficient — it is exactly the signature of a process death inside the
+            // evidence-writing window, and restoring there would resurrect state that
+            // activation already superseded (or that a user deliberately deleted).
+            when (restorationEvidence(dbFile, dbName)) {
+                RestorationEvidence.PRE_ACTIVATION -> backup.copyTo(dbFile, overwrite = true)
+                RestorationEvidence.ACTIVATED,
+                RestorationEvidence.AMBIGUOUS,
+                RestorationEvidence.EVIDENCE_FAILURE -> {
+                    // Do not restore. The live database is missing while evidence is
+                    // ambiguous or proves activation — silently restoring plaintext
+                    // could resurrect deliberately deleted data. Surface as an explicit
+                    // operational condition instead of silent resurrection.
+                    persistMigrationState(dbFile, dbName, MigrationState.COMPLETION_EVIDENCE_PENDING)
+                }
+            }
         }
         if (temp.exists()) temp.delete()
         if (!dbFile.isFile) return MigrationReport(migrated = false, tablesCopied = 0, rowsCopied = 0, backupPath = null)
@@ -239,7 +286,19 @@ object LegacyDatabaseMigration {
             }
 
             // 5. Activate atomically: original aside (backup already exists), encrypted in place.
-            persistMigrationState(dbFile, dbName, MigrationState.DESTINATION_VALIDATED)
+            // Round-5 P0-04: the predecessor evidence must be durable BEFORE the
+            // irreversible transition, and its write result must be verified — an
+            // ignored failure would leave the post-activation ambiguity this state
+            // machine exists to prevent. If intent evidence cannot be persisted,
+            // abort before anything irreversible: the original is untouched.
+            val validatedWritten = persistMigrationState(dbFile, dbName, MigrationState.DESTINATION_VALIDATED)
+            if (!validatedWritten) {
+                throw IllegalStateException("Migration evidence could not be persisted — activation aborted before any irreversible step. Original unchanged.")
+            }
+            val intentWritten = persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_INTENT)
+            if (!intentWritten) {
+                throw IllegalStateException("Activation-intent evidence could not be persisted — activation aborted. Original unchanged.")
+            }
             val originalAside = File(dbFile.parentFile, "$dbName.migrated-plaintext")
             originalAside.delete()
             if (!dbFile.renameTo(originalAside)) {
@@ -253,9 +312,9 @@ object LegacyDatabaseMigration {
             // Durable state BEFORE the completion marker: activation is the irreversible
             // transition, so its evidence must exist even if the process dies before the
             // marker write or the marker write itself fails.
-            persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
+            val activationRecorded = persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
             val stamped = stampMigrationCompleted(dbFile, dbName)
-            if (!stamped) {
+            if (!stamped || !activationRecorded) {
                 // Explicit operational condition, never silence: completion evidence is
                 // pending and the resurrection guard must rely on the state machine.
                 persistMigrationState(dbFile, dbName, MigrationState.COMPLETION_EVIDENCE_PENDING)

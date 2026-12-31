@@ -35,6 +35,8 @@ import com.example.engine.UiBlock
 import com.example.engine.UiBlockType
 import com.example.engine.VectorRagEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
@@ -594,8 +596,13 @@ class ForgeRepository(
         }
     }
 
-    suspend fun listWorkspaceFiles(projectId: Long): List<WorkspaceFileNode> =
-        fileManager.listProjectFiles(projectId)
+    /** Test-only suspension boundary invoked inside real file-list retrieval (round 5, P0-03). */
+    var workspaceListTestHook: (suspend () -> Unit)? = null
+
+    suspend fun listWorkspaceFiles(projectId: Long): List<WorkspaceFileNode> {
+        workspaceListTestHook?.invoke()
+        return fileManager.listProjectFiles(projectId)
+    }
 
     suspend fun readWorkspaceFile(projectId: Long, relativePath: String): String =
         fileManager.readSingleFile(projectId, relativePath)
@@ -965,9 +972,18 @@ class ForgeRepository(
                     // Activation is the atomic commit point of the restoration lifecycle:
                     // the row becomes visible exactly once, and the restored counter
                     // increments only after that commit is durable.
-                    db.projectDao().updateRestoreState(newId!!, "active")
-                    activated = true
-                    restored++
+                    // Atomic compare-and-set activation (round-5 P1-01): a concurrent
+                    // rollback's conditional deletion and this activation are serialized
+                    // by the database — exactly one can win. If activation affects no row,
+                    // the rollback already removed it and restoration must fail honestly.
+                    restorationMutex(newId!!).withLock {
+                        val activatedRows = db.projectDao().activateIfNotActive(newId!!)
+                        if (activatedRows == 0) {
+                            throw java.io.IOException("Activation lost the race with rollback — restoration incomplete, project not visible")
+                        }
+                        activated = true
+                        restored++
+                    }
                     maybeInjectFault("after_activation")
                     restoreJournal.finish(newId!!)
                     maybeInjectFault("during_cleanup")
@@ -1077,7 +1093,20 @@ class ForgeRepository(
      * artifacts are confirmed gone, so an interrupted or failed rollback remains
      * discoverable and converges on later attempts. Never touches an activated row.
      */
-    suspend fun rollbackRestoredProject(id: Long): Boolean {
+    /** Per-project mutual exclusion for the activation/rollback race (round-5 P1-01).
+     *  Atomic conditional database statements guarantee exactly one winner at the row
+     *  level; this mutex extends the exclusion across the multi-step file deletions so
+     *  activation can never commit into a half-deleted workspace. */
+    private val restorationMutexes = java.util.concurrent.ConcurrentHashMap<Long, Mutex>()
+    private fun restorationMutex(id: Long) = restorationMutexes.getOrPut(id) { Mutex() }
+
+    suspend fun rollbackRestoredProject(id: Long): Boolean = restorationMutex(id).let { rollbackMutex ->
+        rollbackMutex.withLock {
+            rollbackRestoredProjectLocked(id)
+        }
+    }
+
+    private suspend fun rollbackRestoredProjectLocked(id: Long): Boolean {
         // P1-01: eligibility validation BEFORE any destructive step. A stale journal or
         // cleanup-ledger record referencing an ACTIVATED project must never delete its
         // workspace, drafts or database — previously the destructive steps ran before the
@@ -1131,11 +1160,14 @@ class ForgeRepository(
             if (cleanupLedger.faultInjection == "db_row" || restoreFaultInjection == "during_rollback") {
                 throw java.io.IOException("injected cleanup fault at db_row")
             }
-            val row = db.projectDao().getById(id)
-            if (row != null && row.restoreState != "active") {
-                db.projectDao().deleteById(id)
+            // Atomic conditional deletion (round-5 P1-01): the eligibility check and
+            // the deletion are a single database-serialized statement — no activation
+            // can slip between them regardless of ordering or timing.
+            val beforeRow = db.projectDao().getById(id)
+            if (beforeRow != null) {
+                db.projectDao().deleteByIdIfNotActive(id)
             }
-            if (db.projectDao().getById(id) != null && row?.restoreState != "active") complete = false
+            if (db.projectDao().getById(id) != null && beforeRow?.restoreState != "active") complete = false
         } catch (_: Exception) { complete = false }
         if (!complete) return false
         // 5. journal entry released last: journal + ledger together are the recovery

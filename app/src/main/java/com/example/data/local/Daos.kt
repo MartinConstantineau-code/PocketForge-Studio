@@ -42,6 +42,22 @@ interface ProjectDao {
     @Query("UPDATE app_projects SET restoreState = :state WHERE id = :id")
     suspend fun updateRestoreState(id: Long, state: String)
 
+    /**
+     * Atomic compare-and-set activation (round-5 P1-01): succeeds only while the row
+     * is still in a pre-activation state. The database serializes this against any
+     * concurrent conditional deletion, so activation and rollback can never both win.
+     */
+    @Query("UPDATE app_projects SET restoreState = 'active' WHERE id = :id AND restoreState != 'active'")
+    suspend fun activateIfNotActive(id: Long): Int
+
+    /**
+     * Atomic conditional deletion: removes the row only while it is NOT activated.
+     * Returns the number of rows deleted — 0 means activation won the race and the
+     * rollback must not consider the row removed.
+     */
+    @Query("DELETE FROM app_projects WHERE id = :id AND restoreState != 'active'")
+    suspend fun deleteByIdIfNotActive(id: Long): Int
+
     @Query("SELECT id FROM app_projects WHERE restoreState != 'active'")
     suspend fun idsWithIncompleteRestore(): List<Long>
 }

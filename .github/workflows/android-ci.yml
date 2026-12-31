@@ -109,8 +109,11 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon
-            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results.csv || echo "no benchmark csv" > benchmark-results.csv
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
+            # Round-5 P1-03: benchmark evidence collection is mandatory — no placeholder
+            # artifacts, no tolerated absence. A collection failure fails this job.
+            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results.csv
+            bash tools/validate_benchmark_csv.sh benchmark-results.csv 3
             cat benchmark-results.csv
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
@@ -149,9 +152,10 @@ jobs:
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement
-            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results-constrained.csv || true
-            cat benchmark-results-constrained.csv || true
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement -Pandroid.testInstrumentationRunnerArguments.revision=$GITHUB_SHA
+            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results-constrained.csv
+            bash tools/validate_benchmark_csv.sh benchmark-results-constrained.csv 1
+            cat benchmark-results-constrained.csv
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()

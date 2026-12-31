@@ -326,6 +326,22 @@ object IncrementalAiEditor {
             }
             val existingRoles = dedupe(existingTyped)
             val candidateRoles = dedupe(candidateTyped)
+            // Round-5 semantic identity: a component NAME that persists across the edit
+            // is a durable identity — positional equivalence must never override it.
+            // If the same variable name exists in both versions bound to DIFFERENT
+            // storage, mutations through that component's UI would silently write into
+            // the wrong dataset. This is reassignment, not renaming: a legitimate
+            // rename retires the old name entirely.
+            val existingByName = existingRoles.filter { it.component != null }
+                .groupBy({ it.component!! }, { it.pair })
+            val candidateByName = candidateRoles.filter { it.component != null }
+                .groupBy({ it.component!! }, { it.pair })
+            for ((name, existingPairs) in existingByName) {
+                val candidatePairsForName = candidateByName[name] ?: continue
+                if (candidatePairsForName.toSet() != existingPairs.toSet()) {
+                    return "storage role reassignment suspected: component '$name' reassigned to different storage across the edit — semantic identity conflict"
+                }
+            }
             // Pairs shared by multiple components in the EXISTING document already route
             // all those components to the same underlying data — identity is meaningless
             // for them, so any surviving binding of that pair preserves every relationship.
@@ -335,6 +351,11 @@ object IncrementalAiEditor {
                     candidateRoles.none { it.pair == existing.pair }
                 } else {
                     candidateRoles.none { cand ->
+                        // Pair equality means the same underlying data — positional
+                        // equivalence can never misroute records. Semantic identity
+                        // conflicts are caught by the shared-name reassignment check
+                        // above (round 5, P1-02): a persisting name with a changed
+                        // binding is hard-rejected before this matching ever runs.
                         cand.pair == existing.pair &&
                             (cand.component != null && cand.component == existing.component ||
                                 cand.instanceIndex == existing.instanceIndex)

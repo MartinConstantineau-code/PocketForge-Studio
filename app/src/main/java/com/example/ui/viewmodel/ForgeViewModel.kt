@@ -1205,6 +1205,15 @@ class ForgeViewModel(
                 )
             }
             val files = repository.listWorkspaceFiles(projectId)
+            // Post-suspension revalidation (P0-03 round 5): the file-list retrieval
+            // suspended — a project switch, file switch or editor closure in the
+            // meantime must not receive this superseded completion's file list,
+            // preview content, html ownership or status notification.
+            if (saveSession != editorSessionCounter) return@launch
+            val stillCurrent = _runtime.value
+            if (stillCurrent.editorOwnerProjectId != projectId ||
+                stillCurrent.selectedFilePath != relativePath ||
+                stillCurrent.selectedProjectId != projectId) return@launch
             val isHtml = relativePath == "app/index.html"
             _runtime.update {
                 it.copy(
