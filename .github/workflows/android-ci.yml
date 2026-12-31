@@ -140,6 +140,7 @@ jobs:
           api-level: 34
           arch: x86_64
           ram-size: 1536M
+          emulator-port: 5556
           emulator-boot-timeout: 1200
           emulator-options: -no-snapshot -no-boot-anim
           disable-animations: true
