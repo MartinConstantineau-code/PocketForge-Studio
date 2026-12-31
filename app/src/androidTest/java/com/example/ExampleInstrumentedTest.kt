@@ -131,8 +131,10 @@ class ExampleInstrumentedTest {
       org.junit.Assert.assertEquals(1, parsed.entries.size)
       org.junit.Assert.assertTrue(parsed.checksumErrors.isEmpty())
       // blueprint round-trips byte-identically
+      // v3 parse is file-backed by design: content is read through workspaceFileContent(),
+      // not the legacy in-memory map.
       org.junit.Assert.assertEquals(originalProject.blueprintJson, parsed.entries[0].blueprintJson)
-      org.junit.Assert.assertEquals("// user written dart", parsed.entries[0].files["lib/custom.dart"])
+      org.junit.Assert.assertEquals("// user written dart", parsed.entries[0].workspaceFileContent("lib/custom.dart"))
       repo.deleteProject(pid)
     }
   }

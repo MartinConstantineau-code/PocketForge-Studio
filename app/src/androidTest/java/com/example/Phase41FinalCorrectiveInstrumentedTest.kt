@@ -463,7 +463,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
                     " rawInv=" + entry.recordInventoryJson?.take(300) + " entries=" + parsed.entries.size + ")",
                 100L, declared
             )
-            assertNotNull("records payload must exist", entry.recordsJson)
+            assertNotNull("records payload must exist", entry.recordsJson ?: entry.recordsJsonFile?.readText())
             repo.deleteProject(pid)
         }
     }

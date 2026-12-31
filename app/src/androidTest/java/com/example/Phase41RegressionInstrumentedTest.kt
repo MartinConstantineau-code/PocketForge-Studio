@@ -39,7 +39,7 @@ class Phase41RegressionInstrumentedTest {
             val mgr = com.example.data.local.PortableBackupManager(context)
             val parsed = mgr.parseBackup("matrix-pw".toCharArray(), bytes)
             val entry = parsed.entries.first { it.name == "BigData" }
-            assertNotNull("v2 records.json must exist", entry.recordsJson)
+            assertNotNull("v2 records.json must exist", entry.recordsJson ?: entry.recordsJsonFile?.readText())
             val inv = org.json.JSONArray(entry.recordInventoryJson)
             var declared = 0L
             for (i in 0 until inv.length()) {
@@ -137,7 +137,7 @@ class Phase41RegressionInstrumentedTest {
             val mgr = com.example.data.local.PortableBackupManager(context)
             val parsed = mgr.parseBackup("pw".toCharArray(), bytes)
             val entry = parsed.entries.first { it.name == "EmptyProj" }
-            assertNotNull("records.json exists even with zero rows", entry.recordsJson)
+            assertNotNull("records.json exists even with zero rows", entry.recordsJson ?: entry.recordsJsonFile?.readText())
             repo.deleteProject(pid)
         }
     }
@@ -549,7 +549,7 @@ class Phase41EndToEndInstrumentedTest {
         adversarialFiles.forEach { (path, content) ->
             assertEquals("user file $path survives verbatim", content, restored.workspaceFileContent(path))
         }
-        assertEquals("database payload intact", "{\"tables\":[]}", restored.recordsJson)
+        assertEquals("database payload intact", "{\"tables\":[]}", restored.recordsJson ?: restored.recordsJsonFile?.readText())
         assertEquals("inventory intact", "[]", restored.recordInventoryJson)
         passphrase.fill('\u0000')
     }
