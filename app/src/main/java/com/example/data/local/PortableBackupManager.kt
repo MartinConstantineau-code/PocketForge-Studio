@@ -65,7 +65,11 @@ class PortableBackupManager(private val context: Context) {
         // in the extraction staging area; restoration streams them from there.
         val recordsJsonFile: java.io.File? = null,
         val workspaceFilesDir: java.io.File? = null,
-        val workspaceFilePaths: List<String> = emptyList()
+        val workspaceFilePaths: List<String> = emptyList(),
+        // P1-02: durable proposal destination metadata travels with the backup as an
+        // explicit typed payload — filenames alone are ambiguous (a legitimate original
+        // filename may itself end in .generated-N).
+        val proposalIntentsJson: String? = null
     ) {
         /** Workspace file content regardless of backing (memory map or extraction staging). */
         fun workspaceFileContent(path: String): String? =
@@ -296,6 +300,9 @@ class PortableBackupManager(private val context: Context) {
                         put("targetStack", entry.targetStack)
                     }.toString(2)
                     addBytes("project_metadata", "$base/meta/project.json", projectJson.toByteArray(), null, true)
+                    if (entry.proposalIntentsJson != null) {
+                        addBytes("proposal_intents", "$base/meta/proposal-intents.json", entry.proposalIntentsJson.toByteArray(), null, false)
+                    }
                     if (entry.workspaceRoot != null) {
                         // Streamed workspace: enumerate on disk, copy in 64 KiB chunks,
                         // hash while writing. Peak memory per file is one chunk.
@@ -507,6 +514,7 @@ class PortableBackupManager(private val context: Context) {
                 continue
             }
             var projectJson: JSONObject? = null
+            var proposalIntents: String? = null
             var recordsJsonFile: File? = null
             var inventoryJson: String? = null
             val workspacePaths = mutableListOf<String>()
@@ -556,6 +564,7 @@ class PortableBackupManager(private val context: Context) {
                     }
                     "database_records" -> recordsJsonFile = dataFile
                     "database_inventory" -> inventoryJson = dataFile.readText()
+                    "proposal_intents" -> proposalIntents = dataFile.readText()
                 }
             }
             if (projectJson == null) {
@@ -572,7 +581,8 @@ class PortableBackupManager(private val context: Context) {
                     recordInventoryJson = inventoryJson,
                     recordsJsonFile = recordsJsonFile,
                     workspaceFilesDir = if (workspacePaths.isNotEmpty()) workspaceRoot else null,
-                    workspaceFilePaths = workspacePaths
+                    workspaceFilePaths = workspacePaths,
+                    proposalIntentsJson = proposalIntents
                 )
             )
         }

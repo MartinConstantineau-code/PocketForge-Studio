@@ -61,4 +61,9 @@
     <string name="editor_discard">Abandonner</string>
     <string name="op_unconfirmed_message">Nous n’avons pas pu confirmer si vos changements ont été enregistrés. Votre opération est en attente de vérification.</string>
     <string name="restore_cleanup_pending_message">La restauration est terminée, mais le nettoyage d’une restauration est incomplet. Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
+    <string name="restore_result_restored_count">%1$d application(s) restaurée(s).</string>
+    <string name="restore_result_failed_detail">Échec de la restauration : %1$s</string>
+    <string name="restore_result_skipped_detail">Certaines entrées ont été ignorées : %1$s</string>
+    <string name="restore_result_cleanup_pending_detail">Le nettoyage d’une restauration est incomplet (%1$d avertissement(s)). Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
+    <string name="restore_result_empty">0 application restaurée — la sauvegarde ne contenait aucun projet restaurable.</string>
 </resources>

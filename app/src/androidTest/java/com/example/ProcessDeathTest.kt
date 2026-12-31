@@ -1,0 +1,185 @@
+package com.example
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Genuine process-termination recovery verification (P0-03).
+ *
+ * These two phases execute in SEPARATE instrumentation invocations with an
+ * externally orchestrated `am force-stop` between them — driven by
+ * tools/process_death_test.sh on the host, which also verifies the application
+ * process identifier changes. The test controller (the host shell) survives the
+ * termination of the application under test.
+ *
+ * Phase 1 (setupLeavesVerifiablePendingOperation): a mutation commits natively
+ * while its acknowledgement is interrupted; the durable pending envelope remains
+ * outstanding. Only the PROJECT id is passed to phase 2 through a fixture file —
+ * the operation identity is NEVER manually provided; phase 2 recovers it from
+ * actual persisted application state (the _forge_pending ledger).
+ *
+ * Phase 2 (verifyRecoveryAfterProcessDeath): in the new process, the runtime is
+ * recreated through the production WebView pathway; reconciliation must settle
+ * the envelope without duplicating the committed record.
+ */
+@RunWith(AndroidJUnit4::class)
+@org.junit.FixMethodOrder(org.junit.runners.MethodSorters.NAME_ASCENDING)
+class ProcessDeathTest {
+
+    private val projectName = "ProcessDeathProject"
+    private val recordTitle = "ProcessDeathRecord-committed-before-kill"
+
+    private fun fixtureFile() =
+        java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "pd-test-state.json")
+
+    private fun evaluateInWebView(context: android.content.Context, bridge: Any, script: String, timeoutSec: Long = 30): org.json.JSONObject {
+        val latch = CountDownLatch(1)
+        var resultJson: String? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val webView = android.webkit.WebView(context)
+            webView.settings.javaScriptEnabled = true
+            webView.addJavascriptInterface(bridge, "ForgeLocal")
+            webView.evaluateJavascript(script) { value ->
+                resultJson = value
+                latch.countDown()
+            }
+        }
+        assertTrue("WebView evaluation timed out", latch.await(timeoutSec, TimeUnit.SECONDS))
+        assertNotNull("WebView returned no result", resultJson)
+        val unwrapped = org.json.JSONArray("[" + resultJson + "]").getString(0)
+        return org.json.JSONObject(unwrapped)
+    }
+
+    private fun fullBridge(
+        engine: com.example.data.local.UserSqlEngine,
+        pid: Long,
+        loseAckAfterCommit: Boolean
+    ): com.example.ui.components.OfflineAppJsBridge {
+        val ackLoss = java.util.concurrent.atomic.AtomicBoolean(loseAckAfterCommit)
+        return com.example.ui.components.OfflineAppJsBridge(
+            projectId = pid,
+            onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
+            onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
+            onToggleStatus = { table, id -> engine.toggleRecordStatusSync(table, id) },
+            onDeleteRecord = { table, id -> engine.deleteRecordByIdSync(table, id) },
+            onClearCompleted = { table -> engine.clearCompletedRecordsSync(table) },
+            onSearchNotes = { _, _ -> "[]" },
+            onListRecordsV2 = { table -> engine.queryTableRecordsResultSync(table) },
+            onAddRecordResult = { table, title, tag, status -> engine.insertAppRecordResultSync(table, title, tag, status).toJson() },
+            onToggleStatusResult = { table, id -> engine.toggleRecordStatusResultSync(table, id).toJson() },
+            onDeleteRecordResult = { table, id -> engine.deleteRecordResultSync(table, id).toJson() },
+            onClearCompletedResult = { table -> engine.clearCompletedResultSync(table).toJson() },
+            onAddRecordV3 = { table, title, tag, status, opId ->
+                val r = engine.addRecordV3Sync(table, title, tag, status, opId).toJson()
+                if (ackLoss.get()) {
+                    val committed = org.json.JSONObject(engine.opOutcomeJson(opId)).optBoolean("committed", false)
+                    val dedup = org.json.JSONObject(r).optBoolean("deduplicated", false)
+                    if (committed && !dedup) throw IllegalStateException("simulated ack loss after commit")
+                }
+                r
+            },
+            onToggleStatusV3 = { table, id, opId -> engine.toggleStatusV3Sync(table, id, opId).toJson() },
+            onDeleteRecordV3 = { table, id, opId -> engine.deleteRecordV3Sync(table, id, opId).toJson() },
+            onClearCompletedV3 = { table, opId -> engine.clearCompletedV3Sync(table, opId).toJson() },
+            onPersistPendingOp = { opId, kind, table, payload -> engine.persistPendingOp(opId, kind, table, payload) },
+            onListPendingOps = { engine.listPendingOpsJson() },
+            onFinalizePendingOp = { opId -> engine.finalizePendingOp(opId) },
+            onOpOutcome = { opId -> engine.opOutcomeJson(opId) }
+        )
+    }
+
+    @Test
+    fun setupLeavesVerifiablePendingOperation() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().filter { it.name == projectName }.forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject(projectName, "process death test", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            // The preview engine writes to the same durable database the recreated
+            // runtime will use after process death.
+            val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+            val bridge = fullBridge(engine, pid, loseAckAfterCommit = true)
+            val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+            val result = evaluateInWebView(context, bridge, """
+                $persistenceJs
+                (function() {
+                  var rt = window.ForgePersistence.createRuntime({ table: "pd", storageKey: "pd" });
+                  rt.loadRecords();
+                  var res = rt.add("$recordTitle", "Gentle", "Open");
+                  return JSON.stringify({ error: res.error || null, ok: res.ok === true });
+                })();
+            """.trimIndent())
+            assertEquals("ack loss must surface uncertainty", "unconfirmed", result.getString("error"))
+            // The mutation committed natively even though the ack was interrupted.
+            assertTrue(
+                "record must be committed before the process dies",
+                engine.queryTableRecordsJsonSync("pd").contains(recordTitle)
+            )
+            // The recovery envelope is durably outstanding.
+            val pending = org.json.JSONArray(engine.listPendingOpsJson())
+            assertEquals("exactly one pending envelope must survive", 1, pending.length())
+            engine.close()
+            // Fixture for phase 2: project identity ONLY — never the operation identity.
+            fixtureFile().writeText(org.json.JSONObject().apply { put("projectId", pid) }.toString())
+        }
+    }
+
+    @Test
+    fun verifyRecoveryAfterProcessDeath() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        org.junit.Assume.assumeTrue(
+            "phase-1 fixture missing — orchestrated by process_death_test.sh or run after setup method",
+            fixtureFile().isFile
+        )
+        val pid = org.json.JSONObject(fixtureFile().readText()).getLong("projectId")
+        // A fresh engine in the NEW process: everything in memory died with the old one.
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+
+        // The original pending operation identity is recovered from ACTUAL PERSISTED
+        // APPLICATION STATE — never manually provided to the recovery pathway.
+        val pendingBefore = org.json.JSONArray(engine.listPendingOpsJson())
+        assertEquals(
+            "the pending envelope must survive genuine process death",
+            1, pendingBefore.length()
+        )
+        val recoveredOpId = pendingBefore.getJSONObject(0).getString("opId")
+        assertTrue(recoveredOpId.isNotBlank())
+
+        // Recreate the runtime through the production WebView pathway with a healthy bridge.
+        val bridge = fullBridge(engine, pid, loseAckAfterCommit = false)
+        val persistenceJs = context.assets.open("forge/forge_persistence.js").bufferedReader().readText()
+        evaluateInWebView(context, bridge, """
+            $persistenceJs
+            (function() {
+              var rt = window.ForgePersistence.createRuntime({ table: "pd", storageKey: "pd" });
+              rt.loadRecords();
+              return JSON.stringify({ loaded: true });
+            })();
+        """.trimIndent())
+
+        // After process death and recreation: exactly one record, envelope settled.
+        val rows = engine.queryTableRecordsJsonSync("pd")
+        val occurrences = rows.split(recordTitle).size - 1
+        assertEquals("committed record must survive exactly once — never duplicated", 1, occurrences)
+        val pendingAfter = org.json.JSONArray(engine.listPendingOpsJson())
+        assertEquals("reconciliation must settle the recovered envelope", 0, pendingAfter.length())
+        engine.close()
+
+        // Cleanup through the production deletion pathway.
+        val container = com.example.di.AppContainer(context)
+        kotlinx.coroutines.runBlocking {
+            container.repository.projects.first().filter { it.name == projectName }.forEach {
+                container.repository.deleteProject(it.id)
+            }
+        }
+        fixtureFile().delete()
+    }
+}

@@ -1327,19 +1327,25 @@ class ForgeViewModel(
             // remains pending is never reported as ordinary complete success.
             // Pending cleanup is discoverable — it retries automatically on every
             // application start and is reported until it converges.
-            postStatus(
-                when {
-                    report.errors.isNotEmpty() && report.restoredProjects == 0 ->
-                        "Restore failed: ${report.errors.first()}"
-                    report.errors.isNotEmpty() ->
-                        "Restored ${report.restoredProjects} app(s); some entries were skipped: ${report.errors.first()}"
-                    report.cleanupWarnings.isNotEmpty() ->
-                        "Restored ${report.restoredProjects} app(s), but cleanup of one restoration is incomplete " +
-                            "(${report.cleanupWarnings.size} warning(s)). No data is at risk — leftover recovery files " +
-                            "are cleaned up automatically on the next app start. If this message persists, contact support."
-                    else -> "Restored ${report.restoredProjects} app(s) from the encrypted backup."
-                }
-            )
+            // P1-05: errors and cleanup warnings can coexist — neither may suppress the
+            // other. The composed message exposes every applicable condition at once.
+            val ctx = repository.appContext
+            val parts = mutableListOf<String>()
+            if (report.restoredProjects > 0) {
+                parts += ctx.getString(com.example.R.string.restore_result_restored_count, report.restoredProjects)
+            }
+            if (report.errors.isNotEmpty()) {
+                parts += ctx.getString(
+                    if (report.restoredProjects == 0) com.example.R.string.restore_result_failed_detail
+                    else com.example.R.string.restore_result_skipped_detail,
+                    report.errors.first()
+                )
+            }
+            if (report.cleanupWarnings.isNotEmpty()) {
+                parts += ctx.getString(com.example.R.string.restore_result_cleanup_pending_detail, report.cleanupWarnings.size)
+            }
+            if (parts.isEmpty()) parts += ctx.getString(com.example.R.string.restore_result_empty)
+            postStatus(parts.joinToString(" "))
             // Record pending cleanup for post-restart discoverability.
             if (report.cleanupWarnings.isNotEmpty()) {
                 _runtime.update { it.copy(restoreCleanupPending = true) }

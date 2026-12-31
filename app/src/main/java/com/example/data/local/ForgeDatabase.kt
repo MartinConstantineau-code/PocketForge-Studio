@@ -59,7 +59,25 @@ abstract class ForgeDatabase : RoomDatabase() {
                     val passphrase = DatabasePassphraseProvider.getOrCreatePassphrase(context)
                     // Pre-encryption installations: migrate the plaintext database recoverably
                     // BEFORE Room ever opens it — never replaced with an empty database.
-                    LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, passphrase)
+                    // P0-06: the migration outcome is consumed, not discarded. Pending
+                    // completion evidence triggers immediate repair while plaintext
+                    // leftovers still exist, and migration failures surface loudly rather
+                    // than proceeding into an ambiguous state.
+                    try {
+                        val migrationReport = LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, passphrase)
+                        if (migrationReport.completionEvidencePending) {
+                            android.util.Log.w(
+                                "ForgeDatabase",
+                                "Migration completion evidence pending — attempting evidence repair at startup"
+                            )
+                            LegacyDatabaseMigration.enforceRetentionPolicy(context.applicationContext)
+                        }
+                    } catch (e: IllegalStateException) {
+                        // Migration failure is explicit: the original database is preserved
+                        // and the error message names recovery material. Rethrowing prevents
+                        // opening an ambiguous database state silently.
+                        throw e
+                    }
                     Room.databaseBuilder(
                         context.applicationContext,
                         ForgeDatabase::class.java,

@@ -50,6 +50,66 @@ object LegacyDatabaseMigration {
      */
     private const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
     private const val MARKER_SUFFIX = ".migration-completed-at"
+    private const val STATE_SUFFIX = ".migration-state"
+
+    /**
+     * Durable migration state machine (P0-06). The completion marker alone cannot
+     * distinguish "migration never completed" from "completion evidence could not be
+     * persisted" — and that ambiguity decides whether a plaintext backup may restore.
+     * States are persisted BEFORE irreversible transitions so a restart always knows
+     * which transition was in flight. The state file is append-only evidence: it is
+     * never deleted by migration logic, only superseded by newer states.
+     */
+    enum class MigrationState {
+        NEVER_STARTED,
+        IN_PROGRESS,
+        DESTINATION_VALIDATED,
+        ACTIVATION_COMPLETED,
+        COMPLETION_EVIDENCE_PENDING,
+        RETENTION_CLEANUP_COMPLETED
+    }
+
+    private fun stateFile(dbFile: File, dbName: String) = File(dbFile.parentFile, dbName + STATE_SUFFIX)
+
+    private fun persistMigrationState(dbFile: File, dbName: String, state: MigrationState): Boolean {
+        return try {
+            val f = stateFile(dbFile, dbName)
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(state.name + "|" + System.currentTimeMillis())
+            if (!tmp.renameTo(f)) {
+                tmp.copyTo(f, overwrite = true); tmp.delete()
+            }
+            f.isFile && f.readText().startsWith(state.name)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun readMigrationState(dbFile: File, dbName: String): MigrationState? {
+        return try {
+            val f = stateFile(dbFile, dbName)
+            if (!f.isFile) return null
+            val name = f.readText().substringBefore("|").trim()
+            MigrationState.entries.firstOrNull { it.name == name }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Whether available evidence proves the migration activated. The completion
+     * marker OR a durable post-activation state both count; absence of both means
+     * the migration never irreversibly completed.
+     */
+    private fun migrationCompletionEvidence(dbFile: File, dbName: String): Boolean {
+        if (File(dbFile.parentFile, dbName + MARKER_SUFFIX).isFile) return true
+        return when (readMigrationState(dbFile, dbName)) {
+            MigrationState.ACTIVATION_COMPLETED,
+            MigrationState.COMPLETION_EVIDENCE_PENDING,
+            MigrationState.RETENTION_CLEANUP_COMPLETED -> true
+            else -> false
+        }
+    }
 
     @Synchronized
     fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {
@@ -91,6 +151,7 @@ object LegacyDatabaseMigration {
         }
         if (!artifactsGone) return
         marker.delete()
+        persistMigrationState(dbFile, dbName, MigrationState.RETENTION_CLEANUP_COMPLETED)
         // Marker deletion failure is harmless: the plaintext artifacts are already
         // verified gone, so nothing can resurrect; the next startup retries.
     }
@@ -126,9 +187,12 @@ object LegacyDatabaseMigration {
         // intentional deletion or post-migration data loss — restoring the plaintext
         // backup here would resurrect state the user deliberately removed, including
         // deleted projects, and re-expose plaintext indefinitely.
-        val completionMarker = File(dbFile.parentFile, dbName + MARKER_SUFFIX)
-        if (!dbFile.exists() && backup.isFile && !completionMarker.isFile) {
+        if (!dbFile.exists() && backup.isFile && !migrationCompletionEvidence(dbFile, dbName)) {
             // Crash after the original was moved aside but before activation: restore.
+            // Completion evidence — the marker OR the durable state machine — bars this
+            // path: a missing live database after proven activation means intentional
+            // deletion or later data loss, and restoring the plaintext backup would
+            // resurrect obsolete information (P0-06).
             backup.copyTo(dbFile, overwrite = true)
         }
         if (temp.exists()) temp.delete()
@@ -136,6 +200,7 @@ object LegacyDatabaseMigration {
         if (!isPlaintextSqlite(dbFile)) return MigrationReport(false, 0, 0, null)
 
         // 1. Preserve the original first.
+        persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
         backup.delete()
         dbFile.copyTo(backup, overwrite = false)
 
@@ -174,6 +239,7 @@ object LegacyDatabaseMigration {
             }
 
             // 5. Activate atomically: original aside (backup already exists), encrypted in place.
+            persistMigrationState(dbFile, dbName, MigrationState.DESTINATION_VALIDATED)
             val originalAside = File(dbFile.parentFile, "$dbName.migrated-plaintext")
             originalAside.delete()
             if (!dbFile.renameTo(originalAside)) {
@@ -184,7 +250,16 @@ object LegacyDatabaseMigration {
                 originalAside.renameTo(dbFile)
                 throw IllegalStateException("Could not activate the encrypted database. Original restored.")
             }
+            // Durable state BEFORE the completion marker: activation is the irreversible
+            // transition, so its evidence must exist even if the process dies before the
+            // marker write or the marker write itself fails.
+            persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
             val stamped = stampMigrationCompleted(dbFile, dbName)
+            if (!stamped) {
+                // Explicit operational condition, never silence: completion evidence is
+                // pending and the resurrection guard must rely on the state machine.
+                persistMigrationState(dbFile, dbName, MigrationState.COMPLETION_EVIDENCE_PENDING)
+            }
             val totalRows = inventory.values.sum()
             return MigrationReport(true, inventory.size, totalRows, backup.absolutePath, completionEvidencePending = !stamped)
         } catch (e: Exception) {

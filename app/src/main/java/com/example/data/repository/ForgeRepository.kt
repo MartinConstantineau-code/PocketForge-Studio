@@ -44,7 +44,7 @@ import kotlinx.coroutines.withContext
  * on-device LiteRT-LM neural runtime, optional BYOK engine, local workspace filesystem, PQC, and ZKP.
  */
 class ForgeRepository(
-    private val appContext: android.content.Context,
+    val appContext: android.content.Context,
     private val db: ForgeDatabase,
     val draftStore: com.example.data.local.EditorDraftStore,
     val sqlEngine: UserSqlEngine,
@@ -739,6 +739,7 @@ class ForgeRepository(
                 targetStack = project.targetStack,
                 files = emptyMap(),
                 workspaceRoot = fileManager.getProjectDir(project.id),
+                proposalIntentsJson = fileManager.exportProposalIntentsJson(project.id),
                 recordsWriter = recordsWriter
             )
         }
@@ -906,6 +907,11 @@ class ForgeRepository(
                         fileIndex++
                         if (fileIndex == workspacePaths.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
                     }
+                    // P1-02: restore durable proposal destination metadata before activation —
+                    // filenames alone are ambiguous when legitimate originals end in .generated-N.
+                    if (entry.proposalIntentsJson != null) {
+                        fileManager.importProposalIntentsJson(newId, entry.proposalIntentsJson)
+                    }
                     // Verify every file landed correctly before activating — byte comparison
                     // for file-backed entries, text comparison for legacy in-memory entries.
                     val verificationFailure = workspacePaths.firstOrNull { path ->
@@ -1066,11 +1072,30 @@ class ForgeRepository(
      * discoverable and converges on later attempts. Never touches an activated row.
      */
     suspend fun rollbackRestoredProject(id: Long): Boolean {
+        // P1-01: eligibility validation BEFORE any destructive step. A stale journal or
+        // cleanup-ledger record referencing an ACTIVATED project must never delete its
+        // workspace, drafts or database — previously the destructive steps ran before the
+        // activation check, so an activated project's files could be destroyed while its
+        // row survived. Eligibility is also revalidated immediately before row deletion
+        // because activation can complete concurrently with a long cleanup.
+        val rowBefore = db.projectDao().getById(id)
+        if (rowBefore != null && rowBefore.restoreState == "active") {
+            // Nothing may be destroyed. Release any stale recovery evidence for this id —
+            // the project is legitimate and activated; the evidence is the stale artifact.
+            try { restoreJournal.finish(id) } catch (_: Exception) { }
+            java.io.File(appContext.noBackupFilesDir, "cleanup-ledger/$id.json").delete()
+            return true
+        }
         cleanupLedger.record(id)
         var complete = true
-        // 1. workspace + internal artifact directories.
+        // 1. workspace + internal artifact directories — revalidate eligibility first:
+        // activation completing concurrently must protect the project mid-rollback.
         try {
             if (cleanupLedger.faultInjection == "workspace") throw java.io.IOException("injected cleanup fault at workspace")
+            val rowNow = db.projectDao().getById(id)
+            if (rowNow != null && rowNow.restoreState == "active") {
+                return false // activated concurrently — refuse destruction, keep ledger evidence for review
+            }
             val res = fileManager.deleteProjectStorage(id)
             // Verified per-category: workspace, history, generated state, snapshots,
             // staging, trash, rollback staging AND editor drafts — evidence is only

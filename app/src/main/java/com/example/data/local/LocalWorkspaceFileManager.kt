@@ -154,6 +154,29 @@ class LocalWorkspaceFileManager(private val context: Context) {
         runCatching { atomicWrite(proposalIntentsFile(projectId), obj.toString()) }
     }
 
+    /** P1-02: durable proposal intent metadata export for backups. */
+    fun exportProposalIntentsJson(projectId: Long): String? {
+        val intents = readProposalIntents(projectId)
+        if (intents.isEmpty()) return null
+        val obj = org.json.JSONObject()
+        obj.put("version", 1)
+        val entries = org.json.JSONObject()
+        intents.forEach { (k, v) -> entries.put(k, v) }
+        obj.put("intents", entries)
+        return obj.toString()
+    }
+
+    /** P1-02: restore proposal intent metadata from a backup payload. */
+    fun importProposalIntentsJson(projectId: Long, json: String) {
+        runCatching {
+            val obj = org.json.JSONObject(json)
+            val entries = obj.optJSONObject("intents") ?: return@runCatching
+            val intents = mutableMapOf<String, String>()
+            entries.keys().forEach { k -> intents[k] = entries.getString(k) }
+            if (intents.isNotEmpty()) writeProposalIntents(projectId, intents)
+        }
+    }
+
     private fun recordProposalIntent(projectId: Long, storedRel: String, targetRel: String) {
         val intents = readProposalIntents(projectId)
         intents[storedRel] = targetRel

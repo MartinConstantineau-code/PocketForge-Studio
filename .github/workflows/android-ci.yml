@@ -109,3 +109,15 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: ./gradlew :app:connectedDebugAndroidTest --no-daemon
+      - name: Process-death recovery verification (host-orchestrated)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          # Genuine process termination: the host shell kills the application process
+          # between the two phases and verifies the process identifier changes.
+          # Test category: Process-death recovery (independently identifiable).
+          script: |
+            ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
+            tools/process_death_test.sh

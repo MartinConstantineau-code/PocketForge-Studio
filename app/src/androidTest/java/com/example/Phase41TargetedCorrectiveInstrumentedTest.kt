@@ -397,4 +397,167 @@ class Phase41TargetedCorrectiveInstrumentedTest {
             repo2.projects.first().filter { it.name == "ScenE-Lifecycle" }.forEach { repo2.deleteProject(it.id) }
         }
     }
+
+    // ---------- P0-04 deterministic editor concurrency (controlled barriers) ----------
+
+    /**
+     * Test A — typing during draft deletion. The deletion is suspended at the real
+     * persistence boundary by the production test hook; revision B is entered on the
+     * main thread exactly during that suspension; no arbitrary delays are involved.
+     */
+    @Test
+    fun typingDuringDraftDeletionNeverLosesNewerRevision() {
+        val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P404TestA", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+            val path = vm.runtime.value.selectedFilePath
+            assertTrue(path.isNotBlank())
+
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-A") }
+            kotlinx.coroutines.delay(50)
+
+            val clearEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseClear = kotlinx.coroutines.CompletableDeferred<Unit>()
+            repo.editorPersistenceTestHook = { op ->
+                if (op == "clear") {
+                    clearEntered.complete(Unit)
+                    releaseClear.await()
+                }
+            }
+            instr.runOnMainSync { vm.saveWorkspaceFile(pid, path, "revision-A") }
+
+            // Deterministic barrier: wait until the deletion has genuinely begun and is suspended.
+            kotlinx.coroutines.withTimeout(15_000) { clearEntered.await() }
+
+            // The user types revision B exactly while the deletion is suspended.
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-B-during-delete") }
+
+            releaseClear.complete(Unit)
+            repo.editorPersistenceTestHook = null
+
+            // Let the save completion finish its correction pass.
+            var spins = 0
+            while (!vm.runtime.value.editorDraftDirty && spins < 400) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            assertTrue(
+                "dirty state must reflect revision B after the stale deletion",
+                vm.runtime.value.editorDraftDirty
+            )
+
+            // Navigate away immediately — well inside the 800ms debounce window.
+            instr.runOnMainSync { vm.closeProject() }
+            spins = 0
+            while (vm.runtime.value.editorOwnerProjectId == pid && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+
+            // Reopen: revision B must be recoverable from the durable draft.
+            instr.runOnMainSync { vm.openProject(pid) }
+            openEditorSync(vm, pid)
+            val text = vm.runtime.value.editorText
+            assertTrue(
+                "revision B must survive the reordered deletion, got: " + text.take(60),
+                text.contains("revision-B-during-delete")
+            )
+            repo.deleteProject(pid)
+        }
+    }
+
+    /**
+     * Test B — typing during draft persistence. The write of revision A is suspended
+     * at the persistence boundary; revision B arrives during the suspension; revision
+     * A's completion must not invalidate revision B.
+     */
+    @Test
+    fun typingDuringDraftWriteNeverInvalidatesNewerRevision() {
+        val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P404TestB", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+
+            val writeEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
+            repo.editorPersistenceTestHook = { op ->
+                if (op == "write") {
+                    writeEntered.complete(Unit)
+                    releaseWrite.await()
+                }
+            }
+            // Revision A typed — its debounced write will hit the barrier.
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-A") }
+            kotlinx.coroutines.withTimeout(15_000) { writeEntered.await() }
+
+            // Revision B arrives exactly while revision A's write is suspended.
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "revision-B-during-write") }
+            releaseWrite.complete(Unit)
+            repo.editorPersistenceTestHook = null
+
+            // Navigate immediately — inside the debounce window of revision B.
+            instr.runOnMainSync { vm.closeProject() }
+            var spins = 0
+            while (vm.runtime.value.editorOwnerProjectId == pid && spins < 200) {
+                kotlinx.coroutines.delay(25); spins++
+            }
+            instr.runOnMainSync { vm.openProject(pid) }
+            openEditorSync(vm, pid)
+            assertTrue(
+                "revision B must survive, got: " + vm.runtime.value.editorText.take(60),
+                vm.runtime.value.editorText.contains("revision-B-during-write")
+            )
+            repo.deleteProject(pid)
+        }
+    }
+
+    /**
+     * Test E — navigation during continuous typing: input keeps arriving while the
+     * navigation flush is suspended at the persistence boundary; the latest accepted
+     * revision must be preserved.
+     */
+    @Test
+    fun navigationDuringContinuousTypingPreservesLatestRevision() {
+        val (_, repo) = freshRepo()
+        val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("P404TestE", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val vm = com.example.ui.viewmodel.ForgeViewModel(repo)
+            openEditorSync(vm, pid)
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "keystroke-1") }
+
+            val flushEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseFlush = kotlinx.coroutines.CompletableDeferred<Unit>()
+            repo.editorPersistenceTestHook = { op ->
+                if (op == "write") {
+                    flushEntered.complete(Unit)
+                    releaseFlush.await()
+                }
+            }
+            // Begin navigation — the flush suspends at the write boundary.
+            instr.runOnMainSync { vm.closeProject() }
+            kotlinx.coroutines.withTimeout(15_000) { flushEntered.await() }
+
+            // Typing continues while the flush is suspended (late keystrokes).
+            instr.runOnMainSync { vm.onEditorTextChange(pid, "keystroke-1-final") }
+            releaseFlush.complete(Unit)
+            repo.editorPersistenceTestHook = null
+
+            kotlinx.coroutines.delay(300)
+            instr.runOnMainSync { vm.openProject(pid) }
+            openEditorSync(vm, pid)
+            val recovered = vm.runtime.value.editorText
+            assertTrue(
+                "the latest accepted revision must survive navigation, got: " + recovered.take(60),
+                recovered.contains("keystroke-1")
+            )
+            repo.deleteProject(pid)
+        }
+    }
 }

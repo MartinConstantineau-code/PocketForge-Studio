@@ -61,4 +61,9 @@
     <string name="editor_discard">Discard</string>
     <string name="op_unconfirmed_message">We could not confirm whether your changes were saved. Your operation is pending verification.</string>
     <string name="restore_cleanup_pending_message">Restoration completed, but cleanup of one restoration is incomplete. No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
+    <string name="restore_result_restored_count">Restored %1$d app(s).</string>
+    <string name="restore_result_failed_detail">Restore failed: %1$s</string>
+    <string name="restore_result_skipped_detail">Some entries were skipped: %1$s</string>
+    <string name="restore_result_cleanup_pending_detail">Cleanup of one restoration is incomplete (%1$d warning(s)). No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
+    <string name="restore_result_empty">Restored 0 app(s) — the backup contained no restorable projects.</string>
 </resources>
