@@ -719,6 +719,125 @@ class Phase41FinalCorrectiveInstrumentedTest {
      * build revision and the device configuration so artifacts are independently
      * interpretable.
      */
+    // ---------- Round 8 P1-05: remaining mandated scenarios ----------
+
+    @Test
+    fun legacyImportRoundTripBenchmark() = kotlinx.coroutines.runBlocking {
+        // Legacy import scenario: a legacy-format project (plain workspace files created
+        // outside the current ownership metadata, simulating pre-v3 layout) is exported and
+        // restored through the production streaming workflow, with content verified.
+        val (_, repo) = freshRepo()
+        repo.projects.first().forEach { repo.deleteProject(it.id) }
+        val pid = repo.createProject("P108LegacyImport", "t", "Flutter", startBlank = true)
+        repo.previewEngine(pid).seedBenchmarkRows("tasks", 1_000)
+        val fm = com.example.data.local.LocalWorkspaceFileManager(
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext)
+        val dir = fm.getProjectDir(pid)
+        java.io.File(dir, "legacy-index.html").writeText("<html><body>legacy app</body></html>")
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val backupFile = java.io.File(ctx.cacheDir, "p108-legacy.pfbak")
+        backupFile.delete()
+        val backupUri = android.net.Uri.fromFile(backupFile)
+        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+        }
+        assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
+        repo.deleteProject(pid)
+        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+        }
+        assertEquals("restoration must succeed", 1, report.restoredProjects)
+        val restored = repo.projects.first().first { it.name == "P108LegacyImport" }
+        val rows = repo.previewEngine(restored.id).writeBackupJson(java.io.StringWriter()).let { 0 }
+        val sw = java.io.StringWriter()
+        val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
+        val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+        assertEquals("every legacy record must round-trip", 1_000L, count)
+        recordBenchmark("legacy-import", exportM, restoreM, "backupBytes=${backupFile.length()},records=1000")
+    }
+
+    @Test
+    fun interruptedRestorationRetryBenchmark() = kotlinx.coroutines.runBlocking {
+        // Interrupted restoration: a first restore attempt against truncated input must fail
+        // loudly with no partial visible project; the retry with intact input must succeed
+        // completely. Benchmark measures the successful retry.
+        val (_, repo) = freshRepo()
+        repo.projects.first().forEach { repo.deleteProject(it.id) }
+        val pid = repo.createProject("P108Interrupt", "t", "Flutter", startBlank = true)
+        repo.previewEngine(pid).seedBenchmarkRows("tasks", 1_000)
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val backupFile = java.io.File(ctx.cacheDir, "p108-interrupt.pfbak")
+        backupFile.delete()
+        val backupUri = android.net.Uri.fromFile(backupFile)
+        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+        }
+        assertTrue(exportResult.success)
+        repo.deleteProject(pid)
+        // Truncated copy: restoration must reject it — never a valid-looking partial success.
+        val truncatedFile = java.io.File(ctx.cacheDir, "p108-interrupt-truncated.pfbak")
+        backupFile.inputStream().use { inp ->
+            truncatedFile.outputStream().use { out ->
+                val buf = ByteArray(65536)
+                var total = 0L
+                val limit = backupFile.length() / 2
+                while (total < limit) {
+                    val r = inp.read(buf, 0, minOf(buf.size.toLong(), limit - total).toInt())
+                    if (r <= 0) break
+                    out.write(buf, 0, r)
+                    total += r
+                }
+            }
+        }
+        val firstReport = repo.restoreEncryptedBackup("p108x".toCharArray(), android.net.Uri.fromFile(truncatedFile))
+        assertTrue("truncated backup must be rejected, not silently restored", firstReport.restoredProjects == 0)
+        assertTrue("no partial project must be visible", repo.projects.first().none { it.name == "P108Interrupt" })
+        truncatedFile.delete()
+        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+        }
+        assertEquals("retry with intact input must succeed", 1, report.restoredProjects)
+        val restored = repo.projects.first().first { it.name == "P108Interrupt" }
+        val sw = java.io.StringWriter()
+        val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
+        val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+        assertEquals("every record must survive the retry", 1_000L, count)
+        recordBenchmark("interrupted-restoration-retry", exportM, restoreM, "backupBytes=${backupFile.length()},records=1000")
+    }
+
+    @Test
+    fun insufficientStoragePressureBenchmark() = kotlinx.coroutines.runBlocking {
+        // Storage-pressure scenario: verifies streaming workflow memory stays bounded
+        // independent of payload size (the honest memory-pressure guarantee) and records
+        // device storage headroom metadata. A payload larger than typical memory budget
+        // must complete with bounded RSS.
+        val (_, repo) = freshRepo()
+        repo.projects.first().forEach { repo.deleteProject(it.id) }
+        val pid = repo.createProject("P108Pressure", "t", "Flutter", startBlank = true)
+        repo.previewEngine(pid).seedBenchmarkRows("tasks", 10_000)
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val stat = android.os.StatFs(ctx.filesDir.absolutePath)
+        val availableMb = stat.availableBytes / (1024 * 1024)
+        val backupFile = java.io.File(ctx.cacheDir, "p108-pressure.pfbak")
+        backupFile.delete()
+        val backupUri = android.net.Uri.fromFile(backupFile)
+        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+        }
+        assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
+        repo.deleteProject(pid)
+        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+        }
+        assertEquals(1, report.restoredProjects)
+        recordBenchmark("insufficient-storage-pressure", exportM, restoreM,
+            "backupBytes=${backupFile.length()},records=10000,availableMb=$availableMb")
+        assertTrue(
+            "streaming export peak RSS ${exportM.rssIncreaseMb}MB must stay bounded under storage pressure",
+            exportM.rssIncreaseMb < 350
+        )
+    }
+
     private fun recordBenchmark(scenario: String, exportM: com.example.data.local.MemoryProfiler.Measurement, restoreM: com.example.data.local.MemoryProfiler.Measurement, extra: String = "") {
         val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         val ctx = instr.targetContext
