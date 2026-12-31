@@ -15,6 +15,22 @@ TESTPKG=com.example.test
 RUNNER=androidx.test.runner.AndroidJUnitRunner
 CLASS=com.example.ProcessDeathTest
 
+# Install both APKs with package-manager readiness retries: gradle install tasks
+# can race a freshly booted emulator.
+for i in $(seq 1 30); do
+  if adb shell pm path android >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+for attempt in 1 2 3; do
+  if adb install -r app/build/outputs/apk/debug/app-debug.apk; then break; fi
+  sleep 5
+done
+for attempt in 1 2 3; do
+  if adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; then break; fi
+  sleep 5
+done
+adb shell pm list packages | grep com.example || true
+
 echo "== process-death phase 1: setup =="
 adb shell am instrument -w -e class "${CLASS}#setupLeavesVerifiablePendingOperation" "${TESTPKG}/${RUNNER}" 2>&1 | tee /tmp/pd-phase1.log
 grep -q "OK (1 test)" /tmp/pd-phase1.log && echo "phase 1 PASSED" || { echo "phase 1 FAILED"; exit 1; }
