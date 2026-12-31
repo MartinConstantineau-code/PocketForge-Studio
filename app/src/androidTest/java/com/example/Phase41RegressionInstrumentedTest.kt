@@ -1480,8 +1480,11 @@ class Phase41EndToEndInstrumentedTest {
                 val entry = com.example.data.local.PortableBackupManager.BackupEntry(
                     name = "Fault-$point", description = "", blueprintJson = "{}", targetStack = "Flutter",
                     files = mapOf("app/index.html" to "<html>x</html>", "lib/main.dart" to "// dart"),
-                    recordsJson = "{\"format\":2,\"tables\":[],\"sequences\":{}}",
-                    recordInventoryJson = "[]"
+                    // Round-10: genuine mid-import interruption requires genuine import work —
+                    // an empty-tables fixture would make the in-transaction fault unfireable,
+                    // which is exactly the "fault never injected" trap. One table, three rows.
+                    recordsJson = "{\"format\":2,\"tables\":[{\"name\":\"tasks\",\"ddl\":\"CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)\",\"indexes\":[],\"columns\":[\"id\",\"title\"],\"rows\":[[\"r1\",\"row one\"],[\"r2\",\"row two\"],[\"r3\",\"row three\"]],\"rowCount\":3}],\"sequences\":{}}",
+                    recordInventoryJson = "[{\"table\":\"tasks\",\"rowCount\":3}]"
                 )
                 val containerBytes = pm.buildBackup(passphrase, listOf(entry))
                 val before = repo.projectCountForTesting()
