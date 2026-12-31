@@ -145,7 +145,6 @@ object LegacyDatabaseMigration {
             MigrationState.RETENTION_CLEANUP_COMPLETED -> RestorationEvidence.ACTIVATED
         }
     }
-    }
 
     @Synchronized
     fun enforceRetentionPolicy(context: Context, dbName: String = MAIN_DB_NAME) {

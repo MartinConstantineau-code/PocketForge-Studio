@@ -59,6 +59,7 @@
     <string name="editor_persistence_failure_banner">Vos modifications n’ont pas pu être enregistrées sur le disque. Rien n’a été perdu — votre texte est toujours dans l’éditeur.</string>
     <string name="editor_retry">Réessayer</string>
     <string name="editor_discard">Abandonner</string>
+    <string name="editor_persistence_failure_recovery">Vos modifications n’ont pas pu être enregistrées sur le disque. Rien n’a été perdu — votre texte est toujours dans l’éditeur. Copiez-le en lieu sûr, utilisez Réessayer, ou choisissez Abandonner si vous n’en avez plus besoin.</string>
     <string name="op_unconfirmed_message">Nous n’avons pas pu confirmer si vos changements ont été enregistrés. Votre opération est en attente de vérification.</string>
     <string name="restore_cleanup_pending_message">La restauration est terminée, mais le nettoyage d’une restauration est incomplet. Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
     <string name="restore_result_restored_count">%1$d application(s) restaurée(s).</string>
@@ -66,4 +67,5 @@
     <string name="restore_result_skipped_detail">Certaines entrées ont été ignorées : %1$s</string>
     <string name="restore_result_cleanup_pending_detail">Le nettoyage d’une restauration est incomplet (%1$d avertissement(s)). Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
     <string name="restore_result_empty">0 application restaurée — la sauvegarde ne contenait aucun projet restaurable.</string>
+    <string name="editor_retry_success">Vos modifications sont maintenant enregistrées en toute sécurité — vous pouvez naviguer ailleurs.</string>
 </resources>

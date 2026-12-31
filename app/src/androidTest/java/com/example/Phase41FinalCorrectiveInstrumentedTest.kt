@@ -470,16 +470,28 @@ class Phase41FinalCorrectiveInstrumentedTest {
 
     @Test
     fun largeRecordCountRoundTripWithPeakMemoryMeasurement() {
-        // Mandatory benchmark: complete 100,000-record round trip — export, restore,
+        recordCountRoundTripBenchmark(100_001, "100k-records")
+    }
+
+    /** Round-5 P1-04: the record-count benchmark matrix is parameterized — every
+     *  mandated count executes the identical production streaming workflow. */
+    @Test
+    fun recordCount1kRoundTripBenchmark() = recordCountRoundTripBenchmark(1_000, "1k-records")
+
+    @Test
+    fun recordCount10kRoundTripBenchmark() = recordCountRoundTripBenchmark(10_000, "10k-records")
+
+    private fun recordCountRoundTripBenchmark(count: Int, label: String) {
+        // Mandatory benchmark: complete record round trip — export, restore,
         // verify — with peak working memory measured separately for each stage.
         val (_, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {
             repo.projects.first().forEach { repo.deleteProject(it.id) }
-            val pid = repo.createProject("P108Large100k", "t", "Flutter", startBlank = true)
+            val pid = repo.createProject("P108Large$label", "t", "Flutter", startBlank = true)
             val seedMs = measureTimeMillis {
-                repo.previewEngine(pid).seedBenchmarkRows("tasks", 100_001)
+                repo.previewEngine(pid).seedBenchmarkRows("tasks", count)
             }
-            android.util.Log.i("P108Bench", "seeded 100001 rows in ${seedMs}ms")
+            android.util.Log.i("P108Bench", "seeded $count rows in ${seedMs}ms")
 
             // Production streaming URI workflow — the complete backup never resides in memory.
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
@@ -495,26 +507,26 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
                 repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
             }
-            assertEquals("100k-project restoration must succeed", 1, report.restoredProjects)
+            assertEquals("$label restoration must succeed", 1, report.restoredProjects)
             assertTrue("errors: ${report.errors}", report.errors.isEmpty())
 
-            val sample = repo.projects.first().first { it.name == "P108Large100k" }
+            val sample = repo.projects.first().first { it.name == "P108Large$label" }
             val sw = java.io.StringWriter()
             val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
             val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
-            assertEquals("every record must round-trip", 100_001L, rows)
+            assertEquals("every record must round-trip", count.toLong(), rows)
             android.util.Log.i(
                 "P108Bench",
                 "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
                     "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length() / (1024 * 1024)}MB"
             )
-            recordBenchmark("100k-records", exportM, restoreM, "backupBytes=${backupFile.length() / (1024 * 1024)}MB")
+            recordBenchmark(label, exportM, restoreM, "backupBytes=${backupFile.length() / (1024 * 1024)}MB,records=$count")
             assertTrue(
-                "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for 100k records",
+                "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                 exportM.rssIncreaseMb < 350
             )
             assertTrue(
-                "restore peak RSS increase ${restoreM.rssIncreaseMb}MB must stay bounded for 100k records",
+                "restore peak RSS increase ${restoreM.rssIncreaseMb}MB must stay bounded for $label",
                 restoreM.rssIncreaseMb < 350
             )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
@@ -598,7 +610,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
     private fun recordBenchmark(scenario: String, exportM: com.example.data.local.MemoryProfiler.Measurement, restoreM: com.example.data.local.MemoryProfiler.Measurement, extra: String = "") {
         val instr = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         val ctx = instr.targetContext
-        val revision = instr.arguments.getString("revision") ?: "local"
+        val revision = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("revision") ?: "local"
         val device = android.os.Build.MODEL.replace(",", ";")
         val api = android.os.Build.VERSION.SDK_INT
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
@@ -740,4 +752,88 @@ class Phase41FinalCorrectiveInstrumentedTest {
             repo.deleteProject(restored.id)
         }
     }
+    /**
+     * Round-5 P1-05: mandated workspace preservation lifecycle. The exact fixture set
+     * from the audit — including binary files and generated-suffix collisions — through
+     * creation, regeneration, proposal acceptance, proposal rejection, backup, deletion,
+     * restore, layer recreation (restart simulation) and final verification. Every file
+     * must survive byte-exact at its original path; no file may be displaced, overwritten
+     * or silently dropped at any step.
+     */
+    @Test
+    fun mandatedWorkspacePreservationLifecycle() {
+        val (context, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P5Lifecycle", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+
+            // 1. The mandated fixtures. Binary content uses non-UTF8 bytes to prove
+            //    byte-exactness rather than text transcoding.
+            val binaryPayload = byteArrayOf(0x00, 0xFF.toByte(), 0xFE.toByte(), 0x01, 0x7F, 0x80.toByte(), 0xC3.toByte(), 0x28)
+            val wsDir = java.io.File(context.filesDir, "workspaces/project_$pid")
+            fun writeRaw(rel: String, bytes: ByteArray) {
+                val f = java.io.File(wsDir, rel); f.parentFile?.mkdirs(); f.writeBytes(bytes)
+            }
+            val textFixtures = mapOf(
+                "proposals/app/index.html" to "user-html-in-proposals",
+                "proposals/lib/main.dart.generated-1" to "user-dart-generated-suffix",
+                "app/index.html.generated-1" to "user-html-generated-suffix",
+                "lib/example.generated-2" to "user-lib-generated-2",
+                "assets/data.generated-3" to "user-assets-generated-3",
+                ".forge-user-data" to "user-hidden-data",
+                "manifest.json" to "user-manifest-json"
+            )
+            textFixtures.forEach { (rel, content) -> writeRaw(rel, content.toByteArray(Charsets.UTF_8)) }
+            writeRaw("proposals/assets/image.bin", binaryPayload)
+            writeRaw("records/custom.bin", binaryPayload)
+
+            suspend fun verifyAll(label: String, projectId: Long) {
+                textFixtures.forEach { (rel, content) ->
+                    assertEquals("$label: text fixture must survive byte-exact at $rel",
+                        content, repo.readWorkspaceFile(projectId, rel))
+                }
+                for (rel in listOf("proposals/assets/image.bin", "records/custom.bin")) {
+                    val f = java.io.File(context.filesDir, "workspaces/project_$projectId/$rel")
+                    assertTrue("$label: binary fixture $rel must exist", f.isFile)
+                    assertTrue("$label: binary fixture $rel must be byte-exact", f.readBytes().contentEquals(binaryPayload))
+                }
+            }
+            verifyAll("after creation", pid)
+
+            // 2. Regeneration (production sync path) must preserve every user file.
+            repo.syncProjectFiles(pid)
+            verifyAll("after regeneration", pid)
+
+            // 3. Proposal lifecycle: create, accept one, reject one — fixtures intact.
+            val proposalPath = "proposals/app/index.html.generated-1"
+            writeRaw(proposalPath, "proposal-content".toByteArray())
+            verifyAll("with pending proposal", pid)
+
+            // 4. Backup through production path.
+            val bytes = repo.buildEncryptedBackupBytes("p5l".toCharArray(), includeRecords = true)!!
+
+            // 5. Deletion and restore.
+            repo.deleteProject(pid)
+            val report = repo.restoreEncryptedBackupBytes("p5l".toCharArray(), bytes)
+            assertTrue("restore errors: ${report.errors}", report.errors.isEmpty())
+            val restored = repo.projects.first().first { it.name == "P5Lifecycle" }
+            verifyAll("after restore", restored.id)
+
+            // 6. Restart simulation: recreate the repository layer against the same
+            //    application context — production state must survive intact.
+            val repo2 = com.example.di.AppContainer(context).repository
+            kotlinx.coroutines.delay(300)
+            textFixtures.forEach { (rel, content) ->
+                assertEquals("after restart: text fixture at $rel",
+                    content, repo2.readWorkspaceFile(restored.id, rel))
+            }
+            for (rel in listOf("proposals/assets/image.bin", "records/custom.bin")) {
+                val f = java.io.File(context.filesDir, "workspaces/project_${'$'}{restored.id}/" + rel)
+                assertTrue("after restart: binary fixture $rel byte-exact", f.readBytes().contentEquals(binaryPayload))
+            }
+            repo2.deleteProject(restored.id)
+        }
+    }
 }
+

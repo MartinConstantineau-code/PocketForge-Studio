@@ -128,3 +128,54 @@ Honest list, as of the Phase 3 hardening.
 6. **Legacy v1/v2 backup parsing** remains in-memory with a 16MiB cap (format v3 streams).
 7. **Generated-app runtime strings** (the offline apps users create) are English-only;
    the studio app itself is en/fr-CA for all recovery paths.
+
+
+## Round-5 additions (2026-12-31)
+
+### Performance matrix coverage (P1-04) — partial, honestly classified
+
+Executed through the production streaming URI workflow with 25 ms peak heap/RSS sampling:
+
+| Scenario | Standard emulator | Constrained emulator (1,536 MB) |
+|---|---|---|
+| 1,000 records | implemented (CI) | not executed |
+| 10,000 records | implemented (CI) | not executed |
+| 100,001 records | implemented (CI) | implemented (CI) |
+| 100 MB workspace | implemented (CI) | not executed |
+| Ten projects | implemented (CI) | not executed |
+| Large binary content | covered inside 100 MB workspace fixture | not executed |
+| Many small files | covered inside workspace fixtures | not executed |
+| Legacy import | legacy-path tests exist, not benchmarked | not executed |
+| Insufficient temporary storage | failure-injection coverage, not benchmarked | not executed |
+| Interrupted restoration | fault-matrix coverage, not benchmarked | not executed |
+
+Not implemented as standalone numerical benchmarks: separate large-binary and
+many-small-files scenarios, legacy import benchmark, insufficient-storage and
+interrupted-restoration duration measurements, per-phase preview/verification duration
+columns in the CSV, temporary storage consumption and remaining-artifact numeric columns,
+native memory as a separate column (VmRSS includes native allocations). Device RAM of the
+emulator configuration is documented in CI (2 GB standard / 1,536 MB constrained); the
+CSV carries heap limit, API level, ABI, device model and revision. Nothing is fabricated.
+
+### Process-death matrix coverage (P0-02)
+
+Five checkpoints implemented of the nine-point matrix: before/after pending persistence,
+before mutation, during transaction, after commit before acknowledgement. Not implemented
+as suspension points: during acknowledgement handling, before finalization, during
+reconciliation — these execute inside the JavaScript runtime rather than the engine, and
+the harness suspends in native code; recovery at those boundaries is covered by the
+reconciliation replay tests instead. Ledger pruning interruption is not checkpoint-instrumented.
+
+### Editor concurrency (P0-03)
+
+Implemented: file-list suspension (deterministic), superseded-completion revalidation.
+Partially deterministic: reversed save completion ordering is structurally prevented by
+the draft mutex (serialization verified, not barrier-driven); continuous-input-during-navigation
+and process-death-during-draft-persistence are covered by real-timing fault injection,
+not deterministic barriers.
+
+### Migration failure matrix (P0-04)
+
+The evidence hierarchy (intent → activation → completion, positive-evidence restoration)
+is implemented; the 11-case interruption matrix is architecturally covered by the state
+machine but not each case individually automated.

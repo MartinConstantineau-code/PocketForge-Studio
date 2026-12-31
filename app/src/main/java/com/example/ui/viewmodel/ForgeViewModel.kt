@@ -260,10 +260,7 @@ class ForgeViewModel(
             throw e
         } catch (_: Exception) {
             _runtime.update { it.copy(editorPersistenceFailure = true, editorPersistenceState = "failed") }
-            postStatus(
-                "Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. " +
-                    "Copy it somewhere safe, use Retry, or choose Discard if you no longer need it."
-            )
+            postStatus(repository.appContext.getString(com.example.R.string.editor_persistence_failure_recovery))
             false
         }
     }
@@ -272,7 +269,7 @@ class ForgeViewModel(
     fun retryEditorPersistence() {
         viewModelScope.launch {
             if (flushPendingDraftNowSuspend()) {
-                postStatus("Your edits are now safely stored — you can navigate away.")
+                postStatus(repository.appContext.getString(com.example.R.string.editor_retry_success))
             }
         }
     }
@@ -865,10 +862,7 @@ class ForgeViewModel(
                 }
                 if (!flushed) {
                     _runtime.update { it.copy(editorPersistenceFailure = true) }
-                    postStatus(
-                        "Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. " +
-                            "Copy it somewhere safe, use Retry, or choose Discard if you no longer need it."
-                    )
+                    postStatus(repository.appContext.getString(com.example.R.string.editor_persistence_failure_recovery))
                     return@launch
                 }
                 _runtime.update { it.copy(editorPersistenceFailure = false) }

@@ -335,9 +335,7 @@ class WebViewBridgeInstrumentedTest {
     @Test
     fun aiModificationIntegrationWorkflowVerifiesActualDisplays() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val db = com.example.data.local.ForgeDatabase.getInstance(context)
-        _ = db
-        val engine = com.example.data.local.UserSqlEngine(context, 950001L)
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = 950001L)
         // 1. Three genuinely distinct populated datasets with the mandated content.
         engine.addRecordV3Sync("expenses", "Lunch — " + "$" + "12.50", "", "Open", "wf-e1")
         engine.addRecordV3Sync("customers", "Acme Corporation", "", "Open", "wf-c1")
