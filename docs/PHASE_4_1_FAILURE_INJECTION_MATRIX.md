@@ -43,3 +43,18 @@ Every injected failure point and its verified outcome. Tests live in
 | Marker write failure | Explicit evidence-pending state; startup evidence repair |
 | Plaintext deletion failure | Marker survives; cleanup retried; no resurrection |
 | Termination during cleanup | Interrupted state distinguishable from intentional deletion |
+
+## Round 4 additions
+
+| injection point | mechanism | verification |
+|---|---|---|
+| pending-envelope write refused | JS bridge flag `failPendingWrite` | submission blocked, nothing saved, input preserved |
+| pending-envelope write throws | JS bridge flag `rejectPendingWrite` | submission blocked identically |
+| pending-write acknowledgement lost | JS bridge swallow + write-succeeds | unknown outcome — no submission; retry resolves through identical classification |
+| mutation ack null/malformed/missing-fields after COMMIT | JS bridge `ackMode` | unknown outcome, envelope survives, user told pending-verification, reconciliation proves no duplication |
+| outcome lookup failure | JS bridge failure injection | never treated as confirmed absence; no duplication |
+| genuine process termination after commit before ack | host `am force-stop` between phases | recovery from actual persisted state, PID change verified |
+| draft write failure inside real save | `editorPersistenceTestHook` throwing | banner surfaces, input preserved, retry recovers, discard explicit |
+| draft deletion suspended mid-operation with concurrent typing | CompletableDeferred barrier inside persistence operation | newer revision never lost (Tests A/B/E) |
+| binary/invalid-UTF-8 content through full backup workflow | adversarial byte fixtures | byte-exact or loud failure — caught real defect in byte-array parse path |
+| AI dataset-exchange attack with populated data | three populated datasets, swapped bindings | rejected; visual-only/rename accepted; data intact |
