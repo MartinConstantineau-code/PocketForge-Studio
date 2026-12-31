@@ -1,7 +1,7 @@
 # Phase 4.1 Round 10 Corrective Report — Data Integrity, Regression Recovery and Acceptance Closure
 
-Audited source revision: c485aefddaacba5f5f34919d5fa272d9570b2cc9
-This report is written against the round-10 corrective work in progress on branch
+Audited corrective revision: 0281c51d8f699d4cd76a600991b570ebd181fb02
+This report is written against the round-10 corrective work on branch
 `devin/phase-4-1-data-integrity-verification` (PR #7, open and unmerged as required).
 
 ## Mandatory traceability matrix
@@ -13,11 +13,11 @@ FAILED, NOT IMPLEMENTED. Nothing in this matrix is classified from documentation
 | Requirement | Classification | Evidence / honest limitation |
 |---|---|---|
 | P0-01 byte-exact legacy backup pathway end-to-end | VERIFIED (core pathway) | `filesBytes` byte channel through parse → restore (incl. proposals) → verification implemented; all-256-byte-values fixture with length + exact-equality assertions after the full v2→v3 chain implemented. Executed green on emulator (106/106) in run 53042180196: all-256-byte-values asset byte-exact through the full v2→v3 conversion chain. The extended matrix (misleading extensions, nested binary proposals, large binaries) remains NOT IMPLEMENTED. |
-| P0-02 migration validates original before replacing backup | VERIFIED (production path) | Production sequence rewritten: validate plaintext first (corrupt/truncated/header-only halt with backup preserved), WAL checkpoint before copy, staged replacement validated before atomic rename-over, previous backup preserved throughout. Pending: the 11 mandatory regression scenarios — only existing matrix tests cover parts. |
-| P0-03 genuine database identity/authority | VERIFIED (core matrix) | Migration provenance (source table inventory) persisted durably; startup validation rejects validly-encrypted unrelated databases via SCHEMA_IDENTITY_MISMATCH; positive (matching inventory) and negative (seed_check-only) regression tests implemented. 15-fixture matrix NOT complete. Backward compatibility: pre-provenance installations degrade to structural validation (documented). |
+| P0-02 migration validates original before replacing backup | PARTIALLY VERIFIED (production path) | Production sequence rewritten: validate plaintext first (corrupt/truncated/header-only halt with backup preserved), WAL checkpoint before copy, staged replacement validated before atomic rename-over, previous backup preserved throughout. Pending: the 11 mandatory regression scenarios — only existing matrix tests cover parts. |
+| P0-03 genuine database identity/authority | PARTIALLY VERIFIED (core matrix) | Migration provenance (source table inventory) persisted durably; startup validation rejects validly-encrypted unrelated databases via SCHEMA_IDENTITY_MISMATCH; positive (matching inventory) and negative (seed_check-only) regression tests implemented. 15-fixture matrix NOT complete. Backward compatibility: pre-provenance installations degrade to structural validation (documented). |
 | P1-01 restoration test contract mismatch | VERIFIED | Tests now assert failure-report fields (restoredProjects=0, error classification) instead of expecting exceptions. Fault-location accuracy fixed: midway_database_restoration now fires inside the import transaction after rows are genuinely inserted (rolled back), never before record zero. |
 | P1-02 genuine process-death restoration recovery | PARTIALLY VERIFIED | The 7-boundary host-orchestrated mid-restoration process-death matrix is now implemented and executed locally green: before_project_insertion, after_project_insertion, after_journal_creation, midway_workspace_restoration, midway_database_restoration, before_activation and after_activation. Each run verifies checkpoint readiness inside the live operation, host force-stop, process-ID change, production recovery, rollback/activation semantics, journal convergence and retryability. Final CI execution on the corrective commit remains pending. |
-| P1-03 insufficient-storage reaches correct pathway | VERIFIED (injection pathway) | writeFaultInjector now wired into the byte-oriented restoration channels (copy-channel and byte-array restore), not only the text atomic write. Test asserts report contract. Per-injection observability matrix NOT implemented. |
+| P1-03 insufficient-storage reaches correct pathway | PARTIALLY VERIFIED (injection pathway) | writeFaultInjector now wired into the byte-oriented restoration channels (copy-channel and byte-array restore), not only the text atomic write. Test asserts report contract. Per-injection observability matrix NOT implemented. |
 | P1-04 authoritative measurement schema | PARTIALLY VERIFIED | Schema-v2 (26 columns) executed in prior runs; round-10 additions (outcome derivation) implemented. Full mandatory schema-v3 field list NOT complete. |
 | P1-05 eliminate hardcoded outcomes | VERIFIED | `"pass","pass"` literals removed; success rows record only after verification assertions execute; a TestWatcher rule automatically records failure-evidence rows with failure classification for any failing benchmark scenario. |
 | P1-06 complete CSV/JSON equivalence + malformed-fatal | VERIFIED | Collector now treats malformed evidence records as fatal (19/19 local negative tests pass). Equivalence validation from round 9 retained. |
@@ -26,12 +26,12 @@ FAILED, NOT IMPLEMENTED. Nothing in this matrix is classified from documentation
 | P1-09 AI persistence completion | PARTIALLY VERIFIED | Round-9 mutation-persistence extension executed. The 15-step workflow incl. export/delete/restore/reopen NOT implemented. |
 | P1-10 proposal lifecycle direct assertions | PARTIALLY VERIFIED | Direct acceptance/rejection assertions added round 9 and executed green. Binary/colliding/suffixed matrix NOT complete. |
 | P1-11 workspace save-failure matrix | PARTIALLY VERIFIED | Genuine I/O failure injection test executed green round 9. Full matrix (newer-revision/navigation/closure/overlapping/process-termination) NOT implemented. |
-| P1-12 recovery UI verification both locales | VERIFIED (resource resolution) | Resource-resolution test verifies en + fr-CA copy genuinely resolves, differs, and never recommends destructive action. Full production-startup pixel-level verification NOT implemented. |
+| P1-12 recovery UI verification both locales | PARTIALLY VERIFIED (resource resolution) | Resource-resolution test verifies en + fr-CA copy genuinely resolves, differs, and never recommends destructive action. Full production-startup pixel-level verification NOT implemented. |
 | Backup memory benchmark methodology | PARTIALLY VERIFIED | Corrected from post-GC-only retention to during-export peak plus post-GC retention. Evidence includes managed occupancy upper bound, native heap and RSS; sampling does not allocate the measurement rows away through line-based /proc parsing; database initialization is warmed outside the measurement; absolute input-independent budgets plus native/RSS scaling guards reject linear growth; the 100,001-row buffering control measures roughly 36 MiB managed occupancy versus roughly 4 MiB streaming locally, proving sensitivity. The export reader itself was corrected to rowid-keyset pagination after diagnostics showed long-lived SQLCipher cursor native-memory growth. Final CI evidence remains pending. |
 | Stage A permanent test-discovery protection | VERIFIED | Executed: the protection CAUGHT a 31-test attribution error in its own baseline (two test classes share one source file) — proof of function. The baseline is corrected and expanded for the newly implemented restoration process-death, concurrency-matrix and memory-negative-control tests; final inventory is expected to be 110 executed tests, subject to CI confirmation. |
 | Stage F benchmark matrix both environments | PARTIALLY VERIFIED | 10-scenario inventory enforced; constrained job aligned to API 35; distinct per-project content implemented. Download-and-independent-validation is implemented for both standard and constrained artifacts. Backup memory evidence is now mandatory in both environments: during-export managed-occupancy/native/RSS peaks, post-GC retention, 1,001/10,000/100,001 rows, exact CSV/JSON companions, revision binding, scaling validation and a 100,001-row deliberately buffering negative control. Local emulator execution passes twice; final CI execution remains pending. |
 | Stage G process-death matrix preservation | VERIFIED (preserved) | 9/9 matrix unchanged; hooks remain test-only (arm-only, inert without test arming). |
-| Round-9 regressions (25 blocked tests) | VERIFIED | Expression-body methods converted to void-conformant block bodies; awaiting emulator execution evidence. |
+| Round-9 regressions (25 blocked tests) | PARTIALLY VERIFIED | Expression-body methods converted to void-conformant block bodies and the 106/106 inventory passed on superseded revision evidence; final emulator execution on the corrective head remains pending. |
 
 ## CI-exposed defects corrected during this round
 
@@ -55,7 +55,7 @@ exposed four defects in the round-10 changes themselves, all corrected:
 
 ## Honest summary
 
-The three critical production defects (P0-01/02/03) are corrected and emulator-verified:
+The critical production-defect corrections for P0-01/02/03 are implemented, with core emulator evidence in prior runs and residual matrix coverage honestly partial:
 106/106 instrumented tests passed in run 53042180196 (zero skipped, zero initialization
 failures — the full inventory executing for the first time since the round-9 blockage).
 During verification, CI exposed and this round corrected six additional defects in the

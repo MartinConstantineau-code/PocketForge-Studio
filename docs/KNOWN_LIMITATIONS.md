@@ -1,6 +1,6 @@
 # Known limitations
 
-Honest list, as of the Phase 3 hardening.
+Current status first. Historical round notes below are retained for traceability; where they conflict with the Round-10 status, the Round-10 status is authoritative.
 
 1. **Row-count matrix coverage is benchmark-scoped, not exhaustive.** Emulator CI includes
    1k/10k/100,001-record scenarios and the round-10 memory benchmark covers export peaks at
@@ -74,20 +74,18 @@ Honest list, as of the Phase 3 hardening.
 
 ## Targeted corrective round — remaining limitations (honest classification)
 
-1. **Genuine process-kill recovery testing**: instrumented tests approximate process
-   death through fresh JavaScript contexts, fresh engine instances and fresh
-   repository construction from durable state. True `kill -9` mid-operation requires
-   an external orchestrating runner because the test process dies with the app.
-   The reconciliation logic itself is verified through genuine recreation of every
-   layer except the OS process boundary.
+1. **Genuine process-kill recovery testing**: this older limitation is superseded for
+   the covered save-operation and restoration boundaries. Host orchestration now
+   force-stops the real application process and verifies recovery in a new process.
+   Remaining limitation: emulator process death is not identical to every OEM kill path.
 2. **Deterministic reordering of save completions**: the editor race tests use real
    timing with fault injection rather than controlled coroutine dispatchers — the
    ViewModel's use of viewModelScope/Main dispatcher makes full deterministic
    reordering impractical in instrumentation. Scenario coverage is real but
    scheduling is not barrier-controlled.
-3. **Constrained-memory benchmark**: the CI emulator has a fixed memory profile;
-   the low-memory configuration is approximated by peak-RSS assertions rather than
-   a physically constrained device. 100MB/100k benchmarks do execute fully.
+3. **Constrained-memory benchmark**: this older limitation is superseded in CI by a
+   genuine 1,536MB-RAM emulator configuration. Remaining limitation: an emulator is
+   still not a physical low-end device.
 4. **Snackbar status messages** (postStatus) are English-only; the dedicated recovery
    banner and backup outcome strings are fully localized en/fr-CA. Full string
    extraction of transient status messages is roadmap work.
@@ -207,10 +205,11 @@ machine but not each case individually automated.
   live-database candidates are covered by automated regression tests. Obsolete-data,
   conflicting-migration-evidence and missing-expected-records candidate fixtures are not
   yet automated.
-- **Concurrency matrix partial**: simultaneous additions (distinct and identical content)
-  are covered with deterministic overlap evidence. Concurrent update races, delete-update
-  races, clear-completed races in the two-WebView form are not yet automated; duplicate
-  delivery, ack loss and process-death reconciliation are covered by pre-existing tests.
+- **Concurrency matrix status superseded in Round 10**: simultaneous additions,
+  update/toggle races, delete races, clear-completed races, mixed operations and
+  identity/payload collisions are now covered by a 12-scenario two-WebView structural
+  matrix, subject to final CI evidence. Broader AI/proposal/save-failure chaos matrices
+  remain partial.
 - **AI-modified app export/restore leg**: mutations and close/reopen verification through
   genuinely modified application components are automated; the export/delete/restore/reopen
   leg specifically for AI-modified applications is not yet automated (covered for generic
@@ -221,10 +220,10 @@ machine but not each case individually automated.
 - **Renderer termination**: genuine renderer-process termination cannot be induced
   deterministically from instrumentation; the recovery logic is exercised through
   recreation stability tests.
-- **Interruption boundaries**: genuine in-progress interruption is automated at
-  midway_database_restoration. The remaining durable boundaries (project staging, workspace
-  extraction, pre/post-activation, cleanup) are covered by the round-4/5 fault-injection
-  matrix tests but not as measured benchmark scenarios.
+- **Interruption-boundary status superseded in Round 10**: genuine host-orchestrated
+  process death is now implemented at seven restoration lifecycle boundaries, subject
+  to final CI evidence. These are correctness/recovery boundaries, not measured
+  performance benchmark scenarios.
 
 ## Round-10 honest additions
 
