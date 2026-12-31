@@ -1274,6 +1274,94 @@ class Phase41EndToEndInstrumentedTest {
         }
     }
 
+    /**
+     * Round-10 P0-03: a valid encrypted database containing only unrelated tables
+     * (the audit's seed_check case) must NEVER qualify as authoritative when durable
+     * migration provenance records a different source inventory — and must never
+     * authorize deletion of legitimate recovery material.
+     */
+    @Test
+    fun unrelatedEncryptedDatabaseRejectedBySchemaIdentity() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_unrelated.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            // Unrelated database: single arbitrary table, validly encrypted with the correct key.
+            System.loadLibrary("sqlcipher")
+            val unrelated = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, ByteArray(32) { 1 }, null, null)
+            unrelated.execSQL("CREATE TABLE seed_check (id TEXT)")
+            unrelated.execSQL("INSERT INTO seed_check VALUES ('x')")
+            unrelated.close()
+            // Durable migration provenance records a DIFFERENT source inventory.
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory")
+                .writeText(org.json.JSONObject().put("tasks", 5).put("expenses", 3).toString())
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+                .writeText((System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000).toString())
+            createGenuinePlaintextDb(backup, "unrelated-backup-record")
+            var halted = false
+            try {
+                com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: com.example.data.local.LegacyDatabaseMigration.MigrationRecoveryRequiredException) {
+                halted = true
+            }
+            assertTrue("unrelated database contradicting migration provenance MUST halt", halted)
+            assertTrue("legitimate recovery material MUST survive", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-10 P0-03 positive control: a genuine migrated database whose tables MATCH
+     * the durable provenance passes authority and proceeds to eligible cleanup.
+     */
+    @Test
+    fun genuineMigratedDatabasePassesSchemaIdentity() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_genuine_identity.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            System.loadLibrary("sqlcipher")
+            val genuine = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, ByteArray(32) { 1 }, null, null)
+            genuine.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            genuine.execSQL("INSERT INTO tasks VALUES ('t1', 'genuine migrated record')")
+            genuine.close()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory")
+                .writeText(org.json.JSONObject().put("tasks", 1).toString())
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").writeText("ACTIVATION_COMPLETED|1")
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at")
+                .writeText((System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000).toString())
+            createGenuinePlaintextDb(backup, "genuine-backup-record")
+            // Must NOT halt — genuine database with matching provenance is authoritative.
+            com.example.data.local.DatabaseStartupCoordinator.prepareStartup(context, ByteArray(32) { 1 }, dbName)
+            assertTrue(dbFile.exists())
+            assertFalse("eligible cleanup proceeds after positive validation", backup.exists())
+        } finally {
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
     @Test
     fun startupSequenceCorruptCandidateNeverPromoted() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

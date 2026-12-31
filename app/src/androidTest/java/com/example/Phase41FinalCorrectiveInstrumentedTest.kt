@@ -765,7 +765,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             put("targetStack", "Flutter")
         }.toString()
         val indexHtml = "<html><body>legacy application content</body></html>"
-        val binaryAsset = ByteArray(256) { i -> ((i * 37 + 11) % 251).toByte() }
+        val binaryAsset = ByteArray(256) { i -> i.toByte() } // all byte values 0..255 incl. invalid UTF-8 and null bytes
         fun sha256(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256")
             .digest(b).joinToString("") { "%02x".format(it) }
         // v2 exact records document: one table, two rows with original ids.
@@ -847,6 +847,13 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val restored2 = repo.projects.first().first { it.name == "LegacyV2Fixture" }
         val rows2 = repo.previewEngine(restored2.id).queryTableRecordsJsonSync("tasks")
         assertTrue("historical records must survive the v2 -> v3 -> restore chain", rows2.contains("legacy-row-1"))
+        // Round-10 P0-01: binary content byte-exact after BOTH restoration stages —
+        // original length, digest and exact equality, never UTF-8-reconstructed size.
+        val binFile2 = java.io.File(ctx.filesDir, "workspaces/project_${restored2.id}/assets/binary.bin")
+        assertTrue("binary must survive the full historical conversion chain", binFile2.isFile)
+        val chainBytes = binFile2.readBytes()
+        assertEquals("restored byte length must equal original (never UTF-8-reconstructed)", binaryAsset.size, chainBytes.size)
+        assertTrue("binary content must be exactly equal after v2 -> v3 -> restore", chainBytes.contentEquals(binaryAsset))
         recordBenchmark("legacy-import", exportM, restoreM,
             "historicalFormatVersion=2,importMs=$importMs",
             backupBytes = fixtureFile.length(), recordCount = 2)

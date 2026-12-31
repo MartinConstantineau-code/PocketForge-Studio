@@ -961,6 +961,13 @@ class ForgeRepository(
                             fileManager.restoreProposalFileBytes(
                                 newId, path.removePrefix("proposals/"), java.io.File(entry.workspaceFilesDir, path)
                             )
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path) && !path.startsWith("proposals/")) {
+                            // Round-10 P0-01: byte-exact restoration for legacy in-memory
+                            // entries — arbitrary binary content can never pass through
+                            // the UTF-8 text channel.
+                            fileManager.restoreWorkspaceFileBytesArray(newId, path, entry.filesBytes.getValue(path))
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path) && path.startsWith("proposals/")) {
+                            fileManager.restoreProposalFileBytesArray(newId, path.removePrefix("proposals/"), entry.filesBytes.getValue(path))
                         } else {
                             val content = workspaceContent(path)
                             if (path.startsWith("proposals/")) {
@@ -985,6 +992,9 @@ class ForgeRepository(
                             val source = java.io.File(entry.workspaceFilesDir, path)
                             !restored.isFile || restored.length() != source.length() ||
                                 !sameBytes(restored, source)
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path)) {
+                            val restoredFile = java.io.File(fileManager.getProjectDir(newId), path)
+                            !restoredFile.isFile || !restoredFile.readBytes().contentEquals(entry.filesBytes.getValue(path))
                         } else {
                             fileManager.readSingleFile(newId, path) != workspaceContent(path)
                         }

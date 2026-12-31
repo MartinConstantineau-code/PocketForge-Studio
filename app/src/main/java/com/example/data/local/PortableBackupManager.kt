@@ -44,6 +44,11 @@ class PortableBackupManager(private val context: Context) {
         val blueprintJson: String,
         val targetStack: String,
         val files: Map<String, String>,
+        // Round-10 P0-01: byte-exact workspace content for legacy in-memory entries.
+        // The text map above is retained for metadata compatibility; restoration MUST
+        // prefer this byte-exact representation whenever present — UTF-8 transcoding of
+        // arbitrary binary content is irreversible corruption.
+        val filesBytes: Map<String, ByteArray>? = null,
         // v2: exact backup-format JSON (schema + every row with original ids/types).
         val recordsJson: String? = null,
         // v2: [{"table","rowCount"}] inventory used for post-restore verification.
@@ -673,6 +678,9 @@ class PortableBackupManager(private val context: Context) {
             val projectText = files["project_$index/project.json"]?.toString(Charsets.UTF_8) ?: break
             val projectJson = JSONObject(projectText)
             val projectFiles = mutableMapOf<String, String>()
+            // Round-10 P0-01: byte-exact workspace content is the authoritative restoration
+            // representation — arbitrary binary content can never survive UTF-8 transcoding.
+            val projectFilesBytes = mutableMapOf<String, ByteArray>()
             val prefix = "project_$index/files/"
             files.filterKeys { it.startsWith(prefix) }.forEach { (key, data) ->
                 val rel = key.removePrefix(prefix)
@@ -680,6 +688,9 @@ class PortableBackupManager(private val context: Context) {
                 if (expected != null && sha256(data) != expected) {
                     checksumErrors.add("$rel (checksum mismatch)")
                 } else {
+                    projectFilesBytes[rel] = data
+                    // The text map is retained lossily only for legacy metadata inspection;
+                    // restoration never consumes it when bytes are available.
                     projectFiles[rel] = data.toString(Charsets.UTF_8)
                 }
             }
@@ -723,6 +734,7 @@ class PortableBackupManager(private val context: Context) {
                     blueprintJson = projectJson.optString("blueprintJson", "{}"),
                     targetStack = projectJson.optString("targetStack", "Flutter"),
                     files = projectFiles,
+                    filesBytes = projectFilesBytes,
                     recordsJson = recordsJson,
                     recordInventoryJson = inventoryJson,
                     legacyRecords = projectRecords,

@@ -80,7 +80,8 @@ object DatabaseStartupCoordinator {
                 // destroy when no database and no recovery material exist.
             }
             LegacyDatabaseMigration.LiveDatabaseAuthority.INVALID_OR_UNREADABLE,
-            LegacyDatabaseMigration.LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT -> {
+            LegacyDatabaseMigration.LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT,
+            LegacyDatabaseMigration.LiveDatabaseAuthority.SCHEMA_IDENTITY_MISMATCH -> {
                 if (hasRecoveryMaterial) {
                     throw LegacyDatabaseMigration.MigrationRecoveryRequiredException(
                         "Your data needs recovery before the app can safely start. " +

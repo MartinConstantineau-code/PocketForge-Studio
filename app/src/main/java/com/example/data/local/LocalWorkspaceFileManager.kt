@@ -247,6 +247,18 @@ class LocalWorkspaceFileManager(private val context: Context) {
         } catch (_: Exception) { /* stamps accelerate classification; never block restoration */ }
     }
 
+    /** Round-10 P0-01: stamp proposal provenance from in-memory bytes. */
+    private fun stampProposalBytesContent(stateDir: File, rel: String, bytes: ByteArray) {
+        try {
+            stateDir.mkdirs()
+            val f = File(stateDir, "proposal-stamps.json")
+            val obj = if (f.isFile) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            obj.put(rel, digest.joinToString("") { "%02x".format(it) })
+            f.writeText(obj.toString())
+        } catch (_: Exception) { /* stamps accelerate classification; never block restoration */ }
+    }
+
     /**
      * Dedicated restoration channel for internal proposal files (P1-12). A proposal
      * restored as a plain workspace file would lose its provenance and corrupt the
@@ -279,6 +291,28 @@ class LocalWorkspaceFileManager(private val context: Context) {
                     throw java.io.IOException("Could not restore proposal atomically: $clean")
                 }
                 stampProposalBytes(state, clean, source)
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
+                recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
+            }
+        }
+
+        /** Round-10 P0-01: byte-exact proposal restoration from memory. */
+        suspend fun restoreProposalFileBytesArray(projectId: Long, originalPath: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                candidate.parentFile?.mkdirs()
+                val tmp = File(candidate.parentFile, candidate.name + ".restore-tmp")
+                tmp.outputStream().use { it.write(bytes) }
+                if (candidate.exists()) candidate.delete()
+                if (!tmp.renameTo(candidate)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore proposal atomically: $clean")
+                }
+                stampProposalBytesContent(state, clean, bytes)
                 recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
                 recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
             }
@@ -673,6 +707,29 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 source.inputStream().use { input ->
                     tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
                 }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore file atomically: $path")
+                }
+                recordOwnership(projectId, path, "LEGACY_UNKNOWN")
+            }
+        }
+
+    /**
+     * Round-10 P0-01: byte-exact restoration from an in-memory source. Arbitrary binary
+     * content must round-trip byte-for-byte — text transcoding destroys anything outside
+     * the platform charset. Used by the legacy backup pathway where entries are materialized
+     * in memory rather than file-backed.
+     */
+    suspend fun restoreWorkspaceFileBytesArray(projectId: Long, relativePath: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val target = File(getProjectDir(projectId), path)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".restore-tmp")
+                tmp.outputStream().use { it.write(bytes) }
                 if (target.exists()) target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.delete()

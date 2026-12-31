@@ -215,7 +215,10 @@ object LegacyDatabaseMigration {
          *  implying data was copied — an empty schema can never silently satisfy authority. */
         EMPTY_SCHEMA_CONFLICT,
         /** Plaintext database at the live path — migration still required, not yet authoritative. */
-        PLAINTEXT_UNMIGRATED
+        PLAINTEXT_UNMIGRATED,
+        /** Valid encrypted database whose tables contradict durable migration provenance —
+         *  a valid-but-unrelated database can never be authoritative. */
+        SCHEMA_IDENTITY_MISMATCH
     }
 
     fun validateLiveDatabaseAuthority(dbFile: File, passphrase: ByteArray?, completionEvidenceExists: Boolean): LiveDatabaseAuthority {
@@ -237,15 +240,34 @@ object LegacyDatabaseMigration {
                 db.close()
                 return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
             }
-            val tableCount = try {
+            val tableNames = try {
+                val names = mutableListOf<String>()
                 db.rawQuery(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'",
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%'",
                     null
-                ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
-            } catch (_: Exception) { -1L }
+                ).use { c -> while (c.moveToNext()) names.add(c.getString(0)) }
+                names
+            } catch (_: Exception) {
+                db.close()
+                return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
+            }
             db.close()
-            if (tableCount < 0) return LiveDatabaseAuthority.INVALID_OR_UNREADABLE
-            if (tableCount == 0L && completionEvidenceExists) return LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT
+            if (tableNames.isEmpty() && completionEvidenceExists) return LiveDatabaseAuthority.EMPTY_SCHEMA_CONFLICT
+            // Round-10 P0-03: schema-identity validation against durable migration provenance.
+            // A valid encrypted database containing unrelated tables can never be authoritative
+            // for a migration whose source inventory is durably recorded. Databases predating
+            // provenance evidence (legitimate historical installations) degrade to structural
+            // validation — the documented compatibility path.
+            val inventoryFile = java.io.File(dbFile.parentFile, dbFile.name + ".migration-inventory")
+            if (inventoryFile.isFile) {
+                try {
+                    val invObj = org.json.JSONObject(inventoryFile.readText())
+                    val required = invObj.keys().asSequence().toList()
+                    if (required.isNotEmpty() && !required.all { it in tableNames }) {
+                        return LiveDatabaseAuthority.SCHEMA_IDENTITY_MISMATCH
+                    }
+                } catch (_: Exception) { /* unreadable provenance degrades to structural */ }
+            }
             LiveDatabaseAuthority.VALID
         } catch (_: Exception) {
             LiveDatabaseAuthority.INVALID_OR_UNREADABLE
@@ -480,10 +502,54 @@ object LegacyDatabaseMigration {
         if (!dbFile.isFile) return MigrationReport(migrated = false, tablesCopied = 0, rowsCopied = 0, backupPath = null)
         if (!isPlaintextSqlite(dbFile)) return MigrationReport(false, 0, 0, null)
 
-        // 1. Preserve the original first.
+        // Round-10 P0-02: a corrupted or truncated live database that retains its SQLite
+        // header must NEVER destroy a previously healthy backup. The sequence is:
+        // validate the live original FIRST, checkpoint committed WAL state into the main
+        // file, stage the replacement backup separately, validate the staged copy, and
+        // only then replace the previous recovery copy through a filesystem transition
+        // the recovery coordinator can unwind. The prior backup survives every failure.
+        if (!validatePlaintextCandidate(dbFile)) {
+            android.util.Log.w(
+                "LegacyMigration",
+                "live plaintext database failed validation — migration halted, existing backup preserved"
+            )
+            return MigrationReport(migrated = false, tablesCopied = 0, rowsCopied = 0, backupPath = null)
+        }
         persistMigrationState(dbFile, dbName, MigrationState.IN_PROGRESS)
+
+        // Consistent snapshot: committed WAL content must be checkpointed into the main
+        // file before copying — copying the main file alone can silently lose committed
+        // transactions residing in the WAL sidecar.
+        try {
+            val rw = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            try {
+                rw.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            } catch (_: Exception) { /* not WAL mode or already checkpointed — copy is still consistent for rollback-journal dbs */ }
+            rw.close()
+        } catch (_: Exception) { /* validation above already established readability */ }
+
+        // Staged replacement: the previous backup is preserved until the staged copy is
+        // independently validated. Rename-over replaces atomically on supported filesystems.
+        val stagedBackup = File(dbFile.parentFile, dbName + BACKUP_SUFFIX + ".staged")
+        stagedBackup.delete()
+        dbFile.copyTo(stagedBackup, overwrite = false)
+        if (!validatePlaintextCandidate(stagedBackup)) {
+            stagedBackup.delete()
+            throw IllegalStateException(
+                "Staged migration backup failed validation — previous backup preserved, migration aborted."
+            )
+        }
+        val priorBackupExisted = backup.isFile
         backup.delete()
-        dbFile.copyTo(backup, overwrite = false)
+        if (!stagedBackup.renameTo(backup)) {
+            stagedBackup.copyTo(backup, overwrite = true); stagedBackup.delete()
+        }
+        if (!backup.isFile && priorBackupExisted) {
+            throw IllegalStateException("Replacement backup activation failed — migration aborted before any irreversible step.")
+        }
 
         try {
             // 2. Read the plaintext original with the system SQLite library (plaintext
@@ -546,6 +612,17 @@ object LegacyDatabaseMigration {
             // Durable state BEFORE the completion marker: activation is the irreversible
             // transition, so its evidence must exist even if the process dies before the
             // marker write or the marker write itself fails.
+            // Round-10 P0-03: durable migration provenance — the source table inventory
+            // is persisted as activation evidence. Startup validation uses it to distinguish
+            // a genuine migrated database from a valid-but-unrelated encrypted database:
+            // authority requires the migration-time tables to still exist. Row counts are
+            // intentionally NOT enforced on ordinary startups (data legitimately changes);
+            // inventory equality is verified only as migration-time provenance.
+            try {
+                val invObj = org.json.JSONObject()
+                inventory.forEach { (table, rows) -> invObj.put(table, rows) }
+                java.io.File(dbFile.parentFile, dbName + ".migration-inventory").writeText(invObj.toString())
+            } catch (_: Exception) { /* inventory evidence failure degrades validation to structural-only */ }
             val activationRecorded = persistMigrationState(dbFile, dbName, MigrationState.ACTIVATION_COMPLETED)
             val stamped = stampMigrationCompleted(dbFile, dbName)
             if (!stamped || !activationRecorded) {
