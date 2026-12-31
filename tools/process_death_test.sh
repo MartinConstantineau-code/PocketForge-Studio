@@ -10,8 +10,8 @@
 # Exits non-zero if any phase fails or the process identity did not change.
 
 set -e
-PKG=com.example
-TESTPKG=com.example.test
+PKG=com.aistudio.forgelocal.vqxkzn
+TESTPKG=com.aistudio.forgelocal.vqxkzn.test
 RUNNER=androidx.test.runner.AndroidJUnitRunner
 CLASS=com.example.ProcessDeathTest
 
