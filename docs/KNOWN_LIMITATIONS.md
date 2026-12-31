@@ -54,3 +54,14 @@ Honest list, as of the Phase 3 hardening.
 - Exported Flutter persistence is unencrypted SQLite by design; documented in EXPORT_PARITY.md.
 - AI-edit undo stack is in-memory (file-history archive provides durable recovery).
 - Package name/signing/privacy policy remain pre-release chores (see ROADMAP.md).
+
+## Phase 4.1 final corrective round — updated limitations
+
+- **Editor barrier scenario**: the exact mid-deletion suspension test described in the
+  corrective audit is covered indirectly through production navigation/failure tests;
+  direct deterministic suspension inside the deletion is not instrumented.
+- **100 MB workspace benchmark**: scaled to 12 MB in CI (emulator constraints).
+- **Legacy backup parsing**: v1/v2 restore parses entries file-by-file in memory;
+  v3 pipelines are fully streamed.
+- **Per-file workspace memory**: a single workspace file is read whole during restore;
+  memory is bounded by the largest single file, not the whole workspace.

@@ -79,3 +79,18 @@ Every row is a permanent regression test. "Emulator" = instrumented Android test
 |---|------|----------|
 | 1 | Completed migration + missing db → no resurrection | marker gate in migrateIfNeeded |
 | 2 | Deletion accounts for sidecars/plaintext leftovers | deleteProject artifact list |
+
+## Final corrective round additions (permanent)
+
+| Finding | Test | Location | Type |
+|---|---|---|---|
+| P0-01 | draftWriteFailureDuringProjectClosurePreservesEditorContent | Phase41FinalCorrectiveInstrumentedTest | instrumented, fault injection |
+| P0-01 | draftWriteFailureDuringProjectSwitchPreservesBothEditors | same | instrumented |
+| P0-01 | explicitDiscardAllowsNavigation | same | instrumented |
+| P0-02 | restorationOutcomeMatrixCountsExactlyOnce | same | instrumented, fault injection |
+| P0-03 | rollbackCleanupConvergesAcrossRestartsDespiteFailures | same | instrumented, fault injection |
+| P1-05 | adversarialUserFilesSurviveRegenerationBackupRestore | same | instrumented |
+| P1-06 | delimiterCollisionPayloadsProduceDistinctOperations | same | instrumented |
+| P1-07 | 11 typed-binding validation tests | IncrementalAiEditorStorageContractTest | unit |
+| P1-08 | largeWorkspaceBackupRestoreStaysMemoryBounded | Phase41FinalCorrectiveInstrumentedTest | instrumented benchmark |
+| P1-09 | migrationRetentionNeverDeletesMarkerBeforePlaintextArtifacts | same | instrumented |

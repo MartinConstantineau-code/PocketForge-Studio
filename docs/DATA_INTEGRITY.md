@@ -121,3 +121,18 @@ chunks through a temporary file. Benchmark evidence: instrumented tests
 `backupMemoryScalingBenchmark` / `backupMemoryBenchmarkLargestSize` measure peak heap
 at 1,001/10,000/100,001 records — assertions require sub-linear scaling. Results are
 written to `backup-memory-benchmark.csv` on the test device during CI runs.
+
+## Final corrective round — updated guarantees
+
+- **Editor persistence**: navigation never discards user content when draft persistence
+  fails; the failure is visible with retry/copy/discard recovery, and draft operations
+  are mutex-serialized with post-suspension revalidation.
+- **Restoration outcomes**: every restored project receives exactly one final outcome;
+  restored counts only after confirmed activation; cleanup gaps are explicit warnings,
+  never silent, and converge automatically.
+- **Rollback durability**: incomplete cleanups remain discoverable in a durable ledger
+  and retry until verified complete across restarts.
+- **Operation identity**: payload identity uses versioned length-prefixed serialization —
+  delimiter collisions impossible; legacy rows compare under their original format.
+- **AI edits**: typed storage-binding validation rejects table/key exchanges, dead-string
+  or comment-only retentions, stale metadata and unresolvable dynamic bindings.

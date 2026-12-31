@@ -46,3 +46,12 @@ recoverably on first launch: the plaintext original is preserved as a backup fil
 the encrypted replacement is validated table-by-table before activation, and an
 interrupted migration resumes safely on the next launch. If the migration cannot
 complete, the original database is untouched and the error says exactly where it is.
+
+## Streaming pipeline (final corrective round)
+
+Backup export and restore are bounded-memory end to end: workspace files stream
+disk→archive in 64 KiB chunks, records stream row-by-row, containers decrypt to staging
+rather than memory, entries extract to disk, and restoration streams records from disk.
+Extraction staging is temporary working storage — released after every restore/preview
+and swept when interrupted. Temporary storage consumption approximates the plaintext
+archive size during import; peak working memory stays bounded.

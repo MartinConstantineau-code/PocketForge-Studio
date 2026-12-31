@@ -894,7 +894,7 @@ class ForgeRepository(
                     if (recordsReader != null) {
                         // v2 exact restoration: schemas, original ids, exact typed values.
                         maybeInjectFault("midway_database_restoration")
-                        val stats = previewEngine(newId).restoreBackupJson(recordsReader)
+                        val stats = recordsReader.use { previewEngine(newId).restoreBackupJson(it) }
                         // Post-restore verification against the backup inventory.
                         entry.recordInventoryJson?.let { invText ->
                             val invArr = org.json.JSONArray(invText)
