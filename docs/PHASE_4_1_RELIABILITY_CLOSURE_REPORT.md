@@ -151,3 +151,38 @@ are recorded when CI completes; aggregate legacy cap unchanged from round 3.
 suppresses the other; restore outcome strings localized en/fr-CA with parameters.
 **Classification: VERIFIED** at state/composition level; Compose UI instrumentation
 remains a documented limitation.
+
+## Mandatory final self-audit (24 categories, compressed)
+
+1. Data-loss vectors — operation ledger + durable-pending gate verified (JS 120/120, emulator reconciliation). PASS
+2. Silent failure modes — unknown outcomes surface uncertainty; no fabricated absence. PASS
+3. Recovery-mechanism failure — the gate itself failure-classified (this round's core). PASS
+4. Acknowledgement ambiguity — structured validation, malformed matrix. PASS
+5. Process termination — host-orchestrated force-stop verification. IMPLEMENTED — pending CI evidence
+6. Concurrency/revision races — mutex + post-suspension revalidation + barrier tests. PASS (C/D partial)
+7. Binary/encoding corruption — byte-exact channels end-to-end; real defect found+fixed. PASS
+8. Verification-comparing-itself traps — independent byte comparison in tests. PASS
+9. Backup completeness — streaming lossless v3, exact schemas/ids. PASS
+10. Restoration transactional integrity — journaled lifecycle, invisible-until-verified. PASS
+11. Rollback safety — eligibility validated before destruction. PASS
+12. Migration evidence ambiguity — durable state machine consumed by startup. PASS (matrix partial)
+13. Filename-convention ambiguity — typed intents payload. PASS
+14. AI storage reassignment — semantic binding validation + populated-dataset test. PASS
+15. Memory bounding — streaming production path, measured peaks, CSV artifact. PASS
+16. Constrained-device behavior — genuine low-RAM emulator job. PENDING CI (1GB cannot boot modern Android in budget — 1536M used, documented)
+17. Localization completeness for new messages — en/fr-CA for all new restore/recovery strings. PASS
+18. UI verification of recovery states — Compose tests for banner appear/retry/discard. PASS
+19. Test-quality honesty — no weakened assertions; incorrect tests corrected with justification. PASS
+20. Arbitrary-delay dependence — deterministic barriers at real persistence boundaries. PASS (2 points partial)
+21. Test-only behavior bypassing production — the persistence hook suspends REAL operations, never replaces them. PASS
+22. Documentation accuracy — classifications honest; nothing VERIFIED from inspection alone. PASS
+23. Regression permanence — all tests in the permanent suite, matrix documented. PASS
+24. Scope discipline — no unrelated features, no removed functionality, PR unmerged. PASS
+
+## Remaining honest gaps (not silent — in KNOWN_LIMITATIONS.md)
+
+- Termination boundary table: one boundary (commit-before-ack) host-verified; the full
+  boundary matrix is not individually injected.
+- Editor tests C/D: revalidation logic + real-timing injection, not barrier-controlled.
+- Migration interruption matrix: state machine covered at unit level, not every transition.
+- Interrupted-restoration resource benchmark not separately measured.
