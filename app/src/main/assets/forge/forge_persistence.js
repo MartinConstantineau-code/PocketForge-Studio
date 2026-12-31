@@ -362,7 +362,12 @@
           if (!validRecordId(r.id)) return null;
         }
         if (kind === "toggle") {
-          if (typeof r.status !== "string" || !r.status.length) return null;
+          // Round-7 F-04: the resulting status is validated against the actual
+          // native operation contract — the toggle implementation can only ever
+          // produce these documented statuses. Any other string ("invalid-state",
+          // numeric, empty, null) can never establish confirmed success.
+          if (typeof r.status !== "string" ||
+              VALID_TOGGLE_STATUSES.indexOf(r.status) < 0) return null;
         }
         if (kind === "remove" || kind === "clear") {
           if (typeof r.affected !== "number" || !isFinite(r.affected) ||
@@ -383,6 +388,7 @@
     // serializes (SqlOpError lowercased), minus none/unknown which are never
     // authoritative terminal outcomes.
     var RECOGNIZED_REJECTIONS = ["validation", "database", "storage", "unavailable", "conflict"];
+    var VALID_TOGGLE_STATUSES = ["Open", "Done"];
 
     function supportedVersion(r) {
       // Round-6 B-03: unsupported protocol versions never authorize anything, in

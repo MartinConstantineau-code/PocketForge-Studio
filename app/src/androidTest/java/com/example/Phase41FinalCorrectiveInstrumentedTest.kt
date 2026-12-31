@@ -618,7 +618,18 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
         f.parentFile?.mkdirs()
         if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,revision,device,api,abi,heap_limit_mb,extra\n")
-        val csvLine = "$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$revision,$device,$api,$abi,$heapLimitMb,$extra"
+        // Round-7 F-05: proper CSV serialization — any field containing a comma,
+        // quote or newline is quoted per RFC 4180, so arbitrary metadata can never
+        // corrupt the measurement record structure.
+        fun csvField(v: String): String =
+            if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
+                "\"" + v.replace("\"", "\"\"") + "\"" else v
+        val csvLine = listOf(
+            csvField(scenario), exportM.heapIncreaseMb.toString(), exportM.rssIncreaseMb.toString(),
+            exportM.durationMs.toString(), restoreM.heapIncreaseMb.toString(), restoreM.rssIncreaseMb.toString(),
+            restoreM.durationMs.toString(), csvField(revision), csvField(device), api.toString(),
+            csvField(abi), heapLimitMb.toString(), csvField(extra)
+        ).joinToString(",")
         f.appendText(csvLine + "\n")
         // Round-6 A-05: machine-readable logcat evidence channel. Instrumentation
         // teardown uninstalls the application and wipes its external files directory,
