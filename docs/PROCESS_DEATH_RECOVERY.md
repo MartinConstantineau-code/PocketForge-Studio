@@ -1,64 +1,49 @@
-# Process-Death Recovery
+# Process-Death Recovery Verification (round 5)
 
-Phase 4.1 reliability closure (P0-03).
+## Design
 
-## Why process termination is a normal operating condition
+Genuine mid-operation process death is verified by host orchestration, never simulated
+inside the test process. `tools/process_death_test.sh` implements a three-phase
+externally orchestrated design per checkpoint:
 
-Android may kill the application process at any time — memory pressure, user
-action, system update. Every durable guarantee must survive it. Object recreation
-(WebView rebuild, engine reopening) is NOT equivalent evidence and is never
-represented as such: only the externally orchestrated test below terminates the
-real process.
+1. **Phase 1 — suspend inside the active operation.** The application executes the real
+   production persistence/mutation path with a test checkpoint armed
+   (`MutationTestCheckpoints`). When the operation reaches the checkpoint — inside the
+   genuine implementation, never a replacement — it writes a readiness file containing
+   the checkpoint name, its own process id and a timestamp, then suspends permanently.
+   The database engine stays open; the operation never returns.
+2. **Host verification and force-stop.** The host waits for the readiness file, parses
+   it with a proper JSON parser (python3 — never regexes, which can capture digits from
+   property names), validates a positive-integer PID, confirms the live process matches
+   the app-recorded PID, then force-stops the application and confirms the process is
+   gone. Missing, malformed or contradictory evidence FAILS the verification — warnings
+   are never accepted as evidence.
+3. **Phase 2 — relaunch and recovery verification.** The application relaunches, records
+   its new process id (verified positive, distinct from the suspended one), and executes
+   the production reconciliation pathway. Per-checkpoint expectations are verified
+   against actual persisted state.
 
-## Verification architecture
+## Checkpoint matrix
 
-The test controller must survive the death of the application under test, so
-orchestration lives on the host, not in the application process:
-
-1. `tools/process_death_test.sh` drives two instrumentation phases over adb.
-2. Phase 1 (`setupLeavesVerifiablePendingOperation`): a mutation commits natively
-   while its acknowledgement is interrupted — the durable pending envelope in
-   `_forge_pending` remains outstanding. Only the project id passes to phase 2.
-3. The host runs `am force-stop`, then verifies the process is gone and later
-   verifies the process identifier changed (a reused pid would invalidate the test).
-4. Phase 2 (`verifyRecoveryAfterProcessDeath`): in the new process, the original
-   operation identity is recovered from actual persisted application state — the
-   `_forge_pending` ledger, never provided manually — the runtime is recreated
-   through the production WebView pathway, and reconciliation must settle the
-   envelope without duplicating the committed record.
-
-## What guarantees this establishes
-
-- Pending-operation identity survives genuine process termination.
-- Reconciliation uses the original identity — never a replacement id.
-- A committed mutation is never re-executed after recovery.
-- An uncommitted mutation is resubmitted with its original identity, which
-  exactly-once replay protection renders duplication-proof.
-- Intentional identical operations remain supported (fingerprint distinction).
-
-## Lifecycle coverage
-
-Termination at every transaction boundary is safe by construction:
-
-| Boundary | Recovery behaviour |
+| Checkpoint | Expected after relaunch |
 |---|---|
-| Before pending persistence | Nothing submitted; user input still in the form; explicit retry |
-| During pending persistence | Write outcome unknown → mutation never submitted; retry with original identity resolves (`identical` → proceed) |
-| After pending persistence, before mutation | Envelope outstanding, no outcome → resubmitted with original identity on next launch |
-| During mutation execution | Either committed (outcome found) or not (resubmission, replay-protected) |
-| After commit, before ack | Envelope outstanding + outcome committed → finalized without re-execution |
-| During finalization | Envelope may survive — next reconciliation finalizes idempotently |
-| During reconciliation | Reconciliation is idempotent and re-runs on every runtime creation |
+| before pending persistence | no envelope, no record, nothing to reconcile |
+| after pending persistence | envelope present, zero committed; reconciliation converges to exactly one |
+| before mutation | same — atomic rollback inside the engine |
+| during transaction | same — uncommitted transaction rolled back by SQLite |
+| after commit before acknowledgement | exactly one committed record survives; no duplication on reconciliation |
 
-## Independent WebViews
+Not instrumented as suspension points (documented limitation): during acknowledgement
+handling, before finalization, during reconciliation — these execute inside the
+JavaScript runtime rather than native code; their recovery behavior is covered by the
+reconciliation replay test matrix instead. The checkpoints suspend execution for
+testing but never replace the actual persistence or transaction implementation —
+disarmed, a checkpoint is a single reference comparison.
 
-`pendingOperationReconcilesAcrossWebViewRecreationWithoutDuplication` exercises two
-genuine WebView instances (separate JavaScript contexts) with independent
-destruction and recreation. Concurrent reconciliation is serialized by the native
-exactly-once mechanism: whichever runtime resubmits first establishes the outcome;
-the other's resubmission is a replay-protected no-op returning the original result.
+## PID verification
 
-## CI
-
-The `encrypted-storage` workflow runs the orchestration as an independently
-identifiable step after the main instrumentation suite.
+Process identity is verified by the application recording `android.os.Process.myPid()`
+into JSON evidence at each phase; the host parses with a real JSON parser, validates
+positive integers, cross-checks the live process list, and requires the post-relaunch
+PID to differ from the suspended one. Regex extraction of digits from raw output is
+prohibited: it can capture digits from property names (the round-4 `processIdPhase2` defect).
