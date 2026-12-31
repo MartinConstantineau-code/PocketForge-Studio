@@ -1,6 +1,13 @@
 # Upgrade, recovery and verification
 
-Baseline commit `d356202be6254f60634bd173f53a53b32daac42f`. Treat this revision as an internal test build until the Android, emulator and Flutter jobs pass and the device checks below are complete.
+**Historical pre-Phase-4.1 upgrade runbook.** Baseline commit
+`d356202be6254f60634bd173f53a53b32daac42f`. Portions of this document are superseded:
+portable encrypted backups, automatic encrypted-database migration and restoration
+lifecycle handling are now covered by the Phase 4.1 implementation and evidence. Use
+`docs/KNOWN_LIMITATIONS.md`, `docs/PHASE_4_1_RESIDUAL_RISK_REPORT.md`,
+`docs/BACKUP_FORMAT_V3.md` and the current corrective reports as authoritative for present
+capabilities. This file is retained for upgrade-runbook context, not as the current
+capability matrix.
 
 ## Existing installations
 

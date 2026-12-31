@@ -54,6 +54,9 @@ class AppSpecificationTest {
         val sqlWarning = warnings.firstOrNull { it.blockId == "b2" }
         assertTrue("SQL form on native flutter must produce a warning", sqlWarning != null)
         assertEquals(AppSpecification.Support.DEGRADED, sqlWarning!!.support)
+        assertTrue(sqlWarning.explanation.contains("generated sqflite persistence layer"))
+        assertTrue(sqlWarning.explanation.contains("plain SQLite"))
+        assertFalse(sqlWarning.explanation.contains("need the developer to wire sqflite"))
     }
 
     @Test

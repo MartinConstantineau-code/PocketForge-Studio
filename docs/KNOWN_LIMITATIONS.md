@@ -3,7 +3,7 @@
 Current status first. Historical round notes below are retained for traceability; where they conflict with the Round-10 status, the Round-10 status is authoritative.
 
 1. **Row-count matrix coverage is benchmark-scoped, not exhaustive.** Emulator CI includes
-   1k/10k/100,001-record scenarios and the round-10 memory benchmark covers export peaks at
+   1,001/10,000/100,001-record scenarios and the round-10 memory benchmark covers export peaks at
    1,001, 10,000 and 100,001 records. This does not prove every row type, blob mix or
    schema shape; see the round-10 residual-risk report.
 2. **Generated Flutter export persistence works but is unencrypted.** The exported sqflite
@@ -22,7 +22,7 @@ Current status first. Historical round notes below are retained for traceability
    not real post-quantum protection. Labeled "(Lab)".
 7. **LoRA tuning is a word-weight experiment**, not neural fine-tuning.
 8. **Records are excluded from structure-only backups** by design; complete-mode backups
-   (format v2) are lossless. Legacy v1 backups restore rows without original ids/dates —
+   (current streaming format v3) are lossless. Legacy v1 backups restore rows without original ids/dates —
    honestly labeled at restore time.
 9. **Rollback keeps 3 snapshots** per project; deeper history is per-file only.
 10. **In the small embedded preview**, dense generated apps can overlap their bottom
@@ -41,7 +41,7 @@ Current status first. Historical round notes below are retained for traceability
 
 ## Resolved in Phase 4.1
 
-- ~~200-row backup truncation~~ — fixed (streaming exact export, format v2).
+- ~~200-row backup truncation~~ — fixed (streaming exact export; v2 introduced completeness and v3 is the current encrypted streaming format).
 - ~~Backup read failures producing empty-but-valid-looking backups~~ — fixed (loud abort).
 - ~~Duplicate records on retry after lost acknowledgement~~ — fixed (exactly-once v3 operations).
 - ~~Content-matching as duplicate proof~~ — removed for v3-capable runtimes.
@@ -138,7 +138,7 @@ Executed through the production streaming URI workflow with 25 ms peak heap/RSS 
 
 | Scenario | Standard emulator | Constrained emulator (1,536 MB) |
 |---|---|---|
-| 1,000 records | implemented (CI) | not executed |
+| 1,001 records | implemented (CI) | not executed |
 | 10,000 records | implemented (CI) | not executed |
 | 100,001 records | implemented (CI) | implemented (CI) |
 | 100 MB workspace | implemented (CI) | not executed |
@@ -153,9 +153,11 @@ Not implemented as standalone numerical benchmarks: separate large-binary and
 many-small-files scenarios, legacy import benchmark, insufficient-storage and
 interrupted-restoration duration measurements, per-phase preview/verification duration
 columns in the CSV, temporary storage consumption and remaining-artifact numeric columns,
-native memory as a separate column (VmRSS includes native allocations). Device RAM of the
-emulator configuration is documented in CI (2 GB standard / 1,536 MB constrained); the
-CSV carries heap limit, API level, ABI, device model and revision. Nothing is fabricated.
+native memory as a separate column in the general workspace benchmark CSV (VmRSS includes
+native allocations). The dedicated backup-memory CSV/JSON artifacts do report managed heap,
+native heap and VmRSS separately. Device RAM of the emulator configuration is documented
+in CI (2 GB standard / 1,536 MB constrained); the CSV carries heap limit, API level, ABI,
+device model and revision. Nothing is fabricated.
 
 ### Process-death matrix coverage (P0-02)
 

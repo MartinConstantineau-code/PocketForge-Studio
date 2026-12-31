@@ -51,7 +51,9 @@ object AppSpecification {
             notes = "Preview uses the encrypted per-project native database. The HTML runner " +
                 "falls back to browser storage inside the exported app — records do not travel " +
                 "with the export and live only in the exported app's own storage. Native Flutter " +
-                "sources render schema and entry UI but need the developer to wire sqflite."
+                "sources include a generated sqflite persistence layer verified for CRUD, restart " +
+                "persistence, multi-table isolation and error surfacing; support remains degraded " +
+                "because exported application databases are plain SQLite rather than SQLCipher-encrypted."
         ),
         CapabilitySupport(
             capability = "verified_persistence_runtime",
