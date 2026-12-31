@@ -110,7 +110,7 @@ jobs:
           disable-animations: true
           script: |
             ./gradlew :app:connectedDebugAndroidTest --no-daemon
-            adb pull /sdcard/Android/data/com.example/files/benchmark-results.csv benchmark-results.csv || echo "no benchmark csv" > benchmark-results.csv
+            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results.csv || echo "no benchmark csv" > benchmark-results.csv
             cat benchmark-results.csv
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
@@ -150,7 +150,7 @@ jobs:
           script: |
             adb shell dumpsys meminfo | head -5 || true
             ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement
-            adb pull /sdcard/Android/data/com.example/files/benchmark-results.csv benchmark-results-constrained.csv || true
+            adb pull /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv benchmark-results-constrained.csv || true
             cat benchmark-results-constrained.csv || true
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
