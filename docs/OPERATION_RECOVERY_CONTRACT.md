@@ -1,54 +1,59 @@
 # Operation Recovery Contract
 
-Phase 4.1 targeted corrective round — the durable operation lifecycle spanning the
-JavaScript runtime, the Android bridge and native persistence (P0-03).
+The durability contract every generated-app mutation follows. Round 4 hardened this
+contract so that the recovery mechanism itself survives its own failures.
 
-## Operation states
+## Operation identity
 
-| State | Meaning |
-|---|---|
-| Created | User initiated the mutation; identity assigned |
-| Durably pending | Envelope persisted in encrypted storage before submission |
-| Submitted | Handed to the native bridge |
-| Committed | Mutation + outcome recorded atomically in `_forge_ops` |
-| Acknowledged | Structured result reached the runtime; envelope finalized |
-| Reconciliation required | Acknowledgement lost or runtime destroyed before finalization |
-| Failed before commit | Structured negative result — envelope finalized, safe to retry as new |
-| Explicit conflict | Operation id reused with different payload — rejected loudly |
+- Operation IDs carry 128 bits of randomness plus per-runtime entropy; two runtimes
+  in the same millisecond cannot collide.
+- An operation ID is bound to exactly one intent. Reusing an ID with a different
+  payload is an explicit conflict — never silently coalesced, never overwritten.
+- Fingerprints use versioned length-prefixed serialization: delimiter collisions
+  (`A|B`+`C` vs `A`+`B|C`) cannot alias distinct operations.
 
-## Guarantees
+## The durable-pending gate (round 4)
 
-1. **Before submission**, the runtime persists the envelope `(opId, kind, table,
-   payload)` into `_forge_pending` inside the project's encrypted database.
-2. **A structured response** (ok true OR false) is a definite outcome: the envelope
-   is finalized. Only a thrown bridge exception is uncertain.
-3. **Uncertainty is honest**: the user sees "We could not confirm whether your
-   changes were saved. Your operation is pending verification." — never a false
-   "not saved" when the mutation may have committed.
-4. **On recreation** (WebView, activity or process), the runtime lists outstanding
-   envelopes and reconciles: committed operations finalize without re-executing;
-   uncommitted operations resubmit with their ORIGINAL identity, where exactly-once
-   replay protection (`_forge_ops` atomically recorded outcomes) prevents duplicates.
-5. **Retention safety**: the 10,000-operation replay-ledger pruning NEVER removes
-   an outcome referenced by an outstanding pending envelope. After retention expiry
-   for finalized operations, replay protection ends — documented boundary.
-6. **Intentional duplicates stay possible**: two user submissions get distinct
-   operation identities; content equality is never treated as proof of duplication.
+Before any mutation is submitted, its recovery envelope must be persisted in
+encrypted storage. The native store returns a structured outcome:
 
-## Legacy compatibility
+| outcome | meaning | runtime behaviour |
+|---|---|---|
+| `persisted` | envelope verifiably written | proceed with submission |
+| `identical` | same operation already persisted (retry after ambiguous write) | proceed with submission |
+| `conflict` | a DIFFERENT operation holds this identity | do not submit; surface conflict; nothing changed |
+| `failed` | write verifiably absent | do not submit; honest failure, input preserved, retry offered |
+| `unavailable` | persistence layer missing | do not submit |
+| `unknown` | write acknowledgement itself lost | do not submit; retry resolves through original identity |
 
-- Pre-v2 fingerprint rows in `_forge_ops` compare under the legacy delimiter format.
-- Pre-v3 bridges (no operation ids) report `uncertaintyPossible: true` and heuristic
-  dedup requiring reconciliation — exactly-once is never claimed for them.
-- Runtimes without the pending-op bridge methods degrade to v3 exactly-once without
-  cross-recreation recovery (`capabilities.durableOperationRecovery` reports this).
+A mutation is NEVER submitted without positive confirmation of recovery evidence.
+The store never blind-replaces an existing envelope; exceptions are classified by
+re-reading state, and unclassifiable exceptions propagate rather than guess.
 
-## Evidence
+## Acknowledgement outcome model (round 4)
 
-- `tools/js_tests/persistence.test.js` — the audit's exact reproduced sequence
-  (commit → ack lost → recreation → no duplicate) plus pre-commit failure retry,
-  never-committed resubmission and intentional-duplicate cases: 86/86 pass.
-- `WebViewBridgeInstrumentedTest.pendingOperationReconcilesAcrossWebViewRecreationWithoutDuplication`
-  — two genuinely independent Android WebView instances against real encrypted storage.
-- `Phase41TargetedCorrectiveInstrumentedTest` — engine-recreation reconciliation,
-  retention preservation.
+Every bridge response is structurally validated. Only well-formed responses
+(object with boolean `ok`) are definite:
+
+- definite success → finalize envelope, report saved
+- definite rejection → finalize envelope, report rejection with reason
+- null / empty / malformed / missing-fields / exception / timeout → UNKNOWN:
+  the envelope SURVIVES, the user is told the operation is pending verification,
+  and reconciliation settles it. Unknown is never converted to "not saved".
+
+Outcome lookups distinguish three cases: committed / verifiably absent /
+lookup-failed. A failed lookup rethrows — absent evidence is never fabricated.
+
+## Reconciliation
+
+On runtime creation (including after process death — see PROCESS_DEATH_RECOVERY.md):
+envelopes with committed outcomes finalize without re-execution; envelopes with
+verifiably absent outcomes resubmit with their ORIGINAL identity (exactly-once is
+guaranteed by the atomic operation log, which survives process death in the same
+encrypted database); envelopes whose evidence is unavailable are preserved for the
+next pass — never treated as confirmed failures.
+
+## Retention
+
+Envelopes are retained until finalized; finalized operations live in the atomic
+operation log for replay protection. Cleanup never removes unfinalized envelopes.

@@ -43,3 +43,27 @@ uniqueness. CI: `Validate generated JavaScript contracts` step.
 | JavaScript contracts | build-test (70+16 … now 86) |
 | Flutter generated compile+persistence | build-test |
 | Android instrumentation incl. WebView/benchmarks/fault injection | encrypted-storage |
+
+## Round 4 additions (reliability closure)
+
+| test | finding | layer |
+|---|---|---|
+| persistence refusal blocks submission | P0-01 | JS (120 checks) |
+| persistence exception blocks submission | P0-01 | JS |
+| ambiguous-write resolution via original identity | P0-01 | JS |
+| conflict vs identical classification | P0-01 | JS |
+| null/malformed/missing-fields ack matrix | P0-02 | JS |
+| definite rejection finalizes envelope | P0-02 | JS |
+| lookup-failure never duplicates | P0-02 | JS |
+| ProcessDeathTest two-phase + force-stop orchestration | P0-03 | host+instrumented |
+| typingDuringDraftDeletionNeverLosesNewerRevision (barrier) | P0-04 | instrumented |
+| typingDuringDraftWriteNeverInvalidatesNewerRevision (barrier) | P0-04 | instrumented |
+| navigationDuringContinuousTypingPreservesLatestRevision | P0-04 | instrumented |
+| binaryContentSurvivesByteExactAcrossWorkflow (all byte values, adversarial paths) | P0-05 | instrumented |
+| migration state machine + resurrection guard | P0-06 | unit+instrumented |
+| rollback eligibility before destruction | P1-01 | instrumented |
+| proposal intents in backup payload round trip | P1-02 | instrumented |
+| aiEditsWithPopulatedDatasetsNeverReassignStorage | P1-03 | instrumented |
+| numerical benchmark recording (CSV artifact) + constrained-memory job | P1-04 | instrumented+CI |
+| restore warnings compose + localized strings | P1-05 | unit |
+| RecoveryStateComposeTest banner appear/retry/discard | P1-05 | Compose UI |

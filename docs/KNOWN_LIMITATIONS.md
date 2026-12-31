@@ -97,3 +97,34 @@ Honest list, as of the Phase 3 hardening.
 7. **Proposal intent metadata does not survive backup/restore** as metadata —
    the `.generated-N` naming convention carries the same information across backups,
    so behavior is preserved; the metadata file itself is internal state.
+
+## Round 4 (reliability closure) status updates
+
+- Item 1 is now partially obsolete: 100,001-record and 100MB-workspace round trips
+  execute in emulator CI with numerical measurements recorded to benchmark-results.csv
+  (artifact). Constrained-memory execution runs on a genuine 1GB-RAM emulator
+  configuration in the dedicated CI job.
+- Genuine process termination recovery is verified by host orchestration
+  (tools/process_death_test.sh): the application process is force-stopped between
+  phases and the process identifier change is verified. See PROCESS_DEATH_RECOVERY.md.
+
+## Remaining honest limitations after round 4
+
+1. **Editor concurrency tests C/D of the audit matrix** (project-switch retrieval
+   suspension, forced reverse-order completions) are covered by revalidation logic and
+   real-timing fault injection but not by deterministic barrier placement at every
+   suspension point — tests A, B, E use controlled barriers. PARTIALLY VERIFIED.
+2. **WebView-level per-component dataset visibility** in the AI editing pipeline is
+   verified at the validator+integration level (dataset-exchange rejection with three
+   populated datasets) but not by pixel-level inspection of each rendered component.
+3. **Compose UI recovery-state tests** cover the persistence-failure banner
+   (appear/retry/discard) through the production save pipeline; the restore-result
+   snackbar states are verified at state-composition level, not pixel level.
+4. **Migration interruption matrix**: the durable state machine and resurrection guard
+   are implemented and unit-covered; not every one of the 12+ state transitions has a
+   dedicated interruption-injection test.
+5. **Benchmarks**: interrupted-restoration resource usage is not separately measured;
+   temp-disk watermark is logged but not asserted.
+6. **Legacy v1/v2 backup parsing** remains in-memory with a 16MiB cap (format v3 streams).
+7. **Generated-app runtime strings** (the offline apps users create) are English-only;
+   the studio app itself is en/fr-CA for all recovery paths.
