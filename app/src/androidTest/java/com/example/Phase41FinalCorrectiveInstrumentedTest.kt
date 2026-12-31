@@ -592,9 +592,14 @@ class Phase41FinalCorrectiveInstrumentedTest {
         try {
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
             val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
+            f.parentFile?.mkdirs()
             if (!f.exists()) f.writeText("scenario,export_peak_heap_mb,export_peak_rss_mb,export_ms,restore_peak_heap_mb,restore_peak_rss_mb,restore_ms,extra\n")
             f.appendText("$scenario,${exportM.heapIncreaseMb},${exportM.rssIncreaseMb},${exportM.durationMs},${restoreM.heapIncreaseMb},${restoreM.rssIncreaseMb},${restoreM.durationMs},$extra\n")
-        } catch (_: Exception) { /* reporting must never fail the benchmark */ }
+            android.util.Log.i("Benchmark", "recorded $scenario -> ${f.absolutePath} (${f.length()} bytes)")
+        } catch (e: Exception) {
+            // Reporting must never fail the benchmark — but it must never be silent either.
+            android.util.Log.e("Benchmark", "recording failed for $scenario: ${e.message}")
+        }
     }
 
     private fun measureTimeMillis(block: () -> Unit): Long {
