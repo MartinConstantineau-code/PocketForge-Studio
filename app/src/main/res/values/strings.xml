@@ -71,4 +71,8 @@
     <string name="save_failed_draft_kept">Save failed. Your edits are kept as a draft.</string>
     <string name="save_failed_draft_failed">Save failed and the draft could not be written — copy your text somewhere safe before closing.</string>
     <string name="editor_discard_confirmed">Unsaved editor content discarded at your request.</string>
+    <string name="recovery_required_title">Your data needs recovery</string>
+    <string name="recovery_required_body">Startup has been paused to protect your existing data. Recovery material has been preserved — nothing has been deleted or replaced. Ordinary editing is temporarily unavailable.</string>
+    <string name="recovery_required_actions">You can safely retry startup. If the problem continues, please contact support — do not clear the app\u2019s data or reinstall, because that would destroy the recovery material.</string>
+    <string name="recovery_required_retry">Retry startup</string>
 </resources>

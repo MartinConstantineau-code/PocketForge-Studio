@@ -71,4 +71,8 @@
     <string name="save_failed_draft_kept">L’enregistrement a échoué. Vos modifications sont conservées comme brouillon.</string>
     <string name="save_failed_draft_failed">L’enregistrement a échoué et le brouillon n’a pas pu être écrit — copiez votre texte en lieu sûr avant de fermer.</string>
     <string name="editor_discard_confirmed">Contenu non enregistré abandonné à votre demande.</string>
+    <string name="recovery_required_title">Vos données ont besoin de récupération</string>
+    <string name="recovery_required_body">Le démarrage a été suspendu pour protéger vos données existantes. Le matériel de récupération a été préservé — rien n\u2019a été supprimé ni remplacé. L\u2019édition normale est temporairement indisponible.</string>
+    <string name="recovery_required_actions">Vous pouvez réessayer le démarrage en toute sécurité. Si le problème persiste, contactez le support — n\u2019effacez pas les données de l\u2019application et ne la réinstallez pas, car cela détruirait le matériel de récupération.</string>
+    <string name="recovery_required_retry">Réessayer le démarrage</string>
 </resources>
