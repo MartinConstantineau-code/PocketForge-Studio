@@ -99,3 +99,52 @@ Flutter compile with executable persistence verification.
 | E — Deletion and migration lifecycle | extended | verified deletion (existing) + rollback cleanup convergence across restarts + migration retention ordering with obstruction |
 
 See PHASE_4_1_FINAL_CORRECTIVE_REPORT.md for per-finding classifications and honest limitations.
+
+---
+
+# Round 4 (reliability closure) addendum
+
+## Scenario coverage after round 4
+
+**Scenario A — disaster recovery.** The binary matrix test
+(`binaryContentSurvivesByteExactAcrossWorkflow`) covers export → preview validation →
+restore → byte-for-byte comparison → regeneration → re-verification for binary, empty,
+mixed and invalid-UTF-8 content at adversarial paths including `proposals/`,
+`assets/`, `records/`, `.forge-user-data` and `manifest.json` — closing the gaps the
+round-4 audit identified in the original scenario A. The ten-project lifecycle test
+remains. Process termination inside the workflow is covered by the host-orchestrated
+ProcessDeathTest. Classification: VERIFIED pending final-revision CI.
+
+**Scenario B — two independent WebViews, concurrent operations.** Two genuine WebView
+instances, lost acknowledgement, automatic reconciliation without duplication — green
+since round 3. The round-4 structured pending gate additionally verifies concurrent
+operations never duplicate or lose recovery evidence (JS matrix 120/120).
+
+**Scenario C — editor interruption matrix.** Round 4 adds deterministic-barrier tests
+A/B/E of the audit matrix (typing during deletion, typing during persistence,
+navigation during continuous typing) using the production persistence test hook —
+no arbitrary delays. Tests C/D (project-switch retrieval suspension, forced
+reverse-order completion) are partially covered: the revalidation logic exists and
+real-timing fault injection passes, but barrier placement at those two specific
+suspension points is not implemented. Classification: PARTIALLY VERIFIED.
+
+**Scenario D — AI modification with existing records.** Round 4 adds the production
+integration test with three populated datasets: dataset-exchange attack rejected,
+visual-only and rename edits accepted, data verified intact throughout.
+Component-level WebView visibility verification is not implemented — documented.
+Classification: PARTIALLY VERIFIED.
+
+**Scenario E — migration/deletion lifecycle.** Deletion, backup, restart simulation,
+exactly-once restoration with records intact — green. Genuine process termination
+within the lifecycle is covered by ProcessDeathTest orchestration. Migration state
+machine transitions covered at unit level; the full 12-state interruption matrix is
+not exhaustively injected. Classification: PARTIALLY VERIFIED.
+
+## Round 4 CI structure
+
+Three independently identifiable verification categories in the encrypted-storage job:
+(1) full instrumented suite with benchmark CSV artifact collection; (2) constrained-memory
+benchmark execution on a genuine 1GB-RAM emulator configuration; (3) host-orchestrated
+process-death recovery verification. Artifacts preserved: benchmark-results.csv,
+benchmark-results-constrained.csv. The exact executed revision is the PR head commit;
+GitHub records merge SHA vs head SHA in the check run.
