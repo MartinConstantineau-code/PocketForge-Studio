@@ -575,6 +575,32 @@ class LocalWorkspaceFileManager(private val context: Context) {
             }
         }
 
+    /**
+     * Byte-exact restoration channel (P1-08/scenario A): workspace files in backups are
+     * arbitrary user content — including binary — and must round-trip byte-for-byte.
+     * Text-based restoration corrupts anything outside the platform charset. Ownership
+     * across a backup is unknowable, so restored files classify LEGACY_UNKNOWN
+     * (conservative: never disposable, never overwritten by generation).
+     */
+    suspend fun restoreWorkspaceFileBytes(projectId: Long, relativePath: String, source: File) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val target = File(getProjectDir(projectId), path)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".restore-tmp")
+                source.inputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore file atomically: $path")
+                }
+                recordOwnership(projectId, path, "LEGACY_UNKNOWN")
+            }
+        }
+
     /** Create a file atomically; fails instead of overwriting existing content. */
     suspend fun createSingleFile(projectId: Long, relativePath: String, content: String) =
         withContext(Dispatchers.IO) {

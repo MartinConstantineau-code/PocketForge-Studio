@@ -469,6 +469,117 @@ class Phase41FinalCorrectiveInstrumentedTest {
     }
 
     @Test
+    fun largeRecordCountRoundTripWithPeakMemoryMeasurement() {
+        // Mandatory benchmark: complete 100,000-record round trip — export, restore,
+        // verify — with peak working memory measured separately for each stage.
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P108Large100k", "t", "Flutter", startBlank = true)
+            val seedMs = measureTimeMillis {
+                repo.previewEngine(pid).seedBenchmarkRows("tasks", 100_001)
+            }
+            android.util.Log.i("P108Bench", "seeded 100001 rows in ${seedMs}ms")
+
+            val (bytes, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.buildEncryptedBackupBytes("p108x".toCharArray(), includeRecords = true)!!
+            }
+            repo.deleteProject(pid)
+
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackupBytes("p108x".toCharArray(), bytes)
+            }
+            assertEquals("100k-project restoration must succeed", 1, report.restoredProjects)
+            assertTrue("errors: ${report.errors}", report.errors.isEmpty())
+
+            val sample = repo.projects.first().first { it.name == "P108Large100k" }
+            val sw = java.io.StringWriter()
+            val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
+            val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+            assertEquals("every record must round-trip", 100_001L, rows)
+            android.util.Log.i(
+                "P108Bench",
+                "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
+                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${bytes.size / (1024 * 1024)}MB"
+            )
+            assertTrue(
+                "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for 100k records",
+                exportM.rssIncreaseMb < 350
+            )
+            assertTrue(
+                "restore peak RSS increase ${restoreM.rssIncreaseMb}MB must stay bounded for 100k records",
+                restoreM.rssIncreaseMb < 350
+            )
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
+    @Test
+    fun largeWorkspace100MbRoundTripWithPeakMemoryMeasurement() {
+        // Mandatory benchmark: 100 MB workspace through the real production workflow.
+        // Content is varied (line-number-dependent), not compressible repeated characters.
+        val (_, repo) = freshRepo()
+        kotlinx.coroutines.runBlocking {
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+            val pid = repo.createProject("P108Ws100mb", "t", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            val fm = com.example.data.local.LocalWorkspaceFileManager(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            )
+            val dir = fm.getProjectDir(pid)
+            val bigDir = java.io.File(dir, "assets")
+            bigDir.mkdirs()
+            // 100 MB across 20 varied files written in chunks — never one giant string.
+            val chunk = ByteArray(1024 * 1024)
+            for (f in 1..20) {
+                java.io.File(bigDir, "data-$f.bin").outputStream().use { out ->
+                    for (c in 1..5) {
+                        for (i in chunk.indices) chunk[i] = ((i * 31 + c * 7 + f * 13) % 251).toByte()
+                        out.write(chunk)
+                    }
+                }
+            }
+            val wsBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            assertTrue("workspace must be at least 100MB, was ${wsBytes / (1024 * 1024)}MB", wsBytes >= 100L * 1024 * 1024)
+
+            val (bytes, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.buildEncryptedBackupBytes("p108w".toCharArray(), includeRecords = true)!!
+            }
+            repo.deleteProject(pid)
+
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackupBytes("p108w".toCharArray(), bytes)
+            }
+            assertEquals("100MB workspace restoration must succeed: ${report.errors}", 1, report.restoredProjects)
+
+            val sample = repo.projects.first().first { it.name == "P108Ws100mb" }
+            val restoredDir = fm.getProjectDir(sample.id)
+            val restoredBytes = restoredDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            assertEquals("every workspace byte must round-trip", wsBytes, restoredBytes)
+            android.util.Log.i(
+                "P108Bench",
+                "100MB workspace round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
+                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms"
+            )
+            assertTrue(
+                "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
+                exportM.rssIncreaseMb < 450
+            )
+            assertTrue(
+                "restore peak RSS increase ${restoreM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
+                restoreM.rssIncreaseMb < 450
+            )
+            repo.projects.first().forEach { repo.deleteProject(it.id) }
+        }
+    }
+
+    private fun measureTimeMillis(block: () -> Unit): Long {
+        val start = System.currentTimeMillis()
+        block()
+        return System.currentTimeMillis() - start
+    }
+
+    @Test
     fun multipleProjectsBackupRestoreBenchmark() {
         val (context, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {

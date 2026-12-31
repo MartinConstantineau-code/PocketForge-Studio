@@ -869,18 +869,34 @@ class ForgeRepository(
                         } else entry.files.getValue(path)
                     var fileIndex = 0
                     workspacePaths.forEach { path ->
-                        val content = workspaceContent(path)
-                        if (path.startsWith("proposals/")) {
-                            fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
+                        if (entry.workspaceFilesDir != null && !path.startsWith("proposals/")) {
+                            // Byte-exact restoration: workspace content is arbitrary user
+                            // data including binary — text transcoding would corrupt it.
+                            fileManager.restoreWorkspaceFileBytes(
+                                newId, path, java.io.File(entry.workspaceFilesDir, path)
+                            )
                         } else {
-                            fileManager.writeSingleFile(newId, path, content)
+                            val content = workspaceContent(path)
+                            if (path.startsWith("proposals/")) {
+                                fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
+                            } else {
+                                fileManager.writeSingleFile(newId, path, content)
+                            }
                         }
                         fileIndex++
                         if (fileIndex == workspacePaths.size / 2 + 1) maybeInjectFault("midway_workspace_restoration")
                     }
-                    // Verify every file landed correctly before activating.
+                    // Verify every file landed correctly before activating — byte comparison
+                    // for file-backed entries, text comparison for legacy in-memory entries.
                     val verificationFailure = workspacePaths.firstOrNull { path ->
-                        fileManager.readSingleFile(newId, path) != workspaceContent(path)
+                        if (entry.workspaceFilesDir != null && !path.startsWith("proposals/")) {
+                            val restored = java.io.File(fileManager.getProjectDir(newId), path)
+                            val source = java.io.File(entry.workspaceFilesDir, path)
+                            !restored.isFile || restored.length() != source.length() ||
+                                !sameBytes(restored, source)
+                        } else {
+                            fileManager.readSingleFile(newId, path) != workspaceContent(path)
+                        }
                     }
                     if (verificationFailure != null) {
                         throw java.io.IOException("Restored file failed verification: $verificationFailure")
@@ -1127,6 +1143,24 @@ class ForgeRepository(
             resumedNames.add("(restore journal was corrupted — recovery ran conservatively)")
         }
         resumedNames
+    }
+
+    /** Chunked byte comparison — verification must stay memory-bounded like the pipeline it checks. */
+    private fun sameBytes(a: java.io.File, b: java.io.File): Boolean {
+        if (a.length() != b.length()) return false
+        a.inputStream().use { ai ->
+            b.inputStream().use { bi ->
+                val ab = ByteArray(64 * 1024)
+                val bb = ByteArray(64 * 1024)
+                while (true) {
+                    val an = ai.read(ab)
+                    val bn = bi.read(bb)
+                    if (an != bn) return false
+                    if (an < 0) return true
+                    if (!ab.copyOf(an).contentEquals(bb.copyOf(bn))) return false
+                }
+            }
+        }
     }
 
     /** Insert a restored project row with its ORIGINAL blueprint and metadata. */

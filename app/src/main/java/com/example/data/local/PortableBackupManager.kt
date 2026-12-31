@@ -34,6 +34,8 @@ import javax.crypto.spec.SecretKeySpec
  * a new project row. Vault secrets, model files and user data records are excluded
  * by design — a backup is portable structure, not a clone of private data.
  */
+private const val LEGACY_ENTRY_CAP_BYTES = 16L * 1024 * 1024 // documented per-entry cap for legacy backup materialization
+
 class PortableBackupManager(private val context: Context) {
 
     data class BackupEntry(
@@ -459,6 +461,17 @@ class PortableBackupManager(private val context: Context) {
             // exact rows (v2) — they are read file-by-file, never the whole archive.
             val files = mutableMapOf<String, ByteArray>()
             extractDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                // Documented resource limit for legacy materialization: legacy formats
+                // predate large-dataset support, so a legitimate entry never exceeds
+                // this cap. An oversized entry is rejected explicitly rather than
+                // triggering uncontrolled memory growth or silent truncation.
+                if (f.length() > LEGACY_ENTRY_CAP_BYTES) {
+                    throw IllegalArgumentException(
+                        "Legacy backup entry '${f.name}' exceeds the supported legacy size limit " +
+                            "(${f.length() / (1024 * 1024)} MB > ${LEGACY_ENTRY_CAP_BYTES / (1024 * 1024)} MB). " +
+                            "The backup is not imported — nothing was changed."
+                    )
+                }
                 files[f.relativeTo(extractDir).invariantSeparatorsPath] = f.readBytes()
             }
             val parsed = parseZipFiles(files)
