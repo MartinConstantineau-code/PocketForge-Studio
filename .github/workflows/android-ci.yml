@@ -141,6 +141,7 @@ jobs:
           python3 tools/test_backup_kdf_hardening.py
           python3 tools/test_phase41_baseline_artifact_negative.py
           python3 tools/test_compare_phase41_candidate_benchmarks.py
+          python3 tools/test_measurement_overlay_integrity.py
       - name: Verify assembled release security boundaries
         run: |
           UNSIGNED_RELEASE_VERIFICATION=true ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --no-daemon

@@ -48,7 +48,7 @@ def memory_row(scenario, count, environment, control=False):
         "ram_total_mb": "1536" if environment == "constrained" else "2048",
         "environment": environment, "repetitions": "5",
         "occupancy_sample_count": "10", "native_rss_sample_count": "10",
-        "gc_samples_requested": "2", "gc_samples_confirmed": "2", "post_gc_confirmed": "true",
+        "gc_samples_requested": "4", "gc_samples_confirmed": "4", "post_gc_confirmed": "true",
         "measurement_protocol": "pocketforge-memory/v2",
         "warmup_methodology": "prime-export-uninstrumented-duration-gc-measured-memory",
     }
@@ -151,7 +151,7 @@ def main():
         expect(bench, memory, False, "unconfirmed GC evidence")
 
         rows = [dict(r) for r in rows]
-        rows[0]["gc_samples_confirmed"] = "2"
+        rows[0]["gc_samples_confirmed"] = "4"
         rows[0]["peak_managed_heap_increase_bytes_run_3"] = "99999999"
         rewrite_memory(memory, rows)
         expect(bench, memory, False, "hard per-run streaming peak violation")

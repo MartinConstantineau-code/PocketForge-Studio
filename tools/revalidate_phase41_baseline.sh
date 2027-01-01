@@ -13,7 +13,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASELINE_SHA="4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
 PATCH_FILE="$ROOT/tools/benchmarking/phase41-measurement-v2-backport.patch"
-PATCH_SHA256="70c20c939fb3cf6692cbc30788f0dbab140997a3bc76905b0f87002c47399bdb"
+PATCH_SHA256="6a069599b51dcc0a1116b2f040b5f63efd5f42f327c50584940609ce758c759c"
 WORKTREE="${RUNNER_TEMP:-/tmp}/pocketforge-phase41-baseline-measurement"
 OUT_CSV="$ROOT/phase41-baseline-${ENVIRONMENT}-benchmark-results.csv"
 

@@ -1070,6 +1070,9 @@ class Phase41EndToEndInstrumentedTest {
             )
             assertTrue(measurement.occupancySampleCount > 0)
             assertTrue(measurement.nativeRssSampleCount > 0)
+            assertTrue(measurement.gcSamplesRequested > 0)
+            assertTrue(measurement.gcSamplesConfirmed > 0)
+            assertTrue(measurement.postGcConfirmed)
         }
     }
 

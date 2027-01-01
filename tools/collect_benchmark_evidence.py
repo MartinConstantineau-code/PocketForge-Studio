@@ -257,8 +257,10 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
         if int(float(rec["occupancy_sample_count"])) <= 0 or int(float(rec["native_rss_sample_count"])) <= 0:
             errors.append("memory row lacks independent occupancy/native-RSS samples")
             continue
-        if int(float(rec["gc_samples_confirmed"])) <= 0 or int(float(rec["gc_samples_confirmed"])) > int(float(rec["gc_samples_requested"])):
-            errors.append("memory row lacks valid confirmed managed-GC sample accounting")
+        gc_confirmed = int(float(rec["gc_samples_confirmed"]))
+        gc_requested = int(float(rec["gc_samples_requested"]))
+        if gc_confirmed <= 0 or gc_confirmed > gc_requested or gc_confirmed * 2 < gc_requested:
+            errors.append("memory row lacks sufficient confirmed managed-GC sample accounting")
             continue
         key = (rec["scenario"], rec["row_count"])
         if key in seen:

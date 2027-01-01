@@ -126,8 +126,15 @@ def validate_environment_metadata(rows, failures, label, expected_environment):
             except ValueError:
                 failures.append(f"{name} malformed sample accounting")
                 continue
-            if requested <= 0 or confirmed <= 0 or confirmed > requested or occupancy <= 0 or native_rss <= 0:
-                failures.append(f"{name} lacks valid independent sample/GC accounting")
+            if (
+                requested <= 0
+                or confirmed <= 0
+                or confirmed > requested
+                or confirmed * 2 < requested
+                or occupancy <= 0
+                or native_rss <= 0
+            ):
+                failures.append(f"{name} lacks sufficient independent sample/GC accounting")
                 continue
         tuples.add(tuple(row.get(k, "") for k in ("revision", "device", "api", "abi", "heap_limit_mb", "environment")))
     if len(tuples) > 1:
