@@ -80,6 +80,12 @@ def main():
     run(mismatched_median, bench, False); print("negative control rejected: aggregate median mismatch")
     worst_regression = [dict(row) for row in memory]; worst_regression[0]["duration_ms_run_3"] = "999999"
     run(worst_regression, bench, False); print("negative control rejected: worst repetition regression")
+    excessive_variance = [dict(row) for row in memory]
+    excessive_variance[0]["duration_ms_run_1"] = "1"
+    excessive_variance[0]["duration_ms_run_2"] = "1"
+    excessive_variance[0]["duration_ms_run_3"] = "200"
+    excessive_variance[0]["duration_ms"] = "1"
+    run(excessive_variance, bench, False); print("negative control rejected: excessive worst-to-median variance")
     print("workflow performance regression negative controls passed")
 
 

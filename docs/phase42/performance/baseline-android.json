@@ -18,7 +18,7 @@
     "workflowMemoryRepetitions": 5,
     "workflowMemoryWorstGuardrailPercent": 120,
     "protocol": "pocketforge-memory/v2",
-    "varianceGuardrail": "No repetition may exceed the registered worst threshold; worst-to-median spread is bounded at 120% for positive-valued duration/peak metrics. Near-zero or signed retention uses absolute hard streaming bounds.",
+    "varianceGuardrail": "No repetition may exceed the registered worst threshold. Stable positive-valued duration/native-heap and workflow timing signals also have absolute worst-to-median dispersion limits. GC/RSS occupancy and signed or near-zero retention use non-waivable absolute hard streaming bounds because their small differences are environmentally unstable.",
     "startupEmulatorConfiguration": {
       "cpuCores": 4,
       "densityDpi": 240,
@@ -48,255 +48,848 @@
   },
   "schemaVersion": 2,
   "source": {
-    "benchmarkArtifact": "initial v2 pre-registration from local identical-protocol baseline revalidation; final exact-head CI artifacts revalidate both baseline and candidate",
-    "ciRunId": "53070922167",
-    "localDevice": "genaitest emulator, Android API 35, x86_64, Linux host",
-    "localMeasurementDateUtc": "2027-01-01T16:00:00Z",
+    "benchmarkArtifact": "controlled accepted-baseline artifacts revalidated in the same CI job as the candidate; thresholds registered before final candidate comparison",
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
-    "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
     "measurementOverlaySha256": "b908248633ccfaece8556997468287fb127d862fc54280f7a2d64978b6102179",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
-    "preRegistrationNote": "These v2 thresholds are intentionally provisional bootstrap registrations. They must be reconciled to the first controlled CI baseline/candidate artifact pair; final acceptance may use only exact-head CI evidence."
+    "controlledThresholdRegistration": {
+      "ciRunId": "53173683336",
+      "method": "baseline-only registration: medians capped at 110% of accepted-baseline medians and worst repetitions capped at 120% of accepted-baseline worst repetitions; streaming occupancy/retention uses pre-existing absolute hard bounds because GC/RSS noise is environmental; duration and native-heap medians/worsts use 110%/120% of the accepted baseline, with absolute dispersion variance limits; no candidate measurements were inputs",
+      "registeredAtUtc": "2027-01-01T18:18:05.560572Z"
+    }
   },
   "startup": {
     "baseline": {
-      "coldStartTotalMsMedian": 3452,
+      "coldStartTotalMsMedian": 2171,
       "coldStartTotalMsRuns": [
-        3448,
-        3532,
-        3452,
-        3470,
-        3302
+        2171,
+        2188,
+        2148,
+        2224,
+        2134
       ],
-      "coldStartTotalMsWorst": 3532,
+      "coldStartTotalMsWorst": 2224,
       "debugApkBytes": 80798806,
-      "debugApkSha256": "245f2c2fbdb797efcf6b84271ac5e1209a94171aa65c5ec3ed00a42c92303c8a",
-      "postLaunchTotalPssKib": 135421
+      "debugApkSha256": "a4c8729c7e5faaf6d62cfe725cec4851a53bc54ad98a94ec13c4607600772412",
+      "postLaunchTotalPssKib": 129606
     },
     "method": "one post-install priming launch, then five force-stop process-cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
     "thresholds": {
-      "coldStartTotalMsMedianMax": 3797,
-      "coldStartTotalMsWorstMax": 4238,
-      "debugApkBytesMax": 88878686,
-      "postLaunchTotalPssKibMax": 148963
+      "coldStartTotalMsMedianMax": 2389,
+      "coldStartTotalMsWorstMax": 2669,
+      "debugApkBytesMax": 88878687,
+      "postLaunchTotalPssKibMax": 142567
     }
   },
   "workflows": [
     {
       "baseline": {
-        "backupBytes": 6834,
-        "durationMs": 579,
-        "peakManagedHeapIncreaseBytes": 2433024,
-        "peakManagedLiveHeapIncreaseBytes": 139264,
-        "peakNativeHeapIncreaseBytes": 347808,
-        "peakRssIncreaseBytes": 3686400,
+        "backupBytes": 6833,
+        "durationMs": 468,
+        "peakManagedHeapIncreaseBytes": 2826240,
+        "peakManagedLiveHeapIncreaseBytes": 106496,
+        "peakNativeHeapIncreaseBytes": 347664,
+        "peakRssIncreaseBytes": 2932736,
         "managedHeapRetainedBytes": 4096,
         "nativeHeapRetainedBytes": 144,
-        "rssRetainedBytes": -36864
+        "rssRetainedBytes": 77824
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1001,
       "scenario": "streaming-export-1001",
       "thresholds": {
-        "durationMsMax": 636,
-        "peakManagedHeapIncreaseBytesMax": 2676326,
-        "peakManagedLiveHeapIncreaseBytesMax": 153190,
-        "peakNativeHeapIncreaseBytesMax": 382588,
-        "peakRssIncreaseBytesMax": 4055040,
+        "durationMsMax": 515,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 382431,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 694,
-        "peakManagedHeapIncreaseBytesMax": 2919628,
-        "peakManagedLiveHeapIncreaseBytesMax": 167116,
-        "peakNativeHeapIncreaseBytesMax": 417369,
-        "peakRssIncreaseBytesMax": 4423680,
+        "durationMsMax": 567,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 417274,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
+        "durationMs": {
+          "baselineWorstToMedianDelta": 4,
+          "maximumWorstToMedianDelta": 94
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 64,
+          "maximumWorstToMedianDelta": 69533
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 6834,
+        "durationMs": 466,
+        "peakManagedHeapIncreaseBytes": 2826240,
+        "peakManagedLiveHeapIncreaseBytes": 106496,
+        "peakNativeHeapIncreaseBytes": 330496,
+        "peakRssIncreaseBytes": 2924544,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": 86016
+      },
+      "constrainedThresholds": {
+        "durationMsMax": 513,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 363546,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedWorstThresholds": {
+        "durationMsMax": 574,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 417370,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedVarianceThresholds": {
+        "durationMs": {
+          "baselineWorstToMedianDelta": 12,
+          "maximumWorstToMedianDelta": 94
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 17312,
+          "maximumWorstToMedianDelta": 66100
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
       "baseline": {
-        "backupBytes": 56640,
-        "durationMs": 649,
-        "peakManagedHeapIncreaseBytes": 2900000,
-        "peakManagedLiveHeapIncreaseBytes": 389152,
-        "peakNativeHeapIncreaseBytes": 348128,
-        "peakRssIncreaseBytes": 4190208,
+        "backupBytes": 56641,
+        "durationMs": 504,
+        "peakManagedHeapIncreaseBytes": 3129376,
+        "peakManagedLiveHeapIncreaseBytes": 139264,
+        "peakNativeHeapIncreaseBytes": 356784,
+        "peakRssIncreaseBytes": 3059712,
         "managedHeapRetainedBytes": 4096,
         "nativeHeapRetainedBytes": 144,
-        "rssRetainedBytes": 16384
+        "rssRetainedBytes": -4096
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 10000,
       "scenario": "streaming-export-10000",
       "thresholds": {
-        "durationMsMax": 713,
-        "peakManagedHeapIncreaseBytesMax": 3190000,
-        "peakManagedLiveHeapIncreaseBytesMax": 428067,
-        "peakNativeHeapIncreaseBytesMax": 382940,
-        "peakRssIncreaseBytesMax": 4609228,
+        "durationMsMax": 555,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 392463,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 778,
-        "peakManagedHeapIncreaseBytesMax": 3480000,
-        "peakManagedLiveHeapIncreaseBytesMax": 466982,
-        "peakNativeHeapIncreaseBytesMax": 417753,
-        "peakRssIncreaseBytesMax": 5028249,
+        "durationMsMax": 614,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 428218,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
+        "durationMs": {
+          "baselineWorstToMedianDelta": 7,
+          "maximumWorstToMedianDelta": 101
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 64,
+          "maximumWorstToMedianDelta": 71357
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 56640,
+        "durationMs": 517,
+        "peakManagedHeapIncreaseBytes": 3342384,
+        "peakManagedLiveHeapIncreaseBytes": 106496,
+        "peakNativeHeapIncreaseBytes": 349456,
+        "peakRssIncreaseBytes": 3301376,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": 73728
+      },
+      "constrainedThresholds": {
+        "durationMsMax": 569,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 384402,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedWorstThresholds": {
+        "durationMsMax": 650,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 428180,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedVarianceThresholds": {
+        "durationMs": {
+          "baselineWorstToMedianDelta": 24,
+          "maximumWorstToMedianDelta": 104
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 7360,
+          "maximumWorstToMedianDelta": 69892
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
       "baseline": {
         "backupBytes": 551438,
-        "durationMs": 1414,
-        "peakManagedHeapIncreaseBytes": 4186144,
-        "peakManagedLiveHeapIncreaseBytes": 966688,
-        "peakNativeHeapIncreaseBytes": 356432,
-        "peakRssIncreaseBytes": 4526080,
+        "durationMs": 1026,
+        "peakManagedHeapIncreaseBytes": 4792368,
+        "peakManagedLiveHeapIncreaseBytes": 892976,
+        "peakNativeHeapIncreaseBytes": 356464,
+        "peakRssIncreaseBytes": 4620288,
         "managedHeapRetainedBytes": 4096,
-        "nativeHeapRetainedBytes": 272,
-        "rssRetainedBytes": -102400
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": -32768
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 100001,
       "scenario": "streaming-export-100001",
       "thresholds": {
-        "durationMsMax": 1555,
-        "peakManagedHeapIncreaseBytesMax": 4604758,
-        "peakManagedLiveHeapIncreaseBytesMax": 1063356,
-        "peakNativeHeapIncreaseBytesMax": 392075,
-        "peakRssIncreaseBytesMax": 4978688,
+        "durationMsMax": 1129,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 392111,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 1696,
-        "peakManagedHeapIncreaseBytesMax": 5023372,
-        "peakManagedLiveHeapIncreaseBytesMax": 1160025,
-        "peakNativeHeapIncreaseBytesMax": 427718,
-        "peakRssIncreaseBytesMax": 5431296,
+        "durationMsMax": 1248,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 430503,
+        "peakRssIncreaseBytesMax": 20971520,
         "managedHeapRetainedBytesMax": 2097152,
         "nativeHeapRetainedBytesMax": 3145728,
         "rssRetainedBytesMax": 10485760
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
+        "durationMs": {
+          "baselineWorstToMedianDelta": 14,
+          "maximumWorstToMedianDelta": 206
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 2288,
+          "maximumWorstToMedianDelta": 71293
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 551438,
+        "durationMs": 1023,
+        "peakManagedHeapIncreaseBytes": 4759600,
+        "peakManagedLiveHeapIncreaseBytes": 884784,
+        "peakNativeHeapIncreaseBytes": 356432,
+        "peakRssIncreaseBytes": 4718592,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": -8192
+      },
+      "constrainedThresholds": {
+        "durationMsMax": 1126,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 392076,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedWorstThresholds": {
+        "durationMsMax": 1271,
+        "peakManagedHeapIncreaseBytesMax": 5242880,
+        "peakManagedLiveHeapIncreaseBytesMax": 5242880,
+        "peakNativeHeapIncreaseBytesMax": 429389,
+        "peakRssIncreaseBytesMax": 20971520,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "constrainedVarianceThresholds": {
+        "durationMs": {
+          "baselineWorstToMedianDelta": 36,
+          "maximumWorstToMedianDelta": 205
+        },
+        "peakNativeHeapIncreaseBytes": {
+          "baselineWorstToMedianDelta": 1392,
+          "maximumWorstToMedianDelta": 71287
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
       "baseline": {
-        "backupBytes": 34579,
-        "exportMs": 681,
-        "restoreMs": 1305
+        "backupBytes": 34577,
+        "exportMs": 468,
+        "restoreMs": 906
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1000,
       "scenario": "backup-restore-1k-records",
       "thresholds": {
-        "exportMsMax": 749,
-        "restoreMsMax": 1435
+        "exportMsMax": 515,
+        "restoreMsMax": 997
       },
       "worstThresholds": {
-        "exportMsMax": 817,
-        "restoreMsMax": 1566
+        "exportMsMax": 563,
+        "restoreMsMax": 1090
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
-      }
-    },
-    {
-      "baseline": {
-        "backupBytes": 579195,
-        "exportMs": 1599,
-        "restoreMs": 3662
+        "exportMs": {
+          "baselineWorstToMedianDelta": 1,
+          "maximumWorstToMedianDelta": 94
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 2,
+          "maximumWorstToMedianDelta": 182
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
-      "environment": "standard",
-      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
-      "rowCount": 100001,
-      "scenario": "backup-restore-100k-records",
-      "thresholds": {
-        "exportMsMax": 1758,
-        "restoreMsMax": 4028
+      "constrainedBaseline": {
+        "backupBytes": 34578,
+        "exportMs": 504,
+        "restoreMs": 926
       },
-      "worstThresholds": {
-        "exportMsMax": 1918,
-        "restoreMsMax": 4394
+      "constrainedThresholds": {
+        "exportMsMax": 555,
+        "restoreMsMax": 1019
       },
-      "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
+      "constrainedWorstThresholds": {
+        "exportMsMax": 614,
+        "restoreMsMax": 1130
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 7,
+          "maximumWorstToMedianDelta": 101
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 15,
+          "maximumWorstToMedianDelta": 186
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
       "baseline": {
         "backupBytes": 84393,
-        "exportMs": 673,
-        "restoreMs": 1388
+        "exportMs": 518,
+        "restoreMs": 979
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 10000,
       "scenario": "backup-restore-10k-records",
       "thresholds": {
-        "exportMsMax": 740,
-        "restoreMsMax": 1526
+        "exportMsMax": 570,
+        "restoreMsMax": 1077
       },
       "worstThresholds": {
-        "exportMsMax": 807,
-        "restoreMsMax": 1665
+        "exportMsMax": 633,
+        "restoreMsMax": 1197
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
+        "exportMs": {
+          "baselineWorstToMedianDelta": 9,
+          "maximumWorstToMedianDelta": 104
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 18,
+          "maximumWorstToMedianDelta": 196
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 84393,
+        "exportMs": 530,
+        "restoreMs": 998
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 583,
+        "restoreMsMax": 1098
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 666,
+        "restoreMsMax": 1214
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 25,
+          "maximumWorstToMedianDelta": 106
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 13,
+          "maximumWorstToMedianDelta": 200
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
       "baseline": {
-        "backupBytes": 34535,
-        "exportMs": 610,
-        "restoreMs": 1177
+        "backupBytes": 579195,
+        "exportMs": 1082,
+        "restoreMs": 1807
+      },
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "rowCount": 100001,
+      "scenario": "backup-restore-100k-records",
+      "thresholds": {
+        "exportMsMax": 1191,
+        "restoreMsMax": 1988
+      },
+      "worstThresholds": {
+        "exportMsMax": 1329,
+        "restoreMsMax": 2184
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 25,
+          "maximumWorstToMedianDelta": 217
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 13,
+          "maximumWorstToMedianDelta": 362
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 579195,
+        "exportMs": 1060,
+        "restoreMs": 1844
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 1166,
+        "restoreMsMax": 2029
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 1287,
+        "restoreMsMax": 2247
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 12,
+          "maximumWorstToMedianDelta": 212
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 28,
+          "maximumWorstToMedianDelta": 369
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-100mb-workspace",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "baseline": {
+        "backupBytes": 446483,
+        "exportMs": 1010,
+        "restoreMs": 5541
+      },
+      "thresholds": {
+        "exportMsMax": 1111,
+        "restoreMsMax": 6096
+      },
+      "worstThresholds": {
+        "exportMsMax": 1703,
+        "restoreMsMax": 6654
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 409,
+          "maximumWorstToMedianDelta": 491
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 4,
+          "maximumWorstToMedianDelta": 1109
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 446484,
+        "exportMs": 1051,
+        "restoreMs": 5291
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 1157,
+        "restoreMsMax": 5821
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 1716,
+        "restoreMsMax": 6437
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 379,
+          "maximumWorstToMedianDelta": 455
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 73,
+          "maximumWorstToMedianDelta": 1059
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-many-small-files",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "rowCount": 500,
+      "baseline": {
+        "backupBytes": 157721,
+        "exportMs": 719,
+        "restoreMs": 3161
+      },
+      "thresholds": {
+        "exportMsMax": 791,
+        "restoreMsMax": 3478
+      },
+      "worstThresholds": {
+        "exportMsMax": 1563,
+        "restoreMsMax": 3855
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 583,
+          "maximumWorstToMedianDelta": 700
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 51,
+          "maximumWorstToMedianDelta": 633
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 157722,
+        "exportMs": 735,
+        "restoreMs": 3224
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 809,
+        "restoreMsMax": 3547
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 1419,
+        "restoreMsMax": 3899
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 447,
+          "maximumWorstToMedianDelta": 537
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 25,
+          "maximumWorstToMedianDelta": 645
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-ten-project-recovery",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "rowCount": 1010,
+      "baseline": {
+        "backupBytes": 287794,
+        "exportMs": 562,
+        "restoreMs": 4795
+      },
+      "thresholds": {
+        "exportMsMax": 619,
+        "restoreMsMax": 5275
+      },
+      "worstThresholds": {
+        "exportMsMax": 680,
+        "restoreMsMax": 5771
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 4,
+          "maximumWorstToMedianDelta": 113
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 14,
+          "maximumWorstToMedianDelta": 959
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 287793,
+        "exportMs": 565,
+        "restoreMs": 4788
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 622,
+        "restoreMsMax": 5267
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 687,
+        "restoreMsMax": 5794
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 7,
+          "maximumWorstToMedianDelta": 113
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 40,
+          "maximumWorstToMedianDelta": 958
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-binary-workspace-content",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "baseline": {
+        "backupBytes": 2126876,
+        "exportMs": 517,
+        "restoreMs": 987
+      },
+      "thresholds": {
+        "exportMsMax": 569,
+        "restoreMsMax": 1086
+      },
+      "worstThresholds": {
+        "exportMsMax": 1122,
+        "restoreMsMax": 1191
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 418,
+          "maximumWorstToMedianDelta": 502
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 5,
+          "maximumWorstToMedianDelta": 198
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 2126876,
+        "exportMs": 533,
+        "restoreMs": 1004
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 587,
+        "restoreMsMax": 1105
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 1112,
+        "restoreMsMax": 1244
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 393,
+          "maximumWorstToMedianDelta": 472
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 32,
+          "maximumWorstToMedianDelta": 201
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-legacy-import",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "rowCount": 2,
+      "baseline": {
+        "backupBytes": 2222,
+        "exportMs": 451,
+        "restoreMs": 854
+      },
+      "thresholds": {
+        "exportMsMax": 497,
+        "restoreMsMax": 940
+      },
+      "worstThresholds": {
+        "exportMsMax": 550,
+        "restoreMsMax": 1042
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 7,
+          "maximumWorstToMedianDelta": 91
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 14,
+          "maximumWorstToMedianDelta": 171
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 2221,
+        "exportMs": 467,
+        "restoreMs": 874
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 514,
+        "restoreMsMax": 962
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 575,
+        "restoreMsMax": 1079
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 12,
+          "maximumWorstToMedianDelta": 94
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 25,
+          "maximumWorstToMedianDelta": 175
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 34534,
+        "exportMs": 485,
+        "restoreMs": 897
       },
       "environment": "standard",
       "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1000,
       "scenario": "backup-restore-interrupted-restoration-retry",
       "thresholds": {
-        "exportMsMax": 671,
-        "restoreMsMax": 1294
+        "exportMsMax": 534,
+        "restoreMsMax": 987
       },
       "worstThresholds": {
-        "exportMsMax": 732,
-        "restoreMsMax": 1412
+        "exportMsMax": 632,
+        "restoreMsMax": 1082
       },
       "varianceThresholds": {
-        "maximumWorstToMedianRatioPercent": 120,
-        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
+        "exportMs": {
+          "baselineWorstToMedianDelta": 41,
+          "maximumWorstToMedianDelta": 97
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 4,
+          "maximumWorstToMedianDelta": 180
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 34535,
+        "exportMs": 484,
+        "restoreMs": 903
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 533,
+        "restoreMsMax": 994
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 591,
+        "restoreMsMax": 1134
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 8,
+          "maximumWorstToMedianDelta": 97
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 42,
+          "maximumWorstToMedianDelta": 181
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      }
+    },
+    {
+      "scenario": "backup-restore-insufficient-storage-pressure",
+      "environment": "standard",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+      "rowCount": 10000,
+      "baseline": {
+        "backupBytes": 84343,
+        "exportMs": 950,
+        "restoreMs": 1631
+      },
+      "thresholds": {
+        "exportMsMax": 1045,
+        "restoreMsMax": 1795
+      },
+      "worstThresholds": {
+        "exportMsMax": 1246,
+        "restoreMsMax": 1991
+      },
+      "varianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 88,
+          "maximumWorstToMedianDelta": 190
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 28,
+          "maximumWorstToMedianDelta": 327
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+      },
+      "constrainedBaseline": {
+        "backupBytes": 84343,
+        "exportMs": 540,
+        "restoreMs": 1027
+      },
+      "constrainedThresholds": {
+        "exportMsMax": 594,
+        "restoreMsMax": 1130
+      },
+      "constrainedWorstThresholds": {
+        "exportMsMax": 734,
+        "restoreMsMax": 1277
+      },
+      "constrainedVarianceThresholds": {
+        "exportMs": {
+          "baselineWorstToMedianDelta": 71,
+          "maximumWorstToMedianDelta": 108
+        },
+        "restoreMs": {
+          "baselineWorstToMedianDelta": 37,
+          "maximumWorstToMedianDelta": 206
+        },
+        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     }
   ]

@@ -155,10 +155,11 @@ def main() -> int:
                     elif worst > worst_limit:
                         errors.append(f"{scenario}.{metric} worst repetition: {worst} > pre-registered worst threshold {worst_limit}")
                     variance = (expected.get("constrainedVarianceThresholds", {}) if args.environment == "constrained" else expected.get("varianceThresholds", {}))
-                    ratio_limit = variance.get("maximumWorstToMedianRatioPercent")
-                    if ratio_limit is not None and comparison > 0 and worst > comparison * float(ratio_limit) / 100.0:
+                    metric_variance = variance.get(metric) or {}
+                    delta_limit = metric_variance.get("maximumWorstToMedianDelta")
+                    if delta_limit is not None and comparison > 0 and worst - comparison > float(delta_limit):
                         errors.append(
-                            f"{scenario}.{metric} repetition variance: worst {worst} exceeds registered {ratio_limit}% of median {comparison}"
+                            f"{scenario}.{metric} repetition variance: worst-to-median delta {worst - comparison} exceeds pre-registered limit {delta_limit}"
                         )
             if scenario.startswith("streaming-export-"):
                 row = measured.get("sourceRow", {})
@@ -196,12 +197,13 @@ def main() -> int:
                 elif worst > worst_limit:
                     errors.append(f"{scenario}.{metric} worst repetition: {worst} > pre-registered worst threshold {worst_limit}")
                 variance = (expected.get("constrainedVarianceThresholds", {}) if args.environment == "constrained" else expected.get("varianceThresholds", {}))
-                ratio_limit = variance.get("maximumWorstToMedianRatioPercent")
-                if ratio_limit is not None and comparison > 0 and not retention_metric(metric):
-                    if worst > comparison * float(ratio_limit) / 100.0:
+                metric_variance = variance.get(metric) or {}
+                delta_limit = metric_variance.get("maximumWorstToMedianDelta")
+                if delta_limit is not None and comparison > 0 and not retention_metric(metric):
+                    if worst - comparison > float(delta_limit):
                         errors.append(
-                            f"{scenario}.{metric} repetition variance: worst {worst} exceeds "
-                            f"registered {ratio_limit}% of median {comparison}"
+                            f"{scenario}.{metric} repetition variance: worst-to-median delta {worst - comparison} exceeds "
+                            f"pre-registered limit {delta_limit}"
                         )
             if comparison > limit:
                 errors.append(f"{scenario}.{metric} median: {comparison} > pre-registered threshold {limit}")
