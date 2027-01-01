@@ -72,6 +72,35 @@ MEMORY_REPETITION_METRICS = (
 )
 EXPECTED_DEVICE = "Android SDK built for x86_64"
 
+STREAMING_BUDGETS = {
+    "peak_managed_heap_increase_bytes": 5 * 1024 * 1024,
+    "peak_native_heap_increase_bytes": 6 * 1024 * 1024,
+    "peak_rss_increase_bytes": 20 * 1024 * 1024,
+    "managed_heap_retained_bytes": 2 * 1024 * 1024,
+    "native_heap_retained_bytes": 3 * 1024 * 1024,
+    "rss_retained_bytes": 10 * 1024 * 1024,
+}
+
+
+def streaming_budget_violations(rows):
+    violations = []
+    for row in rows:
+        if row.get("scenario") != "streaming-export":
+            continue
+        label = row.get("row_count")
+        for field, budget in STREAMING_BUDGETS.items():
+            try:
+                if float(row[field]) >= budget:
+                    violations.append(f"streaming memory row {label} violates {field} budget")
+                for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+                    if float(row[f"{field}_run_{repetition}"]) >= budget:
+                        violations.append(
+                            f"streaming memory row {label} repetition {repetition} violates hard {field} budget"
+                        )
+            except Exception:
+                violations.append(f"streaming memory row {label} has unparsable {field}")
+    return violations
+
 
 
 def median(values):
@@ -306,29 +335,8 @@ def validate_memory(path, revision, failures, expected_environment, enforce_stre
                 failures.append("downloaded memory control does not prove benchmark sensitivity")
         except Exception:
             failures.append("downloaded memory control contains unparsable measurements")
-    budgets = {
-        "peak_managed_heap_increase_bytes": 5 * 1024 * 1024,
-        "peak_native_heap_increase_bytes": 6 * 1024 * 1024,
-        "peak_rss_increase_bytes": 20 * 1024 * 1024,
-        "managed_heap_retained_bytes": 2 * 1024 * 1024,
-        "native_heap_retained_bytes": 3 * 1024 * 1024,
-        "rss_retained_bytes": 10 * 1024 * 1024,
-    }
     if enforce_streaming_budgets:
-        for r in rows:
-            if r.get("scenario") != "streaming-export":
-                continue
-            for field, budget in budgets.items():
-                try:
-                    if float(r[field]) >= budget:
-                        failures.append(f"downloaded streaming memory row {r.get('row_count')} violates {field} budget")
-                    for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
-                        if float(r[f"{field}_run_{repetition}"]) >= budget:
-                            failures.append(
-                                f"downloaded streaming memory row {r.get('row_count')} repetition {repetition} violates hard {field} budget"
-                            )
-                except Exception:
-                    failures.append(f"downloaded streaming memory row {r.get('row_count')} has unparsable {field}")
+        failures.extend("downloaded " + violation for violation in streaming_budget_violations(rows))
     small = next((r for r in rows if r.get("scenario") == "streaming-export" and r.get("row_count") == "1001"), None)
     large = next((r for r in rows if r.get("scenario") == "streaming-export" and r.get("row_count") == "100001"), None)
     if enforce_streaming_budgets and small and large:

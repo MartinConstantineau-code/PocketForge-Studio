@@ -33,7 +33,7 @@
 | no user-facing behavior change | runtime-preserved | production Compose/persistence behavior preserved; backup internals are faster/lower-memory but format-compatible |
 | dependency checks reject forbidden UI imports/direct persistence or privileged calls; semantic duplication controlled | runtime-verified negative controls | static boundary heuristics, not future multi-language parity proof |
 | release APK contains no production test checkpoint bridge hook | runtime-verified | assembled release APK DEX inspection |
-| FRB/Pigeon proof executed with typed round trips, bounded lifetimes, cancellation, errors, ordering and UI responsiveness | runtime-verified on Android/Linux/Windows shell probes | not production scheduler/capability authority; panic containment is partially verified through poisoned-registry tests rather than a deliberate cross-FFI panic harness |
+| FRB/Pigeon proof executed with typed round trips, bounded lifetimes, cancellation, errors, ordering and UI responsiveness | runtime-verified on Android/Linux/Windows shell probes | not production scheduler/capability authority; direct panic fault injection is verified at the Android Flutter/FRB boundary, while Linux panic-unwind assurance remains partial |
 | Web proof includes COOP/COEP/WASM evidence or explicit unsupported status | partially verified | real cross-origin-isolated Rust/WASM validation smoke; full Web lifecycle/persistence not claimed |
 | dependency inventory pinned or documented exceptions | partially verified | lockfiles/SBOM/provenance implemented; license/vulnerability compliance automation remains open |
 | reproducible-build harness proves selected artifact or records nondeterminism | partially verified | same-environment bit-for-bit Rust/TypeScript/Android debug artifact evidence; cross-machine/signed-release claims unresolved |
@@ -47,7 +47,7 @@ Local corrective-pass evidence before the final push:
 
 - Rust bridge tests: passed with `--locked` after deterministic registry correction.
 - Flutter static analysis: no issues.
-- Linux integration: 7/7 passed, including malformed inputs, typed errors, duplicate IDs, pre/in-flight/repeated cancellation, concurrent operations, active-capacity bounds, timeout, cleanup, UI responsiveness, panic/poison containment evidence and sync/async overhead diagnostics.
+- Linux integration: 7/7 passed, including malformed inputs, typed errors, duplicate IDs, pre/in-flight/repeated cancellation, concurrent operations, active-capacity bounds, timeout, cleanup, UI responsiveness, poisoned-registry containment evidence and sync/async overhead diagnostics. The direct Linux panic probe is explicitly skipped because that harness terminates during native Rust panic unwinding.
 - Android API 35 emulator integration: 7/7 passed, including the same FRB lifecycle coverage plus Pigeon capability lookup, typed unsupported-capability errors and cancellation.
 - Android operation-registry JVM tests: passed, including completion/cleanup, expiration, bounded retention, shutdown, malformed IDs, concurrent duplicate starts, repeated operations and registry recreation.
 - S0 containment: all eight positive/negative checks verified locally for workspace write, filesystem denial, network denial, memory limit, file-size limit, CPU limit, timeout termination and cleanup.
@@ -66,7 +66,7 @@ Final evidence must be the exact-head CI run linked in the pull request after pu
 
 The original v1 measurements are historical provenance only. Following the independent audit, acceptance evidence uses protocol v2: the accepted Phase 4.1 merge commit is re-measured with a pinned measurement-only overlay and compared with the exact-head candidate under the same controlled emulator conditions. Machine-registered values live in `docs/phase42/performance/baseline-android.json`; the detailed method is in `PERFORMANCE_BASELINE.md`.
 
-Startup evidence uses one post-install priming launch followed by five force-stop process-cold starts. Backup memory evidence uses five repetitions with independent continuous occupancy and native/RSS sampling, separately labelled confirmed-post-GC live memory, actual GC/sample accounting and hard per-run streaming budgets. Full backup/restore evidence uses three complete production export/delete/restore/inventory cycles for every workflow scenario. The accepted baseline and candidate execute the same canonical 14-test measurement matrix back-to-back in each controlled emulator environment; the full Phase 4.1 regression suite remains separate mandatory evidence. Median, worst-repetition and variance gates are enforced; constrained-environment thresholds fail closed if not explicitly registered.
+Startup evidence uses one post-install priming launch followed by five force-stop process-cold starts. Backup memory evidence uses five repetitions with independent continuous occupancy and native/RSS sampling, separately labelled confirmed-post-GC live memory, actual GC/sample accounting and hard per-run streaming budgets. Full backup/restore evidence uses three complete production export/delete/restore/inventory cycles for every workflow scenario. The accepted baseline and candidate execute the same canonical 14-test measurement matrix in each controlled emulator environment, separated by equivalent cold controlled-emulator restarts; the full Phase 4.1 regression suite remains separate mandatory evidence. Median, worst-repetition and stable-signal variance gates are enforced in both environments. Controlled standard and constrained thresholds are registered from accepted-baseline artifacts only; candidate measurements are never registration inputs.
 
 The corrective implementation and finding-by-finding evidence map is `PHASE_4_2A_AUDIT_CORRECTIVE_REPORT.md`.
 
@@ -92,7 +92,7 @@ The corrective implementation and finding-by-finding evidence map is `PHASE_4_2A
 
 ### Whole 4.2A rollback
 
-Revert the Phase 4.2A pull request branch. Production-affecting changes are the WebView test-hook restructuring and the backup PBKDF2 implementation correction; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`. Backup containers remain compatible across the KDF implementation correction, so revert does not strand user backups.
+Revert the Phase 4.2A pull request branch. Production-affecting changes are the WebView test-hook restructuring, backup PBKDF2 implementation correction and allocation-reducing streaming backup serialization correction; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`. Backup containers remain compatible across the KDF implementation correction, so revert does not strand user backups.
 
 ### Test-hook rollback
 
@@ -105,6 +105,10 @@ If dependency locking blocks an urgent security update, update dependencies and 
 ### Backup KDF rollback
 
 If the Bouncy Castle PKCS5S2 dependency must be removed, revert to the platform PBKDF2 provider only together with a separate correction for the measured memory regression. Compatibility fixtures must continue passing. Because both implementations use standard PBKDF2-HMAC-SHA256 with UTF-8 password encoding, user backup compatibility is preserved in either direction; reverting without another memory correction would reintroduce the performance failure.
+
+### Streaming serialization rollback
+
+If the direct typed-row serialization correction must be reverted, the replacement must preserve exact backup format compatibility and pass the typed-value/escape regression test plus the strict memory matrix. Reverting to intermediate row-value serialization without another allocation correction is expected to reintroduce the measured transient-memory churn.
 
 ### CI rollback
 

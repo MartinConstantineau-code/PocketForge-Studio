@@ -84,6 +84,12 @@ def main() -> int:
     memory_metadata = common.validate_memory(
         memory_path, revision, failures, expected_environment, enforce_streaming_budgets=False
     ) or set()
+    reference_budget_findings = []
+    try:
+        with open(memory_path, newline="") as handle:
+            reference_budget_findings = common.streaming_budget_violations(list(csv.DictReader(handle)))
+    except Exception:
+        reference_budget_findings = []
     if benchmark_metadata and memory_metadata and next(iter(benchmark_metadata)) != next(iter(memory_metadata)):
         failures.append("baseline benchmark/memory driver environment metadata divergence")
     common.validate_driver_environment(driver_path, revision, expected_environment, rows, memory_path, failures)
@@ -93,6 +99,8 @@ def main() -> int:
             print("  - " + failure, file=sys.stderr)
         return 1
     print("phase41 baseline artifact validated: exact revision, environment metadata, repetitions and memory evidence")
+    for finding in reference_budget_findings:
+        print("REFERENCE-BASELINE PERFORMANCE FINDING (not a candidate acceptance failure): " + finding)
     return 0
 
 
