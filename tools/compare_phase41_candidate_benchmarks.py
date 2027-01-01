@@ -82,6 +82,11 @@ def main() -> int:
         print("baseline/candidate controlled environment metadata diverges", file=sys.stderr)
         return 1
     environment = next(iter(base_env))[4]
+    baseline_memory_rams = {row.get("ram_total_mb", "") for row in baseline_memory.values()}
+    candidate_memory_rams = {row.get("ram_total_mb", "") for row in candidate_memory.values()}
+    if len(baseline_memory_rams) != 1 or len(candidate_memory_rams) != 1 or baseline_memory_rams != candidate_memory_rams:
+        print("baseline/candidate controlled memory RAM metadata diverges", file=sys.stderr)
+        return 1
     baseline_revisions = {row.get("revision", "") for row in baseline_workflows.values()} | {row.get("revision", "") for row in baseline_memory.values()}
     candidate_revisions = {row.get("revision", "") for row in candidate_workflows.values()} | {row.get("revision", "") for row in candidate_memory.values()}
     if len(baseline_revisions) != 1 or len(candidate_revisions) != 1:

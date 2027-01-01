@@ -170,6 +170,11 @@ def main():
         expect(bench, memory, False, "implausible RAM metadata")
 
         rows = [dict(r) for r in rows]
+        rows[0]["ram_total_mb"] = "2049"
+        rewrite_memory(memory, rows)
+        expect(bench, memory, False, "mixed valid-range RAM metadata")
+
+        rows = [dict(r) for r in rows]
         rows[0]["ram_total_mb"] = "2048"
         rows[0]["gc_samples_confirmed"] = "0"
         rewrite_memory(memory, rows)
@@ -206,6 +211,17 @@ def main():
         benchmark_rows[0]["export_ms_run_2"] = "unavailable"
         rewrite_benchmark(bench, benchmark_rows)
         expect(bench, memory, False, "successful workflow row missing repetition evidence")
+
+        benchmark_rows = list(csv.DictReader(bench.open()))
+        extra = dict(benchmark_rows[0])
+        extra["scenario"] = "substituted-extra-scenario"
+        rewrite_benchmark(bench, benchmark_rows + [extra])
+        expect(bench, memory, False, "unexpected extra workflow scenario")
+
+        benchmark_rows = list(csv.DictReader(bench.open()))
+        benchmark_rows[0]["actual_outcome"] = "failure: injected"
+        rewrite_benchmark(bench, benchmark_rows)
+        expect(bench, memory, False, "expected-success row with observed failure outcome")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

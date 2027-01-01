@@ -40,6 +40,15 @@ with tempfile.TemporaryDirectory() as td:
 
     rows = list(csv.DictReader(cm.open()))
     rows[0]["api"] = "35"
+    rows[0]["ram_total_mb"] = "2049"
+    full.rewrite_memory(cm, rows)
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode == 0:
+        raise AssertionError("divergent candidate memory RAM metadata accepted")
+    print("rejected: divergent candidate memory RAM metadata")
+
+    rows = list(csv.DictReader(cm.open()))
+    rows[0]["ram_total_mb"] = "2048"
     rows[0]["revision"] = "d" * 40
     full.rewrite_memory(cm, rows)
     result = invoke(bb, bm, cb, cm, out)

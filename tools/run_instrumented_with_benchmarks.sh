@@ -8,6 +8,12 @@ OUT_CSV="$2"
 ENVIRONMENT="$3"
 MIN_SCENARIOS="$4"
 
+# Reinstalling the same application can preserve external-files benchmark output.
+# Clear both file-channel artifacts before every independent collection so fallback
+# evidence cannot mix rows from an earlier measurement matrix.
+adb shell rm -f /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv \
+  /sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/backup-memory-benchmark.csv 2>/dev/null || true
+
 set +e
 ./gradlew :app:connectedDebugAndroidTest --no-daemon $GRADLE_ARGS
 TEST_RC=$?

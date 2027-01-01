@@ -163,12 +163,16 @@ else:
 scenarios = {r.get("scenario","") for r in rows}
 if len(scenarios) < min_scenarios:
     errors.append(f"only {len(scenarios)} scenario(s) present, expected at least {min_scenarios}: {sorted(scenarios)}")
-# Required inventory check for the standard matrix (constrained job passes min=1 and
-# is inventory-exempt until its coverage expansion lands — documented limitation).
+# Required inventory check for controlled measurement matrices. Standard,
+# constrained and accepted-baseline performance evidence all invoke this validator
+# with min=10; smaller minima exist only for explicitly filtered diagnostics.
 if min_scenarios >= 3:
     missing_required = REQUIRED_SCENARIOS_STANDARD - scenarios
     if missing_required:
         errors.append(f"required benchmark scenarios missing: {sorted(missing_required)}")
+    unexpected_required = scenarios - REQUIRED_SCENARIOS_STANDARD
+    if unexpected_required:
+        errors.append(f"unexpected benchmark scenarios present: {sorted(unexpected_required)}")
 # Round-9 P1-04 D: CSV/JSON equivalence — both published representations must agree
 # exactly on scenario inventory, revisions and numerical values. A missing JSON or any
 # disagreement is an evidence failure.

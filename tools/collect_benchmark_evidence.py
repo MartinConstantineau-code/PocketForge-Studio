@@ -266,8 +266,9 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
         key = (rec["scenario"], rec["row_count"])
         if key in seen:
             if seen[key] == raw:
-                continue
-            errors.append(f"conflicting duplicate memory measurement for {key!r}")
+                errors.append(f"duplicate memory measurement for {key!r}")
+            else:
+                errors.append(f"conflicting duplicate memory measurement for {key!r}")
             continue
         seen[key] = raw
         valid.append((fields, rec))
@@ -504,9 +505,13 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                     continue
             key = rec["scenario"]
             if key in seen:
+                # Even a byte-identical duplicate means the measurement pipeline emitted the
+                # same scenario twice. Unique evidence cannot be inferred by silently dropping
+                # one copy; reject the duplicate loudly whether or not the values conflict.
                 if seen[key] == raw:
-                    continue  # identical duplicate (header re-emitted) — dedup
-                errors.append(f"conflicting duplicate measurement for {key!r}")
+                    errors.append(f"duplicate measurement for {key!r}")
+                else:
+                    errors.append(f"conflicting duplicate measurement for {key!r}")
                 continue
             seen[key] = raw
             valid.append((fields, rec))
@@ -584,7 +589,7 @@ def main():
     # Round-10 P1-06: malformed evidence records are FATAL — a measurement pipeline that
     # silently drops unparsable rows can convert a failed or absent measurement into an
     # apparently complete artifact. No evidence record may be silently discarded.
-    fatal = [e for e in errors if "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e or "malformed" in e]
+    fatal = [e for e in errors if "duplicate measurement" in e or "duplicate memory measurement" in e or "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e or "malformed" in e]
     if fatal:
         preserve_diagnostics(logcat_text, "fatal evidence corruption: " + "; ".join(fatal[:10]))
         print("BENCHMARK EVIDENCE FAILURE: evidence integrity violations are fatal", file=sys.stderr)

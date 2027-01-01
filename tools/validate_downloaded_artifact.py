@@ -154,6 +154,10 @@ def validate_environment_metadata(rows, failures, label, expected_environment):
                 failures.append(f"{name} lacks sufficient independent sample/GC accounting")
                 continue
         tuples.add(tuple(row.get(k, "") for k in ("revision", "device", "api", "abi", "heap_limit_mb", "environment")))
+    if label == "memory":
+        ram_values = {row.get("ram_total_mb", "") for row in rows}
+        if len(ram_values) != 1:
+            failures.append(f"mixed memory RAM metadata inside downloaded artifact: {sorted(ram_values)}")
     if len(tuples) > 1:
         failures.append(f"mixed environment/driver metadata inside downloaded {label} artifact")
     return tuples
@@ -338,6 +342,9 @@ def main():
         failures.append(f"missing mandatory scenarios in downloaded artifact: {missing}")
     if len(set(scenarios)) != len(scenarios):
         failures.append("duplicate scenario rows in downloaded artifact")
+    unexpected = sorted(set(scenarios) - set(REQUIRED))
+    if unexpected:
+        failures.append(f"unexpected scenario rows in downloaded artifact: {unexpected}")
     if revision:
         bad = [r["scenario"] for r in rows if r.get("revision") != revision]
         if bad:
@@ -347,6 +354,15 @@ def main():
             if not r.get(field):
                 failures.append(f"row {r.get('scenario')!r} missing mandatory identity field {field}")
                 break
+        expected_outcome = (r.get("expected_outcome") or "").strip()
+        actual_outcome = (r.get("actual_outcome") or "").strip()
+        outcome_allowed = lambda value: value in {"pass", "interrupted", "unavailable"} or value.startswith("failure:")
+        if not outcome_allowed(expected_outcome) or not outcome_allowed(actual_outcome):
+            failures.append(f"row {r.get('scenario')!r} has unconstrained outcome metadata")
+        elif expected_outcome == "pass" and actual_outcome != "pass":
+            failures.append(f"row {r.get('scenario')!r} expected success but observed {actual_outcome!r}")
+        elif actual_outcome == "pass" and expected_outcome != "pass":
+            failures.append(f"row {r.get('scenario')!r} reports success inconsistent with expectation {expected_outcome!r}")
     validate_benchmark_repetition_schema(rows, failures)
     validate_csv_json_equivalence(path, rows, failures, "benchmark")
     benchmark_metadata = validate_environment_metadata(rows, failures, "benchmark", expected_environment)
