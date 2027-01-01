@@ -656,6 +656,7 @@ $persistenceJs
 
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const STORAGE_KEY = "forgelocal_fallback_" + TABLE;
+  window.FORGE_STORAGE_CONTRACT = { tables: ["${escapeJs(primaryTable)}"], storageKeys: ["forgelocal_fallback_${escapeJs(primaryTable)}"] };
 
   function showToast(msg) {
     const el = document.getElementById("toast");

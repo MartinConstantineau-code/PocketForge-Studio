@@ -17,7 +17,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         FineTuneAdapterEntity::class,
         VaultSecretEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class ForgeDatabase : RoomDatabase() {
@@ -33,6 +33,12 @@ abstract class ForgeDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE app_projects ADD COLUMN deletionState TEXT NOT NULL DEFAULT 'active'")
                 db.execSQL("ALTER TABLE app_projects ADD COLUMN deletionError TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_projects ADD COLUMN restoreState TEXT NOT NULL DEFAULT 'active'")
             }
         }
 
@@ -53,14 +59,22 @@ abstract class ForgeDatabase : RoomDatabase() {
                     val passphrase = DatabasePassphraseProvider.getOrCreatePassphrase(context)
                     // Pre-encryption installations: migrate the plaintext database recoverably
                     // BEFORE Room ever opens it — never replaced with an empty database.
-                    LegacyDatabaseMigration.migrateIfNeeded(context.applicationContext, passphrase)
+                    // P0-06: the migration outcome is consumed, not discarded. Pending
+                    // completion evidence triggers immediate repair while plaintext
+                    // leftovers still exist, and migration failures surface loudly rather
+                    // than proceeding into an ambiguous state.
+                    // Round-7 F-02: one authoritative startup coordinator — recovery
+                    // evaluation before migration, cleanup and initialization.
+                    com.example.data.local.DatabaseStartupCoordinator.prepareStartup(
+                        context.applicationContext, passphrase
+                    )
                     Room.databaseBuilder(
                         context.applicationContext,
                         ForgeDatabase::class.java,
                         "forgelocal_encrypted_studio.db"
                     )
                         .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         // No destructive fallback: schema upgrades must ship real migrations
                         // instead of silently erasing user projects and secrets.
                         .build()

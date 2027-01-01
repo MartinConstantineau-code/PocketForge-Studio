@@ -50,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 class OfflineAppJsBridge(
     val projectId: Long,
     private val onListRecords: (tableName: String) -> String,
+    private val onListRecordsV2: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onAddRecord: (tableName: String, title: String, tag: String, status: String) -> Long,
     private val onToggleStatus: (tableName: String, id: Long) -> String,
     private val onDeleteRecord: (tableName: String, id: Long) -> Boolean,
@@ -58,10 +59,25 @@ class OfflineAppJsBridge(
     private val onAddRecordResult: (tableName: String, title: String, tag: String, status: String) -> String = { _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onToggleStatusResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
     private val onDeleteRecordResult: (tableName: String, id: Long) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
-    private val onClearCompletedResult: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" }
+    private val onClearCompletedResult: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onAddRecordV3: (tableName: String, title: String, tag: String, status: String, opId: String) -> String = { _, _, _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onToggleStatusV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onDeleteRecordV3: (tableName: String, id: Long, opId: String) -> String = { _, _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onClearCompletedV3: (tableName: String, opId: String) -> String = { _, _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
+    private val onPersistPendingOp: (opId: String, kind: String, table: String, payloadJson: String) -> String = { _, _, _, _ -> "{\"status\":\"unavailable\"}" },
+    private val onListPendingOps: () -> String = { "[]" },
+    private val onFinalizePendingOp: (opId: String) -> Unit = { _ -> },
+    private val onOpOutcome: (opId: String) -> String = { _ -> "{\"committed\":false}" }
 ) {
     @JavascriptInterface
     fun listRecords(tableName: String): String = onListRecords(tableName)
+
+    /**
+     * Structured read (v2 contract): {"ok":true,"rows":[...]} or
+     * {"ok":false,"error":"read_failed",...} — a failed read is never an empty success.
+     */
+    @JavascriptInterface
+    fun listRecordsV2(tableName: String): String = onListRecordsV2(tableName)
 
     @JavascriptInterface
     fun addRecord(tableName: String, title: String, tag: String, status: String): Long =
@@ -96,6 +112,57 @@ class OfflineAppJsBridge(
 
     @JavascriptInterface
     fun clearCompletedV2(tableName: String): String = onClearCompletedResult(tableName)
+
+    /**
+     * Exactly-once variants (v3 contract): each carries a stable operation id reused
+     * across retries. The outcome is persisted atomically with the mutation itself,
+     * so a replayed operation returns its recorded result without duplicating,
+     * while two legitimate identical operations keep distinct ids.
+     */
+    @JavascriptInterface
+    fun addRecordV3(tableName: String, title: String, tag: String, status: String, opId: String): String =
+        onAddRecordV3(tableName, title, tag, status, opId)
+
+    @JavascriptInterface
+    fun toggleStatusV3(tableName: String, id: Long, opId: String): String =
+        onToggleStatusV3(tableName, id, opId)
+
+    @JavascriptInterface
+    fun deleteRecordV3(tableName: String, id: Long, opId: String): String =
+        onDeleteRecordV3(tableName, id, opId)
+
+    @JavascriptInterface
+    fun clearCompletedV3(tableName: String, opId: String): String =
+        onClearCompletedV3(tableName, opId)
+
+    /**
+     * Durable pending-operation ledger (v4 contract). The runtime persists the
+     * operation envelope BEFORE submitting the mutation; on recreation it lists
+     * outstanding envelopes and reconciles them against recorded outcomes, so a
+     * lost acknowledgement can never strand or duplicate the user's operation.
+     */
+    @JavascriptInterface
+    fun persistPendingOp(opId: String, kind: String, table: String, payloadJson: String): String =
+        onPersistPendingOp(opId, kind, table, payloadJson)
+
+    @JavascriptInterface
+    fun listPendingOps(): String = onListPendingOps()
+
+    @JavascriptInterface
+    fun finalizePendingOp(opId: String) = onFinalizePendingOp(opId)
+
+    @JavascriptInterface
+    fun opOutcome(opId: String): String = onOpOutcome(opId)
+
+    /**
+     * Round-7 §10 controlled test synchronization boundary. Inactive during normal
+     * operation: a single reference comparison against a disarmed checkpoint. Only
+     * externally orchestrated process-termination tests arm the checkpoint mechanism.
+     */
+    @JavascriptInterface
+    fun testCheckpointHit(checkpoint: String) {
+        com.example.data.local.MutationTestCheckpoints.hit(checkpoint)
+    }
 }
 
 /**
@@ -117,7 +184,8 @@ fun OfflineAppRuntimeWebView(
     allowParentScrollIntercept: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    androidx.compose.runtime.key(bridge.projectId) {
+    val rendererGeneration = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.key(bridge.projectId, rendererGeneration.intValue) {
         val injectedHtml = remember(htmlContent, darkTheme) {
             if (darkTheme && htmlContent.contains("<body>")) {
                 htmlContent.replaceFirst("<body>", "<body class=\"dark\">")
@@ -127,6 +195,7 @@ fun OfflineAppRuntimeWebView(
         }
 
         val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
 
         DisposableEffect(Unit) {
             onDispose {
@@ -167,6 +236,31 @@ fun OfflineAppRuntimeWebView(
                             request: WebResourceRequest?
                         ): Boolean {
                             // Block all external navigations inside offline generated apps
+                            return true
+                        }
+
+                        @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.O)
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
+                            // Round-7 F-03: explicit renderer termination handling with
+                            // diagnostics. Returning true means the application handles
+                            // the termination — the dead WebView must never be used again.
+                            val crashed = detail?.didCrash() == true
+                            val mem = Runtime.getRuntime()
+                            android.util.Log.w(
+                                "OfflineRuntime",
+                                "WebView renderer gone for project ${bridge.projectId}: " +
+                                    "crashed=$crashed pid=${android.os.Process.myPid()} " +
+                                    "heapUsedMb=${(mem.totalMemory() - mem.freeMemory()) / (1024 * 1024)} " +
+                                    "— recreating runtime; durable operations reconcile from encrypted storage"
+                            )
+                            view?.removeJavascriptInterface("ForgeLocal")
+                            view?.destroy()
+                            if (webViewHolder[0] === view) webViewHolder[0] = null
+                            // Trigger full recreation of the runtime WebView.
+                            rendererGeneration.intValue += 1
                             return true
                         }
                     }

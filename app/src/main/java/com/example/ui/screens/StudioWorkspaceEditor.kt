@@ -196,6 +196,33 @@ fun StudioWorkspaceEditor(
             }
         }
 
+        if (runtime.editorPersistenceFailure) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("editor_recovery_banner")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.editor_persistence_failure_banner),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    TextButton(
+                        onClick = { viewModel.retryEditorPersistence() },
+                        modifier = Modifier.testTag("editor_recovery_retry")
+                    ) { Text(stringResource(R.string.editor_retry)) }
+                    TextButton(
+                        onClick = { viewModel.discardFailedEditorDraft() },
+                        modifier = Modifier.testTag("editor_recovery_discard")
+                    ) { Text(stringResource(R.string.editor_discard)) }
+                }
+            }
+        }
+
         when (selectedTab) {
             0 -> CanvasComposerTab(
                 project = project,

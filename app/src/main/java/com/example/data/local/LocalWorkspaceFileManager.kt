@@ -51,7 +51,17 @@ class LocalWorkspaceFileManager(private val context: Context) {
     private fun digest(text: String) = MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
+    /**
+     * Round-9 P1-06: controlled filesystem failure injection for production-path testing.
+     * When armed by instrumentation, the write genuinely fails with an IOException at the
+     * persistence boundary — exercising the real failure propagation, not a simulation.
+     * Inert in production (nullable, never set by application code).
+     */
+    @Volatile
+    var writeFaultInjector: (() -> Unit)? = null
+
     private fun atomicWrite(target: File, text: String) {
+        writeFaultInjector?.invoke()
         val parent = requireNotNull(target.parentFile)
         parent.mkdirs()
         // Temp files live in internal storage, never inside the editable workspace:
@@ -67,6 +77,27 @@ class LocalWorkspaceFileManager(private val context: Context) {
             val committed = tmp.renameTo(target) || run {
                 // Cross-directory fallback: copy then delete (same result, non-atomic
                 // only in the extremely unlikely case rename is unsupported).
+                runCatching { tmp.copyTo(target, overwrite = true); tmp.delete() }.isSuccess
+            }
+            if (!committed) throw java.io.IOException("Could not commit file")
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** Byte-oriented counterpart of atomicWrite for binary content — same durability contract. */
+    private fun atomicWriteBytes(target: File, bytes: ByteArray) {
+        writeFaultInjector?.invoke()
+        val parent = requireNotNull(target.parentFile)
+        parent.mkdirs()
+        val tmpRoot = File(context.noBackupFilesDir, "tmp").apply { mkdirs() }
+        val tmp = File.createTempFile("write-", ".part", tmpRoot)
+        try {
+            tmp.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            val committed = tmp.renameTo(target) || run {
                 runCatching { tmp.copyTo(target, overwrite = true); tmp.delete() }.isSuccess
             }
             if (!committed) throw java.io.IOException("Could not commit file")
@@ -111,14 +142,220 @@ class LocalWorkspaceFileManager(private val context: Context) {
     private fun deleteProposalWithProvenance(projectId: Long, state: File, relPath: String, candidate: File) {
         if (!candidate.isFile) return
         val stamp = File(state, digest("proposals/$relPath"))
-        val knownGenerated = stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
-        if (!knownGenerated) archive(projectId, "proposals/$relPath", candidate.readText())
+        val cls = ownershipOf(projectId, "proposals/$relPath")
+        val knownGenerated = cls in setOf("GENERATED", "PENDING_PROPOSAL") &&
+            stamp.isFile && runCatching { stamp.readText() == digest(candidate.readText()) }.getOrDefault(false)
+        if (!knownGenerated) {
+            // Unknown or user-authored content at this path is NEVER displaced: an
+            // archived copy in history does not preserve the user's original workspace.
+            // The file stays exactly where the user put it.
+            archive(projectId, "proposals/$relPath", candidate.readText())
+            return
+        }
         candidate.delete()
+    }
+
+    /**
+     * Non-colliding proposal path: when unknown or user-authored content already lives
+     * at proposals/<rel>, the generated alternative is written to a distinct suffixed
+     * path instead of overwriting or displacing it (P1-05: unknown ownership defaults
+     * to preservation, always).
+     */
+    // ---------- Proposal intent model (P1-06) ----------
+    // Every generated proposal durably records its intended destination independently
+    // of its storage filename. The .generated-N suffix convention already encodes the
+    // target; this metadata makes the relationship explicit and survives ambiguity.
+
+    private fun proposalIntentsFile(projectId: Long) = File(stateDir(projectId), "proposal-intents.json")
+
+    private fun readProposalIntents(projectId: Long): MutableMap<String, String> {
+        val f = proposalIntentsFile(projectId)
+        if (!f.isFile) return mutableMapOf()
+        return runCatching {
+            val obj = org.json.JSONObject(f.readText())
+            val map = mutableMapOf<String, String>()
+            obj.keys().forEach { k -> map[k] = obj.getString(k) }
+            map
+        }.getOrDefault(mutableMapOf())
+    }
+
+    private fun writeProposalIntents(projectId: Long, intents: Map<String, String>) {
+        val obj = org.json.JSONObject()
+        intents.forEach { (k, v) -> obj.put(k, v) }
+        runCatching { atomicWrite(proposalIntentsFile(projectId), obj.toString()) }
+    }
+
+    /** P1-02: durable proposal intent metadata export for backups. */
+    fun exportProposalIntentsJson(projectId: Long): String? {
+        val intents = readProposalIntents(projectId)
+        if (intents.isEmpty()) return null
+        val obj = org.json.JSONObject()
+        obj.put("version", 1)
+        val entries = org.json.JSONObject()
+        intents.forEach { (k, v) -> entries.put(k, v) }
+        obj.put("intents", entries)
+        return obj.toString()
+    }
+
+    /** P1-02: restore proposal intent metadata from a backup payload. */
+    fun importProposalIntentsJson(projectId: Long, json: String) {
+        runCatching {
+            val obj = org.json.JSONObject(json)
+            val entries = obj.optJSONObject("intents") ?: return@runCatching
+            val intents = mutableMapOf<String, String>()
+            entries.keys().forEach { k -> intents[k] = entries.getString(k) }
+            if (intents.isNotEmpty()) writeProposalIntents(projectId, intents)
+        }
+    }
+
+    private fun recordProposalIntent(projectId: Long, storedRel: String, targetRel: String) {
+        val intents = readProposalIntents(projectId)
+        intents[storedRel] = targetRel
+        writeProposalIntents(projectId, intents)
+    }
+
+    private fun clearProposalIntent(projectId: Long, storedRel: String) {
+        val intents = readProposalIntents(projectId)
+        if (intents.remove(storedRel) != null) writeProposalIntents(projectId, intents)
+    }
+
+    /** The intended destination of a stored proposal: explicit metadata first,
+     *  then the .generated-N naming convention. Never includes the suffix. */
+    fun intendedTargetFor(storedRel: String, intentsLookup: (String) -> String? = { null }): String {
+        intentsLookup(storedRel)?.let { return it }
+        val bare = storedRel.removePrefix("proposals/")
+        return bare.replace(Regex("\\.generated-\\d+$"), "")
+    }
+
+    private fun proposalTargetFor(projectId: Long, staging: File, relPath: String): File {
+        val primary = File(staging, "proposals/$relPath")
+        if (!primary.isFile) return primary
+        val cls = ownershipOf(projectId, "proposals/$relPath")
+        val stamp = File(stateDir(projectId), digest("proposals/$relPath"))
+        val isKnownProposal = cls in setOf("GENERATED", "PENDING_PROPOSAL") &&
+            stamp.isFile && runCatching { stamp.readText() == digest(primary.readText()) }.getOrDefault(false)
+        if (isKnownProposal) return primary
+        var n = 1
+        while (true) {
+            val alt = File(staging, "proposals/$relPath.generated-$n")
+            if (!alt.isFile) return alt
+            val altCls = ownershipOf(projectId, "proposals/$relPath.generated-$n")
+            if (altCls in setOf("GENERATED", "PENDING_PROPOSAL")) return alt
+            n++
+        }
     }
 
     private fun stampProposal(state: File, relPath: String, content: String) {
         atomicWrite(File(state, digest("proposals/$relPath")), digest(content))
     }
+
+    private fun stampProposalBytes(stateDir: File, rel: String, source: File) {
+        try {
+            stateDir.mkdirs()
+            val f = File(stateDir, "proposal-stamps.json")
+            val obj = if (f.isFile) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            source.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            obj.put(rel, digest.digest().joinToString("") { "%02x".format(it) })
+            f.writeText(obj.toString())
+        } catch (_: Exception) { /* stamps accelerate classification; never block restoration */ }
+    }
+
+    /** Round-10 P0-01: stamp proposal provenance from in-memory bytes. */
+    private fun stampProposalBytesContent(stateDir: File, rel: String, bytes: ByteArray) {
+        try {
+            stateDir.mkdirs()
+            val f = File(stateDir, "proposal-stamps.json")
+            val obj = if (f.isFile) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            obj.put(rel, digest.joinToString("") { "%02x".format(it) })
+            f.writeText(obj.toString())
+        } catch (_: Exception) { /* stamps accelerate classification; never block restoration */ }
+    }
+
+    /**
+     * Dedicated restoration channel for internal proposal files (P1-12). A proposal
+     * restored as a plain workspace file would lose its provenance and corrupt the
+     * ownership model; this recreates BOTH the candidate file and its provenance
+     * stamp atomically, so a restored proposal is indistinguishable from one the
+     * regeneration pipeline produced — reviewable, archivable, never mistaken for
+     * user-authored content.
+     */
+    /**
+     * Byte-exact proposal restoration (P0-05): proposal content is arbitrary user
+     * bytes — a binary file under proposals/ corrupted by text transcoding while
+     * verification compares the same broken representation is a silent-loss path.
+     * Content bytes and ownership metadata are separate channels.
+     */
+    suspend fun restoreProposalFileBytes(projectId: Long, originalPath: String, source: File) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                candidate.parentFile?.mkdirs()
+                val tmp = File(candidate.parentFile, candidate.name + ".restore-tmp")
+                source.inputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (candidate.exists()) candidate.delete()
+                if (!tmp.renameTo(candidate)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore proposal atomically: $clean")
+                }
+                stampProposalBytes(state, clean, source)
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
+                recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
+            }
+        }
+
+        /** Round-10 P0-01: byte-exact proposal restoration from memory. */
+        suspend fun restoreProposalFileBytesArray(projectId: Long, originalPath: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                candidate.parentFile?.mkdirs()
+                val tmp = File(candidate.parentFile, candidate.name + ".restore-tmp")
+                writeFaultInjector?.invoke()
+                tmp.outputStream().use { it.write(bytes) }
+                if (candidate.exists()) candidate.delete()
+                if (!tmp.renameTo(candidate)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore proposal atomically: $clean")
+                }
+                stampProposalBytesContent(state, clean, bytes)
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
+                recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
+            }
+        }
+
+        suspend fun restoreProposalFile(projectId: Long, originalPath: String, content: String) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val dir = getProjectDir(projectId)
+                val state = File(context.noBackupFilesDir, "generated/$projectId")
+                val clean = sanitizeRelativePath(originalPath)
+                val candidate = File(dir, "proposals/$clean")
+                atomicWrite(candidate, content)
+                stampProposal(state, clean, content)
+                // A restored proposal's true origin is unknowable: it may have been
+                // pipeline output or user-authored content living under proposals/.
+                // Conservative classification — archived rather than disposable.
+                recordOwnership(projectId, "proposals/$clean", "LEGACY_UNKNOWN")
+                recordProposalIntent(projectId, "proposals/$clean", clean.replace(Regex("\\.generated-\\d+$"), ""))
+            }
+        }
 
     suspend fun writeProjectFiles(projectId: Long, files: Map<String, String>) =
         withContext(Dispatchers.IO) {
@@ -132,14 +369,24 @@ class LocalWorkspaceFileManager(private val context: Context) {
                     val candidate = File(dir, "proposals/$path")
                     if (old != null && old != content &&
                         (!stamp.isFile || stamp.readText() != digest(old))) {
-                        if (candidate.isFile && candidate.readText() != content) {
-                            archive(projectId, "proposals/$path", candidate.readText())
+                        // Non-colliding proposal storage: an occupied proposals/<path>
+                        // holding unknown or user content is NEVER archived-and-overwritten —
+                        // the generated alternative goes to a distinct suffixed location.
+                        val proposalTarget = proposalTargetFor(projectId, dir, path)
+                        val proposalRel = proposalTarget.relativeTo(dir).invariantSeparatorsPath
+                        if (proposalTarget.isFile && proposalTarget.readText() != content &&
+                            ownershipOf(projectId, proposalRel) in setOf("GENERATED", "PENDING_PROPOSAL")) {
+                            archive(projectId, proposalRel, proposalTarget.readText())
                         }
-                        atomicWrite(candidate, content)
+                        atomicWrite(proposalTarget, content)
                         stampProposal(state, path, content)
+                        recordOwnership(projectId, proposalRel, "PENDING_PROPOSAL")
+                        recordOwnership(projectId, path, "USER_AUTHORED")
+                        recordProposalIntent(projectId, proposalRel, path)
                     } else {
                         if (old != content) atomicWrite(target, content)
                         atomicWrite(stamp, digest(content))
+                        if (ownershipOf(projectId, path) != "USER_AUTHORED") recordOwnership(projectId, path, "GENERATED")
                         deleteProposalWithProvenance(projectId, state, path, candidate)
                     }
                 }
@@ -156,6 +403,38 @@ class LocalWorkspaceFileManager(private val context: Context) {
     )
 
     private fun stateDir(projectId: Long) = File(context.noBackupFilesDir, "generated/$projectId")
+
+    // ---------- Durable per-file ownership metadata (P1 corrective audit) ----------
+    // Ownership is NEVER inferred from a directory name. Every file carries an explicit
+    // durable class: USER_AUTHORED, GENERATED, GENERATED_MODIFIED, PENDING_PROPOSAL,
+    // LEGACY_UNKNOWN or INTERNAL_RECOVERY. Unknown means conservative: never disposable.
+
+    private fun ownershipFile(projectId: Long) = File(stateDir(projectId), "ownership.json")
+
+    private fun readOwnership(projectId: Long): MutableMap<String, String> {
+        val f = ownershipFile(projectId)
+        if (!f.isFile) return mutableMapOf()
+        return try {
+            val obj = org.json.JSONObject(f.readText())
+            val out = mutableMapOf<String, String>()
+            obj.keys().forEach { k -> out[k] = obj.getString(k) }
+            out
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    private fun recordOwnership(projectId: Long, rel: String, cls: String) {
+        val map = readOwnership(projectId)
+        map[rel] = cls
+        val obj = org.json.JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        atomicWrite(ownershipFile(projectId), obj.toString())
+    }
+
+    /** The durable ownership class of a file; unknown files are LEGACY_UNKNOWN, never disposable. */
+    fun ownershipOf(projectId: Long, rel: String): String =
+        readOwnership(projectId)[rel] ?: "LEGACY_UNKNOWN"
     private fun stagingDir(projectId: Long) = File(context.noBackupFilesDir, "staging/$projectId")
     private fun trashDir(projectId: Long) = File(context.noBackupFilesDir, "trash/$projectId")
     private fun snapshotsRoot(projectId: Long) = File(context.noBackupFilesDir, "snapshots/$projectId")
@@ -208,18 +487,25 @@ class LocalWorkspaceFileManager(private val context: Context) {
                         (!stamp.isFile || stamp.readText() != digest(old))) {
                         // User-modified: keep user content, stage the alternative as a proposal.
                         preserved.add(rel)
-                        if (candidate.isFile && candidate.readText() != content) {
-                            archive(projectId, "proposals/$rel", candidate.readText())
+                        val proposalTarget = proposalTargetFor(projectId, staging, rel)
+                        val proposalRel = proposalTarget.relativeTo(staging).invariantSeparatorsPath
+                        if (proposalTarget.isFile && proposalTarget.readText() != content &&
+                            ownershipOf(projectId, proposalRel) in setOf("GENERATED", "PENDING_PROPOSAL")) {
+                            archive(projectId, proposalRel, proposalTarget.readText())
                         }
-                        atomicWrite(candidate, content)
-                        stampProposal(state, rel, content)
-                        proposals.add("proposals/$rel")
+                        atomicWrite(proposalTarget, content)
+                        stampProposal(state, if (proposalRel == "proposals/$rel") rel else proposalRel.removePrefix("proposals/"), content)
+                        recordOwnership(projectId, proposalRel, "PENDING_PROPOSAL")
+                        recordOwnership(projectId, rel, "USER_AUTHORED")
+                        recordProposalIntent(projectId, proposalRel, rel)
+                        proposals.add(proposalRel)
                     } else {
                         if (old != content) {
                             atomicWrite(target, content)
                             updated.add(rel)
                         }
                         atomicWrite(stamp, digest(content))
+                        if (ownershipOf(projectId, rel) != "USER_AUTHORED") recordOwnership(projectId, rel, "GENERATED")
                         deleteProposalWithProvenance(projectId, state, rel, candidate)
                     }
                 }
@@ -271,9 +557,14 @@ class LocalWorkspaceFileManager(private val context: Context) {
         dir.walkTopDown().filter { it.isFile }.forEach { f ->
             val rel = f.relativeTo(dir).invariantSeparatorsPath
             val stamp = File(state, digest(rel))
+            val cls = ownershipOf(projectId, rel)
             val classified = when {
-                rel.startsWith("proposals/") -> "pending_alternative"
-                stamp.isFile && stamp.readText() == digest(f.readText()) -> "generator_owned"
+                cls == "PENDING_PROPOSAL" -> "pending_alternative"
+                cls == "USER_AUTHORED" -> "user_authored"
+                stamp.isFile && stamp.readText() == digest(f.readText()) && cls in setOf("GENERATED", "GENERATED_MODIFIED", "LEGACY_UNKNOWN") -> "generator_owned"
+                cls == "GENERATED" -> "generator_owned"
+                cls == "GENERATED_MODIFIED" -> "user_authored"
+                cls == "LEGACY_UNKNOWN" -> "legacy_unknown"
                 else -> "user_authored"
             }
             if (!first) entries.append(',')
@@ -373,11 +664,19 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 if (!rel.startsWith("proposals/")) return@withLock false
                 val proposal = File(getProjectDir(projectId), rel)
                 if (!proposal.isFile) return@withLock false
-                val targetRel = rel.removePrefix("proposals/")
+                // Destination resolution: explicit durable intent first, then the
+                // .generated-N naming convention — accepting a suffixed proposal writes
+                // to the ORIGINAL intended destination, never to a filename that
+                // accidentally includes the collision suffix.
+                val intents = readProposalIntents(projectId)
+                val targetRel = intendedTargetFor(rel) { intents[it] }
                 val target = File(getProjectDir(projectId), targetRel)
                 if (target.isFile) archive(projectId, targetRel, target.readText())
-                atomicWrite(target, proposal.readText())
+                // Byte-exact promotion: proposals may carry binary content (images, assets)
+                // that text transcoding would corrupt — the byte channel is authoritative.
+                atomicWriteBytes(target, proposal.readBytes())
                 proposal.delete()
+                clearProposalIntent(projectId, rel)
                 writeManifest(projectId, System.currentTimeMillis())
                 true
             }
@@ -393,6 +692,7 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 if (!proposal.isFile) return@withLock false
                 archive(projectId, rel, proposal.readText())
                 proposal.delete()
+                clearProposalIntent(projectId, rel)
                 true
             }
         }
@@ -407,6 +707,77 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val target = File(getProjectDir(projectId), path)
                 if (target.isFile) archive(projectId, path, target.readText())
                 atomicWrite(target, content)
+                // Explicit ownership transition: a user edit of generated output is
+                // GENERATED_MODIFIED; anything else becomes USER_AUTHORED.
+                val prior = ownershipOf(projectId, path)
+                recordOwnership(projectId, path, if (prior == "GENERATED") "GENERATED_MODIFIED" else "USER_AUTHORED")
+            }
+        }
+
+    /**
+     * Byte-exact restoration channel (P1-08/scenario A): workspace files in backups are
+     * arbitrary user content — including binary — and must round-trip byte-for-byte.
+     * Text-based restoration corrupts anything outside the platform charset. Ownership
+     * across a backup is unknowable, so restored files classify LEGACY_UNKNOWN
+     * (conservative: never disposable, never overwritten by generation).
+     */
+    suspend fun restoreWorkspaceFileBytes(projectId: Long, relativePath: String, source: File) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val target = File(getProjectDir(projectId), path)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".restore-tmp")
+                writeFaultInjector?.invoke()
+            source.inputStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore file atomically: $path")
+                }
+                recordOwnership(projectId, path, "LEGACY_UNKNOWN")
+            }
+        }
+
+    /**
+     * Round-10 P0-01: byte-exact restoration from an in-memory source. Arbitrary binary
+     * content must round-trip byte-for-byte — text transcoding destroys anything outside
+     * the platform charset. Used by the legacy backup pathway where entries are materialized
+     * in memory rather than file-backed.
+     */
+    suspend fun restoreWorkspaceFileBytesArray(projectId: Long, relativePath: String, bytes: ByteArray) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                val target = File(getProjectDir(projectId), path)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.parentFile, target.name + ".restore-tmp")
+                tmp.outputStream().use { it.write(bytes) }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    throw java.io.IOException("Could not restore file atomically: $path")
+                }
+                recordOwnership(projectId, path, "LEGACY_UNKNOWN")
+            }
+        }
+
+    /** Create a file atomically; fails instead of overwriting existing content. */
+    suspend fun createSingleFile(projectId: Long, relativePath: String, content: String) =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val path = sanitizeRelativePath(relativePath)
+                if (path.startsWith("proposals/")) {
+                    throw java.io.IOException("Generated proposals are read only")
+                }
+                val target = File(getProjectDir(projectId), path)
+                if (target.exists()) {
+                    throw java.io.IOException("A file named $path already exists.")
+                }
+                atomicWrite(target, content)
+                recordOwnership(projectId, path, "USER_AUTHORED")
             }
         }
 
@@ -448,10 +819,29 @@ class LocalWorkspaceFileManager(private val context: Context) {
         val historyGone: Boolean,
         val generatedStateGone: Boolean,
         val snapshotsGone: Boolean,
-        val stagingGone: Boolean
+        val stagingGone: Boolean,
+        /** Verified independently: rollback staging must never be silently omitted
+         *  from cleanup evidence — a leftover rollback tree is recoverable user data. */
+        val rollbackStagingGone: Boolean = true,
+        val trashGone: Boolean = true,
+        val editorDraftsGone: Boolean = true
     ) {
         val complete: Boolean
-            get() = workspaceGone && historyGone && generatedStateGone && snapshotsGone && stagingGone
+            get() = workspaceGone && historyGone && generatedStateGone && snapshotsGone &&
+                stagingGone && rollbackStagingGone && trashGone && editorDraftsGone
+
+        /** Categories still present — for user-facing recovery messaging and ledger retries. */
+        val remainingCategories: List<String>
+            get() = buildList {
+                if (!workspaceGone) add("workspace")
+                if (!historyGone) add("file history")
+                if (!generatedStateGone) add("generated state")
+                if (!snapshotsGone) add("snapshots")
+                if (!stagingGone) add("staging")
+                if (!rollbackStagingGone) add("rollback staging")
+                if (!trashGone) add("trash")
+                if (!editorDraftsGone) add("editor drafts")
+            }
     }
 
     suspend fun deleteProjectDir(projectId: Long): Boolean =
@@ -463,21 +853,31 @@ class LocalWorkspaceFileManager(private val context: Context) {
      */
     suspend fun deleteProjectStorage(projectId: Long): ProjectCleanupResult =
         withContext(Dispatchers.IO) {
+            // One authoritative inventory of project-associated artifact categories.
+            // Every category is deleted and independently verified — cleanup evidence
+            // is only released when every category is confirmed gone.
             val dir = File(workspacesRoot, "project_$projectId")
-            dir.deleteRecursively()
-            File(context.noBackupFilesDir, "history/$projectId").deleteRecursively()
-            File(context.noBackupFilesDir, "generated/$projectId").deleteRecursively()
-            File(context.noBackupFilesDir, "snapshots/$projectId").deleteRecursively()
-            File(context.noBackupFilesDir, "staging/$projectId").deleteRecursively()
-            File(context.noBackupFilesDir, "trash/$projectId").deleteRecursively()
-            File(context.noBackupFilesDir, "rollback-staging/$projectId").deleteRecursively()
+            val categories = listOf(
+                "workspace" to dir,
+                "history" to File(context.noBackupFilesDir, "history/$projectId"),
+                "generated" to File(context.noBackupFilesDir, "generated/$projectId"),
+                "snapshots" to File(context.noBackupFilesDir, "snapshots/$projectId"),
+                "staging" to File(context.noBackupFilesDir, "staging/$projectId"),
+                "trash" to File(context.noBackupFilesDir, "trash/$projectId"),
+                "rollback-staging" to File(context.noBackupFilesDir, "rollback-staging/$projectId"),
+                "editor-drafts" to File(context.filesDir, "editor_drafts/$projectId")
+            )
+            categories.forEach { (_, f) -> f.deleteRecursively() }
+            val gone = categories.associate { (name, f) -> name to !f.exists() }
             ProjectCleanupResult(
-                workspaceGone = !dir.exists(),
-                historyGone = !File(context.noBackupFilesDir, "history/$projectId").exists(),
-                generatedStateGone = !File(context.noBackupFilesDir, "generated/$projectId").exists(),
-                snapshotsGone = !File(context.noBackupFilesDir, "snapshots/$projectId").exists(),
-                stagingGone = !File(context.noBackupFilesDir, "staging/$projectId").exists() &&
-                    !File(context.noBackupFilesDir, "trash/$projectId").exists()
+                workspaceGone = gone.getValue("workspace"),
+                historyGone = gone.getValue("history"),
+                generatedStateGone = gone.getValue("generated"),
+                snapshotsGone = gone.getValue("snapshots"),
+                stagingGone = gone.getValue("staging"),
+                rollbackStagingGone = gone.getValue("rollback-staging"),
+                trashGone = gone.getValue("trash"),
+                editorDraftsGone = gone.getValue("editor-drafts")
             )
         }
 

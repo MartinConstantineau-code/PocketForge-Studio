@@ -9,7 +9,7 @@ dropped.
 
 | Capability | Studio preview | Exported Flutter HTML runner | Exported native Flutter sources |
 | --- | --- | --- | --- |
-| Offline SQL records | full — encrypted per-project native db | emulated — browser storage inside the exported app; records do not travel | degraded — schema and entry UI generated; wiring sqflite is the developer's step |
+| Offline SQL records | full — encrypted per-project native db | emulated — browser storage inside the exported app; records do not travel | degraded — generated sqflite CRUD/restart persistence is verified, but exported app storage is plain unencrypted SQLite |
 | Verified persistence runtime (save/retry/error banner) | full | full — ships inside the HTML, works against browser storage | unsupported — it is a WebView-bridge contract |
 | On-device RAG agent panel | emulated — backed by the studio vector index | degraded — panel renders with sample content | degraded — same |
 | Blueprint checksum badge (experimental) | emulated | emulated | emulated |

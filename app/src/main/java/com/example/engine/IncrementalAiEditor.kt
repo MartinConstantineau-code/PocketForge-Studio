@@ -300,9 +300,98 @@ object IncrementalAiEditor {
             if (existingHtml.contains("ForgeLocal") && !candidate.contains("ForgeLocal")) {
                 return "offline bridge integration removed"
             }
-            val missing = requiredStorageIdentifiers(existingHtml).filter { !candidate.contains(it) }
+            // Semantic validation compares effective RUNTIME bindings, never metadata
+            // text: a rewrite that keeps a stale FORGE_STORAGE_CONTRACT while rebinding
+            // the runtime elsewhere must be rejected.
+            val existingTyped = executableStorageBindingsTyped(existingHtml)
+            val candidateTyped = executableStorageBindingsTyped(candidate)
+            // Conservative rejection: when either side has bindings that cannot be
+            // fully resolved, compatibility is unprovable — reject rather than risk
+            // silently disconnecting the app from its persisted user data.
+            val unresolvable = candidateTyped.filter { it.unresolved && existingTyped.isNotEmpty() }
+            if (unresolvable.isNotEmpty()) {
+                return "storage binding cannot be verified (dynamic or computed): explicit migration review required"
+            }
+            // Semantic role preservation (P1-07): the table/key association must survive
+            // PER COMPONENT, not merely as a flattened set. Two runtimes exchanging their
+            // complete storage configurations keep the same pair set while connecting each
+            // component to the wrong existing data. A binding is preserved when the candidate
+            // contains the same pair under a compatible identity — same component name OR
+            // same ordinal position — so legitimate renames and reorderings pass while
+            // role exchanges are rejected. Exact duplicate bindings collapse first:
+            // removing one copy of an identical binding changes no data relationship.
+            fun dedupe(bs: List<StorageBinding>): List<StorageBinding> {
+                val seen = mutableSetOf<Triple<String?, String?, String?>>()
+                return bs.filter { seen.add(Triple(it.table, it.storageKey, it.component)) }
+            }
+            val existingRoles = dedupe(existingTyped)
+            val candidateRoles = dedupe(candidateTyped)
+            // Round-5 semantic identity: a component NAME that persists across the edit
+            // is a durable identity — positional equivalence must never override it.
+            // If the same variable name exists in both versions bound to DIFFERENT
+            // storage, mutations through that component's UI would silently write into
+            // the wrong dataset. This is reassignment, not renaming: a legitimate
+            // rename retires the old name entirely.
+            val existingByName = existingRoles.filter { it.component != null }
+                .groupBy({ it.component!! }, { it.pair })
+            val candidateByName = candidateRoles.filter { it.component != null }
+                .groupBy({ it.component!! }, { it.pair })
+            for ((name, existingPairs) in existingByName) {
+                val candidatePairsForName = candidateByName[name] ?: continue
+                if (candidatePairsForName.toSet() != existingPairs.toSet()) {
+                    return "storage role reassignment suspected: component '$name' reassigned to different storage across the edit — semantic identity conflict"
+                }
+            }
+            // Pairs shared by multiple components in the EXISTING document already route
+            // all those components to the same underlying data — identity is meaningless
+            // for them, so any surviving binding of that pair preserves every relationship.
+            val sharedPairs = existingRoles.groupBy { it.pair }.filter { it.value.size > 1 }.keys
+            val unassigned = existingRoles.filter { existing ->
+                if (existing.pair in sharedPairs) {
+                    candidateRoles.none { it.pair == existing.pair }
+                } else {
+                    candidateRoles.none { cand ->
+                        // Pair equality means the same underlying data — positional
+                        // equivalence can never misroute records. Semantic identity
+                        // conflicts are caught by the shared-name reassignment check
+                        // above (round 5, P1-02): a persisting name with a changed
+                        // binding is hard-rejected before this matching ever runs.
+                        cand.pair == existing.pair &&
+                            (cand.component != null && cand.component == existing.component ||
+                                cand.instanceIndex == existing.instanceIndex)
+                    }
+                }
+            }
+            if (unassigned.isNotEmpty()) {
+                val candidatePairs = candidateRoles.map { it.pair }.toSet()
+                val fullyMissing = unassigned.filter { it.pair !in candidatePairs }
+                return if (fullyMissing.isNotEmpty()) {
+                    "storage binding removed: ${fullyMissing.map { "${it.table}/${it.storageKey}" }.joinToString()}"
+                } else {
+                    "storage role reassignment suspected: a runtime would connect to different existing data — explicit migration review required"
+                }
+            }
+            val existingRuntime = executableStorageBindings(existingHtml)
+            val candidateRuntime = executableStorageBindings(candidate)
+            val missingRuntime = existingRuntime.filter { it !in candidateRuntime }
+            if (missingRuntime.isNotEmpty()) {
+                return "storage binding removed: ${missingRuntime.joinToString()}"
+            }
+            // Defense-in-depth for legacy apps whose bindings extraction is indirect.
+            val missing = effectiveStorageIdentifiers(existingHtml).filter { !containsStorageIdentifier(candidate, it) }
             if (missing.isNotEmpty()) {
                 return "storage binding removed: ${missing.joinToString()}"
+            }
+            // Metadata/runtime disagreement inside the candidate itself: the embedded
+            // contract must reflect the runtime it ships with, or recovery tooling
+            // would trust lies.
+            val candidateContract = structuredStorageContract(candidate)
+            if (candidateContract.isNotEmpty() && candidateRuntime.isNotEmpty()) {
+                val disagreement = candidateContract.filter { it !in candidateRuntime } +
+                    candidateRuntime.filter { it !in candidateContract }
+                if (disagreement.isNotEmpty()) {
+                    return "storage contract metadata disagrees with runtime bindings: ${disagreement.joinToString()}"
+                }
             }
         }
         return null
@@ -315,12 +404,257 @@ object IncrementalAiEditor {
      */
     fun requiredStorageIdentifiers(html: String): List<String> {
         val ids = mutableListOf<String>()
+        // Direct quoted literals: table: "expenses", storageKey: "my-app-data".
         val tableRe = Regex("table:\\s*[\"']([A-Za-z0-9_]+)[\"']")
         val keyRe = Regex("storageKey:\\s*[\"']([A-Za-z0-9_.\\-]+)[\"']")
         tableRe.findAll(html).forEach { ids.add(it.groupValues[1]) }
         keyRe.findAll(html).forEach { ids.add(it.groupValues[1]) }
+        // Constant/computed identifiers: const TABLE = "expenses"; table: TABLE.
+        // The quoted-literal assumption alone misses these and would let an AI
+        // rewrite silently orphan existing application data (P1-11).
+        val constRe = Regex("(?:const|let|var)\\s+([A-Za-z0-9_]*(?:TABLE|STORAGE|STORE|KEY)[A-Za-z0-9_]*)\\s*=\\s*[\"']([A-Za-z0-9_.\\-]+)[\"']")
+        val constants = mutableMapOf<String, String>()
+        constRe.findAll(html).forEach { m -> constants[m.groupValues[1]] = m.groupValues[2] }
+        // Every storage constant value pins user data regardless of how it is referenced.
+        ids.addAll(constants.values)
+        // Identifiers referenced inside createRuntime resolve through the constant map;
+        // an unresolvable reference still pins the identifier name itself.
+        val refRe = Regex("(?:table|storageKey):\\s*([A-Za-z0-9_]+)")
+        refRe.findAll(html).forEach { m ->
+            val name = m.groupValues[1]
+            if (!name.startsWith("\"") && constants.containsKey(name)) {
+                ids.add(constants.getValue(name))
+            }
+        }
         return ids.distinct()
     }
+
+    /**
+     * Word-boundary containment for storage identifiers: a plain substring check is
+     * unsound because "expenses" is a substring of "expenses_v2" — a renamed binding
+     * would pass validation while orphaning the user's data.
+     */
+    private fun containsStorageIdentifier(candidate: String, identifier: String): Boolean {
+        val re = Regex("(?<![A-Za-z0-9_])" + Regex.escape(identifier) + "(?![A-Za-z0-9_])")
+        return re.containsMatchIn(candidate)
+    }
+
+    /**
+     * Authoritative structured storage contract (P1-11): applications generated by
+     * current templates embed window.FORGE_STORAGE_CONTRACT with exact table names
+     * and storage keys. When present this metadata supersedes regex extraction —
+     * it survives constant indirection, computed names and template evolution.
+     */
+    fun structuredStorageContract(html: String): List<String> {
+        val marker = "FORGE_STORAGE_CONTRACT"
+        val idx = html.indexOf(marker)
+        if (idx < 0) return emptyList()
+        val objStart = html.indexOf('{', idx)
+        if (objStart < 0) return emptyList()
+        var depth = 0
+        var end = -1
+        for (i in objStart until html.length) {
+            when (html[i]) {
+                '{' -> depth++
+                '}' -> { depth--; if (depth == 0) { end = i; break } }
+            }
+        }
+        if (end < 0) return emptyList()
+        val jsonText = html.substring(objStart, end + 1)
+        val out = mutableListOf<String>()
+        // JS object literals are not strict JSON (unquoted keys, single quotes):
+        // extract array members tolerantly rather than depending on one parser.
+        listOf("tables", "storageKeys").forEach { key ->
+            val arrRe = Regex("[\"']?" + key + "[\"']?\\s*:\\s*\\[([^\\]]*)\\]")
+            arrRe.find(jsonText)?.let { m ->
+                Regex("[\"']([A-Za-z0-9_.\\-]+)[\"']").findAll(m.groupValues[1]).forEach { v ->
+                    out.add(v.groupValues[1])
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * The effective storage identifiers that must survive an AI rewrite: the
+     * authoritative structured contract when embedded, plus regex extraction as
+     * a defense-in-depth net for older applications.
+     */
+    fun effectiveStorageIdentifiers(html: String): List<String> {
+        val structured = structuredStorageContract(html)
+        val extracted = requiredStorageIdentifiers(html)
+        return (structured + extracted).distinct()
+    }
+
+    /**
+     * The EXECUTABLE runtime storage bindings: what ForgePersistence.createRuntime is
+     * actually invoked with, resolved through constant indirection. This is the runtime
+     * truth — comments, dead strings, and stale FORGE_STORAGE_CONTRACT metadata never
+     * count. Semantic validation compares these bindings, not metadata text (P1
+     * corrective audit: a rewrite preserving stale metadata while rebinding the runtime
+     * to a new table was previously accepted, orphaning user data).
+     */
+    /**
+     * A typed storage binding: the association between a runtime instance, its table
+     * name and its storage key. Flattening these into independent strings loses the
+     * relationship — a rewrite exchanging the table of one runtime with the storage
+     * key of another would pass flat validation while corrupting data routing (P1-07).
+     */
+    data class StorageBinding(val table: String?, val storageKey: String?, val instanceIndex: Int, val component: String? = null) {
+        val unresolved: Boolean get() = table == null || storageKey == null
+        val pair: Pair<String?, String?> get() = table to storageKey
+    }
+
+    /**
+     * Strip JavaScript comments while respecting string and template literals, so
+     * createRuntime calls inside comments — and dead commented-out bindings — never
+     * count as executable runtime truth.
+     */
+    fun stripJsComments(src: String): String {
+        val out = StringBuilder()
+        var i = 0
+        var inString: Char? = null
+        while (i < src.length) {
+            val c = src[i]
+            val next = if (i + 1 < src.length) src[i + 1] else '\u0000'
+            when {
+                inString != null -> {
+                    out.append(c)
+                    if (c == '\\' && i + 1 < src.length) {
+                        out.append(src[i + 1]); i++
+                    } else if (c == inString) inString = null
+                }
+                c == '"' || c == '\'' || c == '`' -> { inString = c; out.append(c) }
+                c == '/' && next == '/' -> {
+                    while (i < src.length && src[i] != '\n') i++
+                    if (i < src.length) out.append(src[i])
+                }
+                c == '/' && next == '*' -> {
+                    i += 2
+                    while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) i++
+                    i += 1
+                }
+                else -> out.append(c)
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    /** Extract balanced-brace object literal bodies of every createRuntime({...}) call. */
+    private fun createRuntimeArgBodies(code: String): List<Pair<Int, String>> {
+        val bodies = mutableListOf<Pair<Int, String>>()
+        var searchFrom = 0
+        while (true) {
+            val idx = code.indexOf("createRuntime", searchFrom)
+            if (idx < 0) break
+            // Round-6 A-02: only actual initialization CALLS are bindings. Skip:
+            //  - function DECLARATIONS (`function createRuntime(config) {`) — the
+            //    embedded runtime implementation itself, whose body is not a binding;
+            //  - property references (`createRuntime: createRuntime`) — no call at all.
+            // A genuine call has its argument parentheses immediately after the name
+            // (modulo whitespace), never a parameter list of a declaration.
+            val prefixStart = maxOf(0, idx - 12)
+            val prefix = code.substring(prefixStart, idx)
+            if (Regex("function\\s*$").containsMatchIn(prefix)) {
+                searchFrom = idx + 1
+                continue
+            }
+            var cursor = idx + "createRuntime".length
+            while (cursor < code.length && code[cursor].isWhitespace()) cursor++
+            if (cursor >= code.length || code[cursor] != '(') {
+                searchFrom = idx + 1
+                continue
+            }
+            val openParen = cursor
+            val openBrace = code.indexOf('{', openParen)
+            if (openBrace < 0) { searchFrom = idx + 1; continue }
+            var depth = 0
+            var end = -1
+            var inString: Char? = null
+            var i = openBrace
+            while (i < code.length) {
+                val ch = code[i]
+                if (inString != null) {
+                    if (ch == '\\') i++
+                    else if (ch == inString) inString = null
+                } else when (ch) {
+                    '"', '\'', '`' -> inString = ch
+                    '{' -> depth++
+                    '}' -> { depth--; if (depth == 0) { end = i; break } }
+                }
+                i++
+            }
+            if (end > openBrace) bodies.add(idx to code.substring(openBrace + 1, end))
+            searchFrom = if (end > 0) end else idx + 1
+        }
+        return bodies
+    }
+
+    /** The variable a createRuntime result is assigned to, when statically visible
+     *  immediately before the call. Null for inline/unassigned runtimes. */
+    private fun assignedComponentName(code: String, callPosition: Int): String? {
+        val windowStart = maxOf(0, callPosition - 160)
+        val window = code.substring(windowStart, callPosition).trimEnd()
+        val m = Regex("(?:const|let|var)\\s+([A-Za-z0-9_]+)\\s*=\\s*(?:ForgePersistence\\s*\\.)?$")
+            .find(window)
+        return m?.groupValues?.get(1)
+    }
+
+    /**
+     * Resolve a simple JavaScript binding expression to its literal value: quoted
+     * literals, constants, and concatenations of the two. Anything else (function
+     * calls, conditionals, template computation) is unresolvable — and unresolvable
+     * means the validator cannot prove compatibility, so it must reject conservatively.
+     */
+    private fun resolveBindingExpression(expr: String, constants: Map<String, String>): String? {
+        val trimmed = expr.trim().trimEnd(',')
+        if (trimmed.isEmpty()) return null
+        val parts = trimmed.split('+').map { it.trim() }
+        val resolved = StringBuilder()
+        for (part in parts) {
+            if (part.isEmpty()) return null
+            val litMatch = Regex("^\\s*[\"']([A-Za-z0-9_.\\-]*)[\"']\\s*$").find(part)
+            when {
+                litMatch != null -> resolved.append(litMatch.groupValues[1])
+                constants.containsKey(part) -> resolved.append(constants.getValue(part))
+                else -> return null
+            }
+        }
+        return resolved.toString().ifEmpty { null }
+    }
+
+    /**
+     * The EXECUTABLE runtime storage bindings as typed relationships: what
+     * ForgePersistence.createRuntime is actually invoked with, in instance order,
+     * resolved through constants and simple computed expressions. Comments are
+     * stripped first; dead strings and stale metadata never count. A binding that
+     * cannot be fully resolved is preserved as unresolved so validation can reject
+     * conservatively instead of guessing (P1-07).
+     */
+    fun executableStorageBindingsTyped(html: String): List<StorageBinding> {
+        val code = stripJsComments(html)
+        val constRe = Regex("(?:const|let|var)\\s+([A-Za-z0-9_]+)\\s*=\\s*[\"']([A-Za-z0-9_.\\-]*)[\"']")
+        val constants = mutableMapOf<String, String>()
+        constRe.findAll(code).forEach { m -> constants[m.groupValues[1]] = m.groupValues[2] }
+        val bindings = mutableListOf<StorageBinding>()
+        createRuntimeArgBodies(code).forEachIndexed { index, (position, args) ->
+            val table = extractBindingValue(args, "table", constants)
+            val key = extractBindingValue(args, "storageKey", constants)
+            bindings.add(StorageBinding(table, key, index, assignedComponentName(code, position)))
+        }
+        return bindings
+    }
+
+    private fun extractBindingValue(args: String, key: String, constants: Map<String, String>): String? {
+        val re = Regex(key + "\\s*:\\s*([^,}\n]+)")
+        val m = re.find(args) ?: return null
+        return resolveBindingExpression(m.groupValues[1], constants)
+    }
+
+    /** Legacy flat view retained for defense-in-depth identifier checks. */
+    fun executableStorageBindings(html: String): List<String> =
+        executableStorageBindingsTyped(html).flatMap { listOfNotNull(it.table, it.storageKey) }.distinct()
 
     /**
      * Structural validation beyond substring presence: the document skeleton must be

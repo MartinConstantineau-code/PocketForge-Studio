@@ -46,4 +46,33 @@
     <string name="restore_preview_title">Restore this backup?</string>
     <string name="restore_action">Restore</string>
     <string name="restore_never_overwrites">Imported as a new project. Existing projects are never overwritten.</string>
+    <!-- Corrective round: typed backup outcome messages -->
+    <string name="backup_result_no_projects">There are no projects to back up yet.</string>
+    <string name="backup_result_read_failed">The backup could not be completed because some data could not be read. Nothing was written.</string>
+    <string name="backup_result_write_failed">The backup file could not be written. Check the destination and try again.</string>
+    <string name="backup_result_wrong_passphrase">Wrong passphrase or corrupted backup file.</string>
+    <string name="backup_result_invalid_backup">This is not a valid PocketForge backup file.</string>
+    <string name="backup_result_verification_failed">Backup verification failed — the backup was refused rather than partially restored.</string>
+    <string name="backup_result_recovery_required">A previous restore was interrupted. Recovery has run; please try again.</string>
+    <string name="backup_result_insufficient_storage">Not enough storage or memory to complete the backup.</string>
+    <string name="op_conflict_message">This change was not applied because its operation identity was already used for a different change.</string>
+    <string name="editor_persistence_failure_banner">Your edits could not be saved to disk. Nothing was lost — your text is still in the editor.</string>
+    <string name="editor_retry">Retry</string>
+    <string name="editor_discard">Discard</string>
+    <string name="editor_persistence_failure_recovery">Your edits could not be saved to disk. Nothing was lost — your text is still in the editor. Copy it somewhere safe, use Retry, or choose Discard if you no longer need it.</string>
+    <string name="op_unconfirmed_message">We could not confirm whether your changes were saved. Your operation is pending verification.</string>
+    <string name="restore_cleanup_pending_message">Restoration completed, but cleanup of one restoration is incomplete. No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
+    <string name="restore_result_restored_count">Restored %1$d app(s).</string>
+    <string name="restore_result_failed_detail">Restore failed: %1$s</string>
+    <string name="restore_result_skipped_detail">Some entries were skipped: %1$s</string>
+    <string name="restore_result_cleanup_pending_detail">Cleanup of one restoration is incomplete (%1$d warning(s)). No data is at risk — leftover recovery files are cleaned up automatically on the next app start.</string>
+    <string name="restore_result_empty">Restored 0 app(s) — the backup contained no restorable projects.</string>
+    <string name="editor_retry_success">Your edits are now safely stored — you can navigate away.</string>
+    <string name="save_failed_draft_kept">Save failed. Your edits are kept as a draft.</string>
+    <string name="save_failed_draft_failed">Save failed and the draft could not be written — copy your text somewhere safe before closing.</string>
+    <string name="editor_discard_confirmed">Unsaved editor content discarded at your request.</string>
+    <string name="recovery_required_title">Your data needs recovery</string>
+    <string name="recovery_required_body">Startup has been paused to protect your existing data. Recovery material has been preserved — nothing has been deleted or replaced. Ordinary editing is temporarily unavailable.</string>
+    <string name="recovery_required_actions">You can safely retry startup. If the problem continues, please contact support — do not clear the app\u2019s data or reinstall, because that would destroy the recovery material.</string>
+    <string name="recovery_required_retry">Retry startup</string>
 </resources>

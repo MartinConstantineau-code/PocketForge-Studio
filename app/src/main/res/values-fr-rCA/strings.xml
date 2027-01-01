@@ -46,4 +46,33 @@
     <string name="restore_preview_title">Restaurer cette sauvegarde ?</string>
     <string name="restore_action">Restaurer</string>
     <string name="restore_never_overwrites">Importé comme nouveau projet. Les projets existants ne sont jamais écrasés.</string>
+    <!-- Corrective round: typed backup outcome messages -->
+    <string name="backup_result_no_projects">Il n’y a pas encore de projets à sauvegarder.</string>
+    <string name="backup_result_read_failed">La sauvegarde n’a pas pu être complétée parce que certaines données n’ont pas pu être lues. Rien n’a été écrit.</string>
+    <string name="backup_result_write_failed">Le fichier de sauvegarde n’a pas pu être écrit. Vérifiez la destination et réessayez.</string>
+    <string name="backup_result_wrong_passphrase">Mot de passe incorrect ou fichier de sauvegarde corrompu.</string>
+    <string name="backup_result_invalid_backup">Ce fichier n’est pas une sauvegarde PocketForge valide.</string>
+    <string name="backup_result_verification_failed">La vérification de la sauvegarde a échoué — la sauvegarde a été refusée plutôt que partiellement restaurée.</string>
+    <string name="backup_result_recovery_required">Une restauration précédente a été interrompue. La récupération a été effectuée; veuillez réessayer.</string>
+    <string name="backup_result_insufficient_storage">Stockage ou mémoire insuffisant pour compléter la sauvegarde.</string>
+    <string name="op_conflict_message">Ce changement n’a pas été appliqué parce que son identité d’opération a déjà été utilisée pour un changement différent.</string>
+    <string name="editor_persistence_failure_banner">Vos modifications n’ont pas pu être enregistrées sur le disque. Rien n’a été perdu — votre texte est toujours dans l’éditeur.</string>
+    <string name="editor_retry">Réessayer</string>
+    <string name="editor_discard">Abandonner</string>
+    <string name="editor_persistence_failure_recovery">Vos modifications n’ont pas pu être enregistrées sur le disque. Rien n’a été perdu — votre texte est toujours dans l’éditeur. Copiez-le en lieu sûr, utilisez Réessayer, ou choisissez Abandonner si vous n’en avez plus besoin.</string>
+    <string name="op_unconfirmed_message">Nous n’avons pas pu confirmer si vos changements ont été enregistrés. Votre opération est en attente de vérification.</string>
+    <string name="restore_cleanup_pending_message">La restauration est terminée, mais le nettoyage d’une restauration est incomplet. Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
+    <string name="restore_result_restored_count">%1$d application(s) restaurée(s).</string>
+    <string name="restore_result_failed_detail">Échec de la restauration : %1$s</string>
+    <string name="restore_result_skipped_detail">Certaines entrées ont été ignorées : %1$s</string>
+    <string name="restore_result_cleanup_pending_detail">Le nettoyage d’une restauration est incomplet (%1$d avertissement(s)). Aucune donnée n’est à risque — les fichiers de récupération restants sont nettoyés automatiquement au prochain démarrage.</string>
+    <string name="restore_result_empty">0 application restaurée — la sauvegarde ne contenait aucun projet restaurable.</string>
+    <string name="editor_retry_success">Vos modifications sont maintenant enregistrées en toute sécurité — vous pouvez naviguer ailleurs.</string>
+    <string name="save_failed_draft_kept">L’enregistrement a échoué. Vos modifications sont conservées comme brouillon.</string>
+    <string name="save_failed_draft_failed">L’enregistrement a échoué et le brouillon n’a pas pu être écrit — copiez votre texte en lieu sûr avant de fermer.</string>
+    <string name="editor_discard_confirmed">Contenu non enregistré abandonné à votre demande.</string>
+    <string name="recovery_required_title">Vos données ont besoin de récupération</string>
+    <string name="recovery_required_body">Le démarrage a été suspendu pour protéger vos données existantes. Le matériel de récupération a été préservé — rien n\u2019a été supprimé ni remplacé. L\u2019édition normale est temporairement indisponible.</string>
+    <string name="recovery_required_actions">Vous pouvez réessayer le démarrage en toute sécurité. Si le problème persiste, contactez le support — n\u2019effacez pas les données de l\u2019application et ne la réinstallez pas, car cela détruirait le matériel de récupération.</string>
+    <string name="recovery_required_retry">Réessayer le démarrage</string>
 </resources>

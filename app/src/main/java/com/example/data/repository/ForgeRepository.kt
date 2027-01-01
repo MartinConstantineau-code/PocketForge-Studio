@@ -35,6 +35,8 @@ import com.example.engine.UiBlock
 import com.example.engine.UiBlockType
 import com.example.engine.VectorRagEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
@@ -44,7 +46,7 @@ import kotlinx.coroutines.withContext
  * on-device LiteRT-LM neural runtime, optional BYOK engine, local workspace filesystem, PQC, and ZKP.
  */
 class ForgeRepository(
-    private val appContext: android.content.Context,
+    val appContext: android.content.Context,
     private val db: ForgeDatabase,
     val draftStore: com.example.data.local.EditorDraftStore,
     val sqlEngine: UserSqlEngine,
@@ -442,8 +444,27 @@ class ForgeRepository(
 
         synchronized(this@ForgeRepository) { previews.remove(projectId)?.close() }
         appContext.deleteDatabase("preview_$projectId.db")
+        // Complete deletion accounting: SQLite sidecars and migration leftovers of the
+        // project database. A plaintext migration backup surviving deletion would leak
+        // unencrypted copies of user records indefinitely.
+        val dbDir = appContext.getDatabasePath("preview_$projectId.db").parentFile
+        listOf(
+            "preview_$projectId.db",
+            "preview_$projectId.db-wal",
+            "preview_$projectId.db-shm",
+            "preview_$projectId.db-journal",
+            "preview_$projectId.db.pre-encryption-backup",
+            "preview_$projectId.db.migration-tmp",
+            "preview_$projectId.db.migration-completed-at",
+            "preview_$projectId.db.migrated-plaintext"
+        ).forEach { name ->
+            dbDir?.let { java.io.File(it, name).takeIf { f -> f.exists() }?.delete() }
+        }
         if (appContext.getDatabasePath("preview_$projectId.db").exists()) {
             failed.add("preview database")
+        }
+        if (dbDir != null && java.io.File(dbDir, "preview_$projectId.db.pre-encryption-backup").exists()) {
+            failed.add("plaintext migration backup")
         }
 
         val cleanup = fileManager.deleteProjectStorage(projectId)
@@ -575,8 +596,13 @@ class ForgeRepository(
         }
     }
 
-    suspend fun listWorkspaceFiles(projectId: Long): List<WorkspaceFileNode> =
-        fileManager.listProjectFiles(projectId)
+    /** Test-only suspension boundary invoked inside real file-list retrieval (round 5, P0-03). */
+    var workspaceListTestHook: (suspend () -> Unit)? = null
+
+    suspend fun listWorkspaceFiles(projectId: Long): List<WorkspaceFileNode> {
+        workspaceListTestHook?.invoke()
+        return fileManager.listProjectFiles(projectId)
+    }
 
     suspend fun readWorkspaceFile(projectId: Long, relativePath: String): String =
         fileManager.readSingleFile(projectId, relativePath)
@@ -597,14 +623,93 @@ class ForgeRepository(
         }
     }
 
-    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String) {
-        requireWritable(projectId)
-        fileManager.writeSingleFile(projectId, relativePath, content)
+    /** Test-only suspension boundary inside real committed-file writes (round-6 C-03). */
+    var workspaceWriteTestHook: (suspend () -> Unit)? = null
+
+    /** Round-7 F-01: outcome of an explicit workspace save. */
+    enum class SaveOutcome { COMMITTED, SUPERSEDED }
+
+    /**
+     * Round-7 F-01: authoritative write ordering for explicit workspace saves.
+     *
+     * Every explicit save carries a monotonically increasing generation assigned at
+     * save INITIATION (user-intent order), never at write-execution time. Writes are
+     * serialized per (project, file) through a process-wide mutex; inside the critical
+     * section a write whose generation is not newer than the highest already-committed
+     * generation for that file is SUPERSEDED and performs no filesystem effect at all.
+     *
+     * This protects the actual persisted file — including the final replacement —
+     * regardless of asynchronous completion order: when revision A's save is suspended
+     * mid-operation while revision B's save commits, A's later resumption can never
+     * replace B's newer committed content, delete its draft or report false success.
+     *
+     * The registries are process-wide (companion) so independent repository instances
+     * coordinate — matching the round-6 C-04 rollback/activation design. Generations
+     * do not need cross-process durability because in-flight asynchronous saves die
+     * with the process that initiated them.
+     */
+    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String): SaveOutcome {
+        return saveWorkspaceFile(projectId, relativePath, content, nextSaveGeneration())
     }
+
+    suspend fun saveWorkspaceFile(projectId: Long, relativePath: String, content: String, generation: Long): SaveOutcome {
+        requireWritable(projectId)
+        workspaceWriteTestHook?.invoke()
+        val key = "$projectId:$relativePath"
+        return saveWriteMutex(key).withLock {
+            val committed = committedSaveGenerations[key] ?: Long.MIN_VALUE
+            if (generation <= committed) {
+                SaveOutcome.SUPERSEDED
+            } else {
+                fileManager.writeSingleFile(projectId, relativePath, content)
+                committedSaveGenerations[key] = generation
+                SaveOutcome.COMMITTED
+            }
+        }
+    }
+
+    /** Monotonically ordered save generation — process-wide so ordering reflects
+     * initiation order across every editor and repository instance. Callers that
+     * launch asynchronous work MUST capture the generation synchronously at user
+     * intent time (before launching), so ordering reflects user action order rather
+     * than coroutine scheduling order. */
+    fun assignSaveGeneration(): Long = saveGenerationCounter.incrementAndGet()
+
+    private fun nextSaveGeneration(): Long = saveGenerationCounter.incrementAndGet()
+
+    private fun saveWriteMutex(key: String): kotlinx.coroutines.sync.Mutex =
+        saveWriteMutexes.getOrPut(key) { kotlinx.coroutines.sync.Mutex() }
+
+    /** Create a new workspace file, failing rather than overwriting an existing one. */
+    suspend fun createWorkspaceFile(projectId: Long, relativePath: String, content: String) {
+        requireWritable(projectId)
+        fileManager.createSingleFile(projectId, relativePath, content)
+    }
+
+    /** Test-only fault injection: when true, draft writes fail as if the storage layer errored. */
+    @Volatile
+    var editorDraftWriteFaultInjection: Boolean = false
+
+    /**
+     * Deterministic concurrency test boundary (P0-04): when set, invoked at the exact
+     * persistence boundary inside draft write/clear operations, BEFORE the storage
+     * effect. Production never sets this — it exists so instrumented tests can suspend
+     * the operation at a controlled point and interleave user input deterministically
+     * rather than relying on arbitrary delays. The hook receives "write" or "clear".
+     */
+    @Volatile
+    var editorPersistenceTestHook: (suspend (operation: String) -> Unit)? = null
 
     suspend fun saveEditorDraft(projectId: Long, relativePath: String, baseSha256: String, content: String) {
         requireWritable(projectId)
+        if (editorDraftWriteFaultInjection) throw java.io.IOException("injected draft write fault")
+        editorPersistenceTestHook?.invoke("write")
         draftStore.saveDraft(projectId, relativePath, baseSha256, content)
+    }
+
+    /** Non-suspending variant for process-teardown flushing only — never call from the UI thread. */
+    fun saveEditorDraftBlocking(projectId: Long, relativePath: String, baseSha256: String, content: String) {
+        draftStore.writeDraft(projectId, relativePath, baseSha256, content)
     }
 
     suspend fun loadEditorDraft(projectId: Long, relativePath: String) =
@@ -612,8 +717,10 @@ class ForgeRepository(
 
     suspend fun listEditorDrafts(projectId: Long) = draftStore.listDrafts(projectId)
 
-    suspend fun clearEditorDraft(projectId: Long, relativePath: String) =
+    suspend fun clearEditorDraft(projectId: Long, relativePath: String) {
+        editorPersistenceTestHook?.invoke("clear")
         draftStore.clearDraft(projectId, relativePath)
+    }
 
     suspend fun clearEditorDraftsForProject(projectId: Long) =
         draftStore.clearProject(projectId)
@@ -645,71 +752,151 @@ class ForgeRepository(
     }
 
     private val backupManager = com.example.data.local.PortableBackupManager(appContext)
+    private val restoreJournal = com.example.data.local.RestoreJournal(appContext)
+    private val cleanupLedger = com.example.data.local.RestorationCleanupLedger(appContext)
 
     /** Write an encrypted portable backup of all active projects to a user-chosen location. */
-    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Byte-level core of the production export pathway. exportEncryptedBackup(uri) is a
+     * thin wrapper around this; instrumented tests exercise this function directly so the
+     * exact production backup construction is verified end-to-end.
+     */
+    /**
+     * Assemble backup entries. Records are attached as a STREAMING writer — rows flow
+     * from the database cursor through the ZIP and cipher without ever materializing
+     * the complete records document in memory. A failed read still aborts the whole
+     * backup loudly: the writer throws mid-stream and nothing valid-looking is produced.
+     */
+    private suspend fun assembleBackupEntries(includeRecords: Boolean): List<com.example.data.local.PortableBackupManager.BackupEntry>? {
         val projects = db.projectDao().getAllSnapshot()
             .filter { it.deletionState == "active" }
-        if (projects.isEmpty()) return@withContext false
-        val entries = projects.map { project ->
-            val records = if (includeRecords) dumpProjectRecords(project.id) else emptyMap()
+        if (projects.isEmpty()) return null
+        return projects.map { project ->
+            var recordsWriter: ((java.io.Writer) -> String?)? = null
+            if (includeRecords) {
+                recordsWriter = { writer ->
+                    val inventory = try {
+                        previewEngine(project.id).writeBackupJsonBlocking(writer)
+                    } catch (e: Exception) {
+                        throw java.io.IOException(
+                            "Complete backup aborted: records of '${project.name}' could not be read (${e.message}). Nothing was written."
+                        )
+                    }
+                    org.json.JSONArray().apply {
+                        inventory.forEach { inv ->
+                            put(org.json.JSONObject().apply {
+                                put("table", inv.table); put("rowCount", inv.rowCount)
+                            })
+                        }
+                    }.toString()
+                }
+            }
             com.example.data.local.PortableBackupManager.BackupEntry(
                 name = project.name,
                 description = project.description,
                 blueprintJson = project.blueprintJson,
                 targetStack = project.targetStack,
-                files = fileManager.snapshotForExport(project.id),
-                records = records
+                files = emptyMap(),
+                workspaceRoot = fileManager.getProjectDir(project.id),
+                proposalIntentsJson = fileManager.exportProposalIntentsJson(project.id),
+                recordsWriter = recordsWriter
             )
         }
-        val container = backupManager.buildBackup(passphrase, entries)
-        try {
-            appContext.contentResolver.openOutputStream(uri)?.use { it.write(container) } ?: return@withContext false
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
 
-    /** Export every table of the project's preview database as JSON arrays. */
-    private fun dumpProjectRecords(projectId: Long): Map<String, String> {
-        return try {
-            val engine = previewEngine(projectId)
-            val tables = engine.listTablesSync()
-            tables.associate { table -> table.name to engine.queryTableRecordsJsonSync(table.name, limit = 100000) }
-        } catch (_: Exception) {
-            emptyMap()
-        }
+    suspend fun buildEncryptedBackupBytes(passphrase: CharArray, includeRecords: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
+        val entries = assembleBackupEntries(includeRecords) ?: return@withContext null
+        backupManager.buildBackup(passphrase, entries)
     }
 
-    data class BackupPreview(
-        val projects: List<String>,
-        val fileCounts: Map<String, Int>,
-        val recordTables: Map<String, List<String>>,
-        val checksumErrors: List<String>
-    )
+    data class BackupExportResult(
+        val code: com.example.data.local.PortableBackupManager.BackupResultCode,
+        val detail: String = ""
+    ) {
+        val success: Boolean get() = code == com.example.data.local.PortableBackupManager.BackupResultCode.SUCCESS
+    }
 
-    /** Parse and validate a backup without importing anything — for restoration preview. */
-    suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
-        val container = try {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } catch (_: Exception) { null } ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+    suspend fun exportEncryptedBackup(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): Boolean =
+        exportEncryptedBackupTyped(passphrase, uri, includeRecords).success
+
+    /** Typed export outcome: every failure is a classified, translatable reason. */
+    suspend fun exportEncryptedBackupTyped(passphrase: CharArray, uri: Uri, includeRecords: Boolean = false): BackupExportResult = withContext(Dispatchers.IO) {
         try {
-            val parsed = backupManager.parseBackup(passphrase, container)
-            Result.success(
-                BackupPreview(
-                    projects = parsed.entries.map { it.name },
-                    fileCounts = parsed.entries.associate { it.name to it.files.size },
-                    recordTables = parsed.entries.associate { it.name to it.records.keys.toList() },
-                    checksumErrors = parsed.checksumErrors
+            // Streaming production path: rows flow database → zip → cipher → destination
+            // without the complete backup ever being resident in memory.
+            val entries = try {
+                assembleBackupEntries(includeRecords)
+            } catch (e: java.io.IOException) {
+                return@withContext BackupExportResult(
+                    com.example.data.local.PortableBackupManager.BackupResultCode.READ_FAILED, e.message ?: ""
                 )
-            )
-        } catch (e: javax.crypto.AEADBadTagException) {
-            Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
-        } catch (e: Exception) {
-            Result.failure(IllegalArgumentException("Not a valid PocketForge backup: ${e.message}"))
+            } ?: return@withContext BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.NO_PROJECTS)
+            val stream = appContext.contentResolver.openOutputStream(uri)
+                ?: return@withContext BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.WRITE_FAILED, "destination could not be opened")
+            try {
+                stream.use { backupManager.buildBackupStreaming(passphrase, entries, it) }
+            } catch (e: java.io.IOException) {
+                val isRead = e.message?.contains("could not be read") == true
+                return@withContext BackupExportResult(
+                    if (isRead) com.example.data.local.PortableBackupManager.BackupResultCode.READ_FAILED
+                    else com.example.data.local.PortableBackupManager.BackupResultCode.WRITE_FAILED,
+                    e.message ?: ""
+                )
+            }
+            BackupExportResult(com.example.data.local.PortableBackupManager.BackupResultCode.SUCCESS)
+        } finally {
+            // Passphrase hygiene: the caller-owned array is zeroed on every exit path.
+            passphrase.fill('\u0000')
         }
     }
+
+    /** Byte-level core of the production restore pathway (see buildEncryptedBackupBytes). */
+    suspend fun restoreEncryptedBackupBytes(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            restoreParsedBackup(passphrase, container)
+        }
+
+    suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            // Streaming production path: the container decrypts chunk-by-chunk through
+            // a temp file — the plaintext of the whole backup is never resident in memory.
+            val parsed = try {
+                val stream = appContext.contentResolver.openInputStream(uri)
+                    ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+                stream.use { backupManager.parseBackupStreaming(passphrase, it) }
+            } catch (e: javax.crypto.AEADBadTagException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Wrong passphrase or corrupted backup"))
+            } catch (e: IllegalArgumentException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
+            } catch (e: Exception) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
+            }
+            try {
+                restoreParsedEntries(parsed)
+            } finally {
+                // Extraction staging is temporary working storage: always released,
+                // and stale areas from interrupted restores are swept on next parse.
+                parsed.cleanup()
+            }
+        }
+
+    private suspend fun restoreParsedBackup(passphrase: CharArray, container: ByteArray): com.example.data.local.PortableBackupManager.RestoreReport =
+        withContext(Dispatchers.IO) {
+            val parsed = try {
+                backupManager.parseBackup(passphrase, container)
+            } catch (e: javax.crypto.AEADBadTagException) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Wrong passphrase or corrupted backup"))
+            } catch (e: Exception) {
+                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
+            }
+            try {
+                restoreParsedEntries(parsed)
+            } finally {
+                // Byte-array parses extract to disk exactly like streaming parses:
+                // staging is temporary working storage and must always be released.
+                parsed.cleanup()
+            }
+        }
 
     /**
      * Restore an encrypted backup. Every entry becomes a NEW project — existing
@@ -718,18 +905,8 @@ class ForgeRepository(
      * written before activation, and any failure rolls the project back completely:
      * no partially restored project ever appears as a successful import.
      */
-    suspend fun restoreEncryptedBackup(passphrase: CharArray, uri: Uri): com.example.data.local.PortableBackupManager.RestoreReport =
+    private suspend fun restoreParsedEntries(parsed: com.example.data.local.PortableBackupManager.ParsedBackup): com.example.data.local.PortableBackupManager.RestoreReport =
         withContext(Dispatchers.IO) {
-            val container = try {
-                appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } catch (_: Exception) { null } ?: return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Could not read the chosen file"))
-            val parsed = try {
-                backupManager.parseBackup(passphrase, container)
-            } catch (e: javax.crypto.AEADBadTagException) {
-                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Wrong passphrase or corrupted backup"))
-            } catch (e: Exception) {
-                return@withContext com.example.data.local.PortableBackupManager.RestoreReport(0, 0, listOf("Not a valid PocketForge backup: ${e.message}"))
-            }
             // Validation gate: any checksum/missing-file error refuses the whole import
             // rather than silently producing incomplete projects.
             if (parsed.checksumErrors.isNotEmpty()) {
@@ -741,44 +918,431 @@ class ForgeRepository(
             }
             var restored = 0
             val errors = mutableListOf<String>()
+        val cleanupWarnings = mutableListOf<String>()
             var skipped = 0
             parsed.entries.forEach { entry ->
                 var newId: Long? = null
+                var activated = false
                 try {
+                    maybeInjectFault("before_project_insertion")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_project_insertion")
                     newId = insertRestoredProject(entry)
+                    maybeInjectFault("after_project_insertion")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_project_insertion")
+                    // Durable lifecycle journal: recorded BEFORE any mutation so an
+                    // interrupted restore is rolled back on next startup.
+                    maybeInjectFault("before_journal_creation")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_journal_creation")
+                    restoreJournal.beginRestore(newId!!, entry.name)
+                    maybeInjectFault("after_journal_creation")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_journal_creation")
                     // Write files into the fresh workspace. No scaffold is generated:
                     // the workspace starts empty and receives exactly the backed-up files.
-                    entry.files.forEach { (path, content) ->
-                        fileManager.writeSingleFile(newId, path, content)
+                    // Internal proposal files go through their dedicated restoration
+                    // channel so workspace ownership stays consistent after restore.
+                    // Workspace restoration is file-backed when the streaming parser
+                    // produced it: each file is read individually from the extraction
+                    // staging area — memory is bounded by the largest single file,
+                    // never by the whole workspace (P1-08).
+                    val workspacePaths: List<String> =
+                        if (entry.workspaceFilesDir != null) entry.workspaceFilePaths else entry.files.keys.toList()
+                    fun workspaceContent(path: String): String =
+                        if (entry.workspaceFilesDir != null) {
+                            java.io.File(entry.workspaceFilesDir, path).readText()
+                        } else entry.files.getValue(path)
+                    var fileIndex = 0
+                    workspacePaths.forEach { path ->
+                        if (entry.workspaceFilesDir != null && !path.startsWith("proposals/")) {
+                            // Byte-exact restoration: workspace content is arbitrary user
+                            // data including binary — text transcoding would corrupt it.
+                            fileManager.restoreWorkspaceFileBytes(
+                                newId, path, java.io.File(entry.workspaceFilesDir, path)
+                            )
+                        } else if (entry.workspaceFilesDir != null && path.startsWith("proposals/")) {
+                            // P0-05: proposals are arbitrary bytes too — the text channel
+                            // corrupts binary proposal content while verification compares
+                            // the same broken representation, hiding the loss.
+                            fileManager.restoreProposalFileBytes(
+                                newId, path.removePrefix("proposals/"), java.io.File(entry.workspaceFilesDir, path)
+                            )
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path) && !path.startsWith("proposals/")) {
+                            // Round-10 P0-01: byte-exact restoration for legacy in-memory
+                            // entries — arbitrary binary content can never pass through
+                            // the UTF-8 text channel.
+                            fileManager.restoreWorkspaceFileBytesArray(newId, path, entry.filesBytes.getValue(path))
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path) && path.startsWith("proposals/")) {
+                            fileManager.restoreProposalFileBytesArray(newId, path.removePrefix("proposals/"), entry.filesBytes.getValue(path))
+                        } else {
+                            val content = workspaceContent(path)
+                            if (path.startsWith("proposals/")) {
+                                fileManager.restoreProposalFile(newId, path.removePrefix("proposals/"), content)
+                            } else {
+                                fileManager.writeSingleFile(newId, path, content)
+                            }
+                        }
+                        fileIndex++
+                        if (fileIndex == workspacePaths.size / 2 + 1) {
+                            maybeInjectFault("midway_workspace_restoration")
+                            com.example.data.local.MutationTestCheckpoints.hit("midway_workspace_restoration")
+                        }
                     }
-                    // Verify every file landed correctly before activating.
-                    val verificationFailure = entry.files.entries.firstOrNull { (path, content) ->
-                        fileManager.readSingleFile(newId, path) != content
+                    // P1-02: restore durable proposal destination metadata before activation —
+                    // filenames alone are ambiguous when legitimate originals end in .generated-N.
+                    if (entry.proposalIntentsJson != null) {
+                        fileManager.importProposalIntentsJson(newId, entry.proposalIntentsJson)
+                    }
+                    // Verify every file landed correctly before activating — byte comparison
+                    // for file-backed entries, text comparison for legacy in-memory entries.
+                    val verificationFailure = workspacePaths.firstOrNull { path ->
+                        if (entry.workspaceFilesDir != null) {
+                            val restored = java.io.File(fileManager.getProjectDir(newId), path)
+                            val source = java.io.File(entry.workspaceFilesDir, path)
+                            !restored.isFile || restored.length() != source.length() ||
+                                !sameBytes(restored, source)
+                        } else if (entry.filesBytes != null && entry.filesBytes.containsKey(path)) {
+                            val restoredFile = java.io.File(fileManager.getProjectDir(newId), path)
+                            !restoredFile.isFile || !restoredFile.readBytes().contentEquals(entry.filesBytes.getValue(path))
+                        } else {
+                            fileManager.readSingleFile(newId, path) != workspaceContent(path)
+                        }
                     }
                     if (verificationFailure != null) {
-                        throw java.io.IOException("Restored file failed verification: ${verificationFailure.key}")
+                        throw java.io.IOException("Restored file failed verification: $verificationFailure")
                     }
                     // Restore application records into the new project's own preview database.
-                    entry.records.forEach { (table, json) ->
-                        restoreRecordsIntoPreview(newId, table, json)
+                    val recordsReader: java.io.Reader? = when {
+                        entry.recordsJsonFile != null -> java.io.FileReader(entry.recordsJsonFile)
+                        entry.recordsJson != null -> java.io.StringReader(entry.recordsJson)
+                        else -> null
                     }
-                    restored++
+                    if (recordsReader != null) {
+                        // v2 exact restoration: schemas, original ids, exact typed values.
+                        // Round-10 P1-01: the mid-import interruption is genuine — the fault
+                        // fires AFTER rows have actually been inserted inside the import
+                        // transaction (rolled back by the failure), never merely before the
+                        // import begins. Previously the checkpoint fired before record zero.
+                        val injectMidImport = restoreFaultInjection == "midway_database_restoration" ||
+                            restoreFaultInjection == "during_rollback"
+                        if (injectMidImport) {
+                            // Threshold is configurable per test: small fixtures use the first
+                            // inserted row; the benchmark demands meaningful partial progress
+                            // (hundreds of rows genuinely inserted inside the transaction).
+                            val threshold = restoreFaultInjectionRowThreshold
+                            com.example.data.local.UserSqlEngine.midwayRowFaultInjector = { rows ->
+                                if (rows >= threshold) {
+                                    com.example.data.local.MutationTestCheckpoints.hit("midway_database_restoration")
+                                    throw InjectedRestoreFault("midway_database_restoration")
+                                }
+                            }
+                        }
+                        val stats = try {
+                            recordsReader.use { previewEngine(newId).restoreBackupJson(it) }
+                        } finally {
+                            if (injectMidImport) com.example.data.local.UserSqlEngine.midwayRowFaultInjector = null
+                        }
+                        // Post-restore verification against the backup inventory.
+                        entry.recordInventoryJson?.let { invText ->
+                            val invArr = org.json.JSONArray(invText)
+                            var declaredRows = 0L
+                            for (i in 0 until invArr.length()) {
+                                declaredRows += invArr.getJSONObject(i).getLong("rowCount")
+                            }
+                            maybeInjectFault("during_inventory_verification")
+                            com.example.data.local.MutationTestCheckpoints.hit("during_inventory_verification")
+                            if (declaredRows != stats.rows) {
+                                throw java.io.IOException(
+                                    "Record verification failed: backup declares $declaredRows rows, restored ${stats.rows}"
+                                )
+                            }
+                        }
+                    } else if (entry.legacyRecords.isNotEmpty()) {
+                        // v1 legacy backups: rows-only without schema or original ids.
+                        restoreLegacyRecordsIntoPreview(newId, entry.legacyRecords)
+                    }
+                    maybeInjectFault("before_activation")
+                    com.example.data.local.MutationTestCheckpoints.hit("before_activation")
+                    // Activation is the atomic commit point of the restoration lifecycle:
+                    // the row becomes visible exactly once, and the restored counter
+                    // increments only after that commit is durable.
+                    // Atomic compare-and-set activation (round-5 P1-01): a concurrent
+                    // rollback's conditional deletion and this activation are serialized
+                    // by the database — exactly one can win. If activation affects no row,
+                    // the rollback already removed it and restoration must fail honestly.
+                    restorationMutex(newId!!).withLock {
+                        val activatedRows = db.projectDao().activateIfNotActive(newId!!)
+                        if (activatedRows == 0) {
+                            throw java.io.IOException("Activation lost the race with rollback — restoration incomplete, project not visible")
+                        }
+                        activated = true
+                        restored++
+                    }
+                    maybeInjectFault("after_activation")
+                    com.example.data.local.MutationTestCheckpoints.hit("after_activation")
+                    restoreJournal.finish(newId!!)
+                    maybeInjectFault("during_cleanup")
+                    com.example.data.local.MutationTestCheckpoints.hit("during_cleanup")
                 } catch (e: Exception) {
-                    skipped++
-                    errors.add("${entry.name}: ${e.message}")
-                    // Roll back everything for this entry: row, workspace, preview database.
-                    if (newId != null) {
-                        try {
-                            db.projectDao().deleteById(newId)
-                            fileManager.deleteProjectStorage(newId)
-                            synchronized(this@ForgeRepository) { previews.remove(newId)?.close() }
-                            appContext.deleteDatabase("preview_$newId.db")
-                        } catch (_: Exception) { }
+                    if (activated) {
+                        // Post-activation failure: the project IS durably restored and
+                        // visible. It counts as restored exactly once — never skipped —
+                        // and the cleanup gap is surfaced as an explicit warning. The
+                        // journal entry is preserved so startup recovery converges it.
+                        cleanupWarnings.add(
+                            "${entry.name}: restored successfully, but post-activation cleanup did not complete (${e.message}) — recovery finishes it on next startup."
+                        )
+                    } else {
+                        skipped++
+                        errors.add("${entry.name}: ${e.message}")
+                        if (newId != null) {
+                            val rollbackComplete = rollbackRestoredProject(newId)
+                            if (!rollbackComplete) {
+                                cleanupWarnings.add(
+                                    "${entry.name}: rollback incomplete — cleanup remains pending and retries automatically on startup."
+                                )
+                            }
+                        }
                     }
                 }
             }
-            com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors)
+            com.example.data.local.PortableBackupManager.RestoreReport(restored, skipped, errors, cleanupWarnings)
         }
+
+    data class BackupPreview(
+        val projects: List<String>,
+        val fileCounts: Map<String, Int>,
+        val recordTables: Map<String, List<String>>,
+        val checksumErrors: List<String>
+    )
+
+    /** Parse and validate a backup without importing anything — for restoration preview. */
+    suspend fun previewEncryptedBackup(passphrase: CharArray, uri: Uri): Result<BackupPreview> = withContext(Dispatchers.IO) {
+        // Streaming preview: the container is never read whole into memory (P1-08).
+        try {
+            val stream = appContext.contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IllegalArgumentException("Could not read the chosen file"))
+            val parsed = stream.use { backupManager.parseBackupStreaming(passphrase, it) }
+            try {
+                Result.success(
+                    BackupPreview(
+                        projects = parsed.entries.map { it.name },
+                        fileCounts = parsed.entries.associate {
+                            it.name to if (it.workspaceFilesDir != null) it.workspaceFilePaths.size else it.files.size
+                        },
+                        recordTables = parsed.entries.associate { entry ->
+                            entry.name to when {
+                                entry.recordsJson != null || entry.recordsJsonFile != null -> listOf("complete records (exact)")
+                                entry.legacyRecords.isNotEmpty() -> entry.legacyRecords.keys.map { "$it (legacy — ids/dates not preserved)" }
+                                else -> emptyList()
+                            }
+                        },
+                        checksumErrors = parsed.checksumErrors
+                    )
+                )
+            } finally {
+                parsed.cleanup()
+            }
+        } catch (e: javax.crypto.AEADBadTagException) {
+            Result.failure(IllegalArgumentException("Wrong passphrase or corrupted backup"))
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("Not a valid PocketForge backup: ${e.message}"))
+        }
+    }
+
+
+    /**
+     * Crash recovery for the restoration lifecycle (P0-5): any journal entry still in
+     * "restoring" state belongs to a restore interrupted mid-flight — the project may
+     * be partial and must never be presented as a successful import. Finish the
+     * rollback: remove the row, workspace, preview database and journal entry.
+     * Returns the names of the interrupted projects that were cleaned up.
+     */
+    /** Test-only fault injection: when set, the restore pipeline throws at the named point. */
+    @Volatile
+    var restoreFaultInjection: String? = null
+
+    /** Test-only: row threshold at which the mid-import fault fires. Default 1 (small
+     *  fixtures); benchmarks set it high enough to represent meaningful partial progress. */
+    @Volatile
+    var restoreFaultInjectionRowThreshold: Long = 1
+
+    class InjectedRestoreFault(point: String) : Exception("injected fault at $point")
+
+    private fun maybeInjectFault(point: String) {
+        val active = restoreFaultInjection
+        // "during_rollback" first forces a rollback-triggering failure at the database
+        // restoration stage, then sabotages the rollback itself — the realistic shape
+        // of a rollback-path interruption.
+        if (active == point || (active == "during_rollback" && point == "midway_database_restoration")) {
+            throw InjectedRestoreFault(point)
+        }
+    }
+
+    suspend fun projectCountForTesting(): Int = db.projectDao().count()
+    suspend fun visibleProjectNamesForTesting(): List<String> = db.projectDao().getAllSnapshot().map { it.name }
+    suspend fun incompleteRestoreCountForTesting(): Int = db.projectDao().idsWithIncompleteRestore().size
+
+    /** Test hook: place a project row into a given restoration lifecycle state. */
+    suspend fun setRestoreStateForTesting(projectId: Long, state: String) {
+        db.projectDao().updateRestoreState(projectId, state)
+    }
+
+    /**
+     * Durable, retryable, idempotent rollback of a never-activated restoration (P0-03).
+     * Every artifact deletion is verified; the cleanup ledger record survives until ALL
+     * artifacts are confirmed gone, so an interrupted or failed rollback remains
+     * discoverable and converges on later attempts. Never touches an activated row.
+     */
+    /** Per-project mutual exclusion for the activation/rollback race (round-5 P1-01,
+     *  extended round-6 C-04): the registry is PROCESS-WIDE (companion object) because
+     *  independent repository instances share the same underlying database and
+     *  workspace — per-instance mutexes would not coordinate across instances. */
+    private fun restorationMutex(id: Long) = ForgeRepository.restorationMutexes.getOrPut(id) { Mutex() }
+
+    suspend fun rollbackRestoredProject(id: Long): Boolean = restorationMutex(id).let { rollbackMutex ->
+        rollbackMutex.withLock {
+            rollbackRestoredProjectLocked(id)
+        }
+    }
+
+    private suspend fun rollbackRestoredProjectLocked(id: Long): Boolean {
+        // P1-01: eligibility validation BEFORE any destructive step. A stale journal or
+        // cleanup-ledger record referencing an ACTIVATED project must never delete its
+        // workspace, drafts or database — previously the destructive steps ran before the
+        // activation check, so an activated project's files could be destroyed while its
+        // row survived. Eligibility is also revalidated immediately before row deletion
+        // because activation can complete concurrently with a long cleanup.
+        val rowBefore = db.projectDao().getById(id)
+        if (rowBefore != null && rowBefore.restoreState == "active") {
+            // Nothing may be destroyed. Release any stale recovery evidence for this id —
+            // the project is legitimate and activated; the evidence is the stale artifact.
+            try { restoreJournal.finish(id) } catch (_: Exception) { }
+            java.io.File(appContext.noBackupFilesDir, "cleanup-ledger/$id.json").delete()
+            return true
+        }
+        cleanupLedger.record(id)
+        var complete = true
+        // 1. workspace + internal artifact directories — revalidate eligibility first:
+        // activation completing concurrently must protect the project mid-rollback.
+        try {
+            if (cleanupLedger.faultInjection == "workspace") throw java.io.IOException("injected cleanup fault at workspace")
+            val rowNow = db.projectDao().getById(id)
+            if (rowNow != null && rowNow.restoreState == "active") {
+                return false // activated concurrently — refuse destruction, keep ledger evidence for review
+            }
+            val res = fileManager.deleteProjectStorage(id)
+            // Verified per-category: workspace, history, generated state, snapshots,
+            // staging, trash, rollback staging AND editor drafts — evidence is only
+            // released when every category is confirmed gone.
+            if (!res.complete) complete = false
+        } catch (_: Exception) { complete = false }
+        // 2. preview database and sidecar files.
+        try {
+            if (cleanupLedger.faultInjection == "preview_db") throw java.io.IOException("injected cleanup fault at preview_db")
+            synchronized(this@ForgeRepository) { previews.remove(id)?.close() }
+            appContext.deleteDatabase("preview_$id.db")
+            val base = appContext.getDatabasePath("preview_$id.db").path
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val f = java.io.File(base + suffix)
+                if (f.exists()) f.delete()
+                if (f.exists()) complete = false
+            }
+        } catch (_: Exception) { complete = false }
+        // 3. editor drafts.
+        try {
+            if (cleanupLedger.faultInjection == "drafts") throw java.io.IOException("injected cleanup fault at drafts")
+            clearEditorDraftsForProject(id)
+            if (draftStoreHasResidue(id)) complete = false
+        } catch (_: Exception) { complete = false }
+        // 4. database row — NEVER for an activated project.
+        try {
+            if (cleanupLedger.faultInjection == "db_row" || restoreFaultInjection == "during_rollback") {
+                throw java.io.IOException("injected cleanup fault at db_row")
+            }
+            // Atomic conditional deletion (round-5 P1-01): the eligibility check and
+            // the deletion are a single database-serialized statement — no activation
+            // can slip between them regardless of ordering or timing.
+            val beforeRow = db.projectDao().getById(id)
+            if (beforeRow != null) {
+                db.projectDao().deleteByIdIfNotActive(id)
+            }
+            if (db.projectDao().getById(id) != null && beforeRow?.restoreState != "active") complete = false
+        } catch (_: Exception) { complete = false }
+        if (!complete) return false
+        // 5. journal entry released last: journal + ledger together are the recovery
+        // evidence and must survive until cleanup is verified complete.
+        try {
+            if (cleanupLedger.faultInjection == "journal") throw java.io.IOException("injected cleanup fault at journal")
+            restoreJournal.finish(id)
+        } catch (_: Exception) { return false }
+        java.io.File(appContext.noBackupFilesDir, "cleanup-ledger/$id.json").delete()
+        return !cleanupLedger.hasPending(id)
+    }
+
+    private fun draftStoreHasResidue(projectId: Long): Boolean =
+        java.io.File(appContext.filesDir, "editor_drafts/$projectId").exists()
+
+    /** Test hook: expose the cleanup ledger for fault-injection scenarios. */
+    val cleanupLedgerForTesting: com.example.data.local.RestorationCleanupLedger
+        get() = cleanupLedger
+
+    suspend fun resumeInterruptedRestores(): List<String> = withContext(Dispatchers.IO) {
+        val resumedNames = mutableListOf<String>()
+        val journalCorrupt = restoreJournal.isCorrupt()
+        val stuck = restoreJournal.interrupted()
+        stuck.forEach { entry ->
+            val row = db.projectDao().getById(entry.projectId)
+            if (row != null && row.restoreState == "active") {
+                // Activation completed before the interruption — only journal cleanup remains.
+                restoreJournal.finish(entry.projectId)
+            } else {
+                // Durable rollback: verified per-artifact, ledger-retained until complete,
+                // so a recovery interrupted by yet another restart still converges later.
+                rollbackRestoredProject(entry.projectId)
+                resumedNames.add(entry.name)
+            }
+        }
+        // Rows stuck in "restoring" even WITHOUT a journal entry (crash inside the
+        // begin-write window, or a corrupted/unreadable journal): rolled back too.
+        // A partial restoration never survives startup recovery.
+        val journaled = stuck.map { it.projectId }.toSet()
+        db.projectDao().idsWithIncompleteRestore().filter { it !in journaled }.forEach { id ->
+            rollbackRestoredProject(id)
+            resumedNames.add("interrupted restoration #$id")
+        }
+        // Orphaned cleanup: ledger records without any journal entry or database row
+        // (e.g. a rollback whose row deletion succeeded but whose filesystem cleanup was
+        // interrupted). Retried until every artifact is verified gone.
+        cleanupLedger.pending().filter { it !in journaled }.forEach { id ->
+            val row = db.projectDao().getById(id)
+            if (row == null || row.restoreState != "active") {
+                rollbackRestoredProject(id)
+            }
+        }
+        if (journalCorrupt) {
+            // The journal itself was unreadable: recovery ran conservatively against the
+            // database state, and the corruption is surfaced rather than read as "empty".
+            resumedNames.add("(restore journal was corrupted — recovery ran conservatively)")
+        }
+        resumedNames
+    }
+
+    /** Chunked byte comparison — verification must stay memory-bounded like the pipeline it checks. */
+    private fun sameBytes(a: java.io.File, b: java.io.File): Boolean {
+        if (a.length() != b.length()) return false
+        a.inputStream().use { ai ->
+            b.inputStream().use { bi ->
+                val ab = ByteArray(64 * 1024)
+                val bb = ByteArray(64 * 1024)
+                while (true) {
+                    val an = ai.read(ab)
+                    val bn = bi.read(bb)
+                    if (an != bn) return false
+                    if (an < 0) return true
+                    if (!ab.copyOf(an).contentEquals(bb.copyOf(bn))) return false
+                }
+            }
+        }
+    }
 
     /** Insert a restored project row with its ORIGINAL blueprint and metadata. */
     private suspend fun insertRestoredProject(entry: com.example.data.local.PortableBackupManager.BackupEntry): Long {
@@ -795,21 +1359,33 @@ class ForgeRepository(
                 primaryModelId = archId,
                 coderModelId = coderId,
                 embedModelId = embedId,
-                ragCollection = "architecture"
+                ragCollection = "architecture",
+                restoreState = "restoring"
             )
         )
     }
 
-    private fun restoreRecordsIntoPreview(projectId: Long, table: String, json: String) {
+    /**
+     * v1 legacy restoration: rows-only JSON without schema or original ids. Records are
+     * re-inserted through the standard path — original identifiers and creation dates
+     * cannot be recovered because the legacy format never stored them. Every insert
+     * result is verified; failures abort the entry rather than silently dropping rows.
+     */
+    private fun restoreLegacyRecordsIntoPreview(projectId: Long, legacyRecords: Map<String, String>) {
         val engine = previewEngine(projectId)
-        val arr = org.json.JSONArray(json)
-        for (i in 0 until arr.length()) {
-            val row = arr.getJSONObject(i)
-            val title = row.optString("title", "")
-            val tag = row.optString("tag", "")
-            val status = row.optString("status", "Open")
-            if (title.isNotBlank()) {
-                engine.insertAppRecordResultSync(table, title, tag, status)
+        legacyRecords.forEach { (table, json) ->
+            val arr = org.json.JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val row = arr.getJSONObject(i)
+                val title = row.optString("title", "")
+                val tag = row.optString("priority", row.optString("tag", ""))
+                val status = row.optString("status", "Open")
+                if (title.isNotBlank()) {
+                    val res = engine.insertAppRecordResultSync(table, title, tag, status)
+                    if (!res.ok) {
+                        throw java.io.IOException("Legacy record insert failed in $table row ${i + 1}: ${res.message}")
+                    }
+                }
             }
         }
     }
@@ -1254,4 +1830,14 @@ class ForgeRepository(
             threads = 4
         )
     )
+
+    companion object {
+        private val saveWriteMutexes = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+        private val committedSaveGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val saveGenerationCounter = java.util.concurrent.atomic.AtomicLong(0)
+        /** Process-wide rollback/activation mutex registry (round-6 C-04): independent
+         *  repository instances share the same database and workspace, so the mutual
+         *  exclusion must be shared across all instances in the process. */
+        private val restorationMutexes = java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.sync.Mutex>()
+    }
 }

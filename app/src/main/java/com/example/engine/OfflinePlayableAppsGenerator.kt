@@ -173,6 +173,7 @@ $persistenceJs
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_calc_" + TABLE;
+  window.FORGE_STORAGE_CONTRACT = { tables: ["$tableJs"], storageKeys: ["forgelocal_calc_$tableJs"] };
 $SAVE_ERROR_SNIPPET
   const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   let current = "0";
@@ -396,6 +397,7 @@ $persistenceJs
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_snake_" + TABLE;
+  window.FORGE_STORAGE_CONTRACT = { tables: ["$tableJs"], storageKeys: ["forgelocal_snake_$tableJs"] };
 $SAVE_ERROR_SNIPPET
   const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   const canvas = document.getElementById("game");
@@ -623,6 +625,7 @@ $persistenceJs
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_ttt_" + TABLE;
+  window.FORGE_STORAGE_CONTRACT = { tables: ["$tableJs"], storageKeys: ["forgelocal_ttt_$tableJs"] };
 $SAVE_ERROR_SNIPPET
   const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
@@ -824,6 +827,7 @@ $persistenceJs
   const TABLE = "$tableJs";
   const hasBridge = typeof window.ForgeLocal !== "undefined";
   const FALLBACK_KEY = "forgelocal_notes_" + TABLE;
+  window.FORGE_STORAGE_CONTRACT = { tables: ["$tableJs"], storageKeys: ["forgelocal_notes_$tableJs"] };
 $SAVE_ERROR_SNIPPET
   const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: FALLBACK_KEY });
   let noteRows = [];

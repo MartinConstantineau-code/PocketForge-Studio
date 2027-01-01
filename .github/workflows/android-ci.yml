@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Pull-request CI must execute the reviewed head itself, not only the
+          # ephemeral merge commit represented by GITHUB_SHA.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,6 +43,10 @@ jobs:
           FORGE_FIXTURE_DIR: ${{ runner.temp }}/forge-fixture
         run: |
           node tools/js_tests/persistence.test.js
+          node tools/js_tests/protocol_probes.test.js
+          python3 tools/test_collect_benchmark_evidence.py
+          python3 tools/test_benchmark_evidence_e2e.py
+          node tools/js_tests/protocol_probes.test.js
           node tools/js_tests/validate_generated.js "$FORGE_FIXTURE_DIR/app/index.html" "$FORGE_FIXTURE_DIR/html_runner/assets/index.html" "$FORGE_FIXTURE_DIR"/playable_*.html
       - uses: actions/upload-artifact@v4
         with:
@@ -86,13 +93,28 @@ jobs:
           flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter build apk --debug
 
+      - name: Upload unit test and lint reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/test-results/
+            app/build/reports/
   encrypted-storage:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
+    env:
+      # pull_request workflows otherwise use an ephemeral merge commit as GITHUB_SHA.
+      # Evidence must be bound to the exact reviewed PR head.
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Pull-request CI must execute the reviewed head itself, not only the
+          # ephemeral merge commit represented by GITHUB_SHA.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -108,4 +130,100 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon
+          script: |
+            adb logcat -G 4M 2>/dev/null || true
+            adb logcat -c 2>/dev/null || true
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" benchmark-results.csv standard 10
+      - name: Upload benchmark measurements
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: |
+            benchmark-results.csv
+            benchmark-results.json
+            benchmark-results-memory.csv
+            benchmark-results-memory.json
+            benchmark-collection-diagnostics/
+      - name: Download and independently validate published benchmark artifact
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: downloaded-benchmark-artifact
+      - name: Validate downloaded artifact matches validated evidence
+        if: always()
+        run: |
+          # Round-10 Stage F: the PUBLISHED artifact is independently re-validated after
+          # download — never assumed identical to what the pipeline wrote.
+          if [ -f downloaded-benchmark-artifact/benchmark-results.csv ]; then
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results.csv "$HEAD_SHA"
+          else
+            echo "benchmark artifact missing after download — publication failure"
+            exit 1
+          fi
+      - name: Upload instrumented test reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instrumented-test-reports
+          path: app/build/outputs/androidTest-results/
+      - name: Process-death recovery verification (host-orchestrated)
+        if: always()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          # Genuine process termination: the host shell kills the application process
+          # between the two phases and verifies the process identifier changes.
+          # Test category: Process-death recovery (independently identifiable).
+          script: |
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+            bash tools/process_death_test.sh
+            bash tools/restore_process_death_test.sh
+
+      - name: Constrained-memory benchmark execution
+        if: always()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          # Round-10: both environments execute on API 35 — the earlier 35/34 mismatch made
+          # cross-environment comparisons invalid. Constrained-ness is memory, not API level.
+          api-level: 35
+          arch: x86_64
+          ram-size: 1536M
+          emulator-port: 5556
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          # Genuine constrained execution: a 1,536MB-RAM emulator configuration. The
+          # benchmark assertions are the same production streaming workflow — an RSS
+          # threshold on a large-memory machine is not represented as equivalent.
+          script: |
+            adb shell dumpsys meminfo | head -5 || true
+            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering -Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
+      - name: Upload constrained-memory benchmark measurements
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results-constrained
+          path: |
+            benchmark-results-constrained.csv
+            benchmark-results-constrained.json
+            benchmark-results-constrained-memory.csv
+            benchmark-results-constrained-memory.json
+      - name: Download and independently validate constrained benchmark artifact
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results-constrained
+          path: downloaded-benchmark-artifact-constrained
+      - name: Validate downloaded constrained artifact matches validated evidence
+        if: always()
+        run: |
+          if [ -f downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv ]; then
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv "$HEAD_SHA"
+          else
+            echo "constrained benchmark artifact missing after download — publication failure"
+            exit 1
+          fi

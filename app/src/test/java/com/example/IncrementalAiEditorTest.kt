@@ -219,3 +219,367 @@ class IncrementalAiEditorTest {
         assertTrue(ids.contains("app_tasks_v1"))
     }
 }
+class Phase41StorageContractTest {
+    private val editor = com.example.engine.IncrementalAiEditor
+
+    @org.junit.Test
+    fun constantIdentifiersArePinnedNotJustQuotedLiterals() {
+        // The production templates use const TABLE = "..."; table: TABLE — extraction
+        // relying on quoted literals only would miss the binding entirely (P1-11).
+        val html = """
+            <script>
+              const TABLE = "expenses";
+              const STORAGE_KEY = "forgelocal_fallback_" + TABLE;
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });
+            </script>
+        """.trimIndent()
+        val ids = editor.requiredStorageIdentifiers(html)
+        org.junit.Assert.assertTrue("constant table value pinned", ids.contains("expenses"))
+    }
+
+    @org.junit.Test
+    fun structuredContractIsAuthoritativeWhenEmbedded() {
+        val html = """
+            <script>
+              window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["forgelocal_fallback_expenses"] };
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+        """.trimIndent()
+        val contract = editor.structuredStorageContract(html)
+        org.junit.Assert.assertTrue(contract.contains("expenses"))
+        org.junit.Assert.assertTrue(contract.contains("forgelocal_fallback_expenses"))
+        val effective = editor.effectiveStorageIdentifiers(html)
+        org.junit.Assert.assertTrue(effective.contains("expenses"))
+    }
+
+    @org.junit.Test
+    fun rewriteThatRenamesConstantBoundTableIsRejected() {
+        val existing = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+              ForgePersistence; ForgeLocal;
+              window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["k"] };
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+            </body></html>
+        """.trimIndent()
+        val evil = existing.replace("\"expenses\"", "\"expenses_v2\"")
+        val reason = editor.validateCandidateHtml(existing, evil)
+        org.junit.Assert.assertNotNull("renamed storage binding must be rejected", reason)
+    }
+
+    @org.junit.Test
+    fun rewritePreservingConstantBoundTableIsAccepted() {
+        val existing = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+              ForgePersistence; ForgeLocal;
+              const TABLE = "expenses";
+              const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: TABLE });
+            </script>
+            </body></html>
+        """.trimIndent()
+        val harmless = existing.replace("<head></head>", "<head><title>x</title></head>")
+        val reason = editor.validateCandidateHtml(existing, harmless)
+        org.junit.Assert.assertNull("binding-preserving rewrite must be accepted, got: $reason", reason)
+    }
+
+    // ---------- Corrective round: semantic contract validation ----------
+
+    @Test
+    fun staleContractMetadataDoesNotMaskExecutableRebinding() {
+        // The audit's exact reproduction: existing app binds forgelocal_notes_entries;
+        // the rewrite keeps the stale contract text but rebinds the runtime to _v2.
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["forgelocal_notes_entries"], storageKeys: ["notes-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "forgelocal_notes_entries", storageKey: "notes-data" });
+            </script></body></html>"""
+        val attack = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["forgelocal_notes_entries"], storageKeys: ["notes-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "forgelocal_notes_entries_v2", storageKey: "notes-data" });
+            </script></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, attack)
+        org.junit.Assert.assertNotNull("rebinding behind stale metadata must be rejected", verdict)
+    }
+
+    @Test
+    fun legitimateRewritePreservingBindingsPasses() {
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script></body></html>"""
+        val honest = """<!DOCTYPE html><html><head></head><body><script>
+            // redesigned UI, same storage
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script><div>new ui</div></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, honest)
+        org.junit.Assert.assertNull("honest rewrite passes: " + verdict, verdict)
+    }
+
+    @Test
+    fun metadataRuntimeDisagreementWithinCandidateIsRejected() {
+        val existing = """<!DOCTYPE html><html><head></head><body><script>
+            var rt = ForgePersistence.createRuntime({ table: "expenses", storageKey: "exp-data" });
+            </script></body></html>"""
+        val inconsistent = """<!DOCTYPE html><html><head></head><body><script>
+            window.FORGE_STORAGE_CONTRACT = { tables: ["expenses"], storageKeys: ["exp-data"] };
+            var rt = ForgePersistence.createRuntime({ table: "expenses_archive", storageKey: "exp-data" });
+            </script></body></html>"""
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, inconsistent)
+        org.junit.Assert.assertNotNull("metadata/runtime disagreement must be rejected", verdict)
+    }
+
+}
+
+/**
+ * P1-07 regression tests: typed storage-binding validation. The validator must
+ * compare structured table/key relationships — never flat strings — and reject
+ * conservatively when bindings cannot be resolved.
+ */
+class IncrementalAiEditorStorageContractTest {
+
+    private fun doc(body: String): String =
+        "<!DOCTYPE html><html><head><title>t</title></head><body>$body</body></html>"
+
+    private fun twoRuntimeSrc(tableA: String, keyA: String, tableB: String, keyB: String, varA: String = "tasksStore", varB: String = "notesStore"): String =
+        "<script>var $varA = ForgePersistence.createRuntime({ table: '$tableA', storageKey: '$keyA' });" +
+        "var $varB = ForgePersistence.createRuntime({ table: '$tableB', storageKey: '$keyB' });</script>"
+
+    @org.junit.Test
+    fun `role exchange across two runtimes is rejected`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val exchanged = doc(twoRuntimeSrc("notes", "notes-key", "tasks", "tasks-key"))
+        val reason = com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, exchanged)
+        org.junit.Assert.assertTrue("expected reassignment rejection, got: $reason", reason != null && reason.contains("reassignment"))
+    }
+
+    @org.junit.Test
+    fun `identical bindings in both pass validation`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        org.junit.Assert.assertNull(com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, existing))
+    }
+
+    @org.junit.Test
+    fun `runtime reordering with same component names passes`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val reordered = doc(twoRuntimeSrc("notes", "notes-key", "tasks", "tasks-key", varA = "notesStore", varB = "tasksStore"))
+        // notesStore still binds notes, tasksStore still binds tasks — positions swapped, ownership unchanged
+        org.junit.Assert.assertNull("reorder with stable component ownership must pass",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, reordered))
+    }
+
+    @org.junit.Test
+    fun `variable rename with same positions passes`() {
+        val existing = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key"))
+        val renamed = doc(twoRuntimeSrc("tasks", "tasks-key", "notes", "notes-key", varA = "taskList", varB = "noteList"))
+        org.junit.Assert.assertNull("pure rename must pass",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(existing, renamed))
+    }
+
+    @org.junit.Test
+    fun `removing one copy of an identical duplicate binding passes`() {
+        val duplicated = doc(
+            "<script>var a = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });" +
+            "var b = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });</script>"
+        )
+        val single = doc("<script>var a = ForgePersistence.createRuntime({ table: 'tasks', storageKey: 'tasks-key' });</script>")
+        org.junit.Assert.assertNull("collapsing an exact duplicate changes no data relationship",
+            com.example.engine.IncrementalAiEditor.validateCandidateHtml(duplicated, single))
+    }
+
+
+    private fun appWithRuntime(tableExpr: String, keyExpr: String, extra: String = ""): String =
+        """<!DOCTYPE html><html><head></head><body><div id="app"></div>
+        <script src="forge_persistence.js"></script>
+        <script>
+        const TABLE = "notes_entries";
+        const STORAGE_KEY = "notesapp";
+        window.FORGE_STORAGE_CONTRACT = { tables: ["notes_entries"], storageKeys: ["notesapp"] };
+        const store = ForgePersistence.createRuntime({ table: $tableExpr, storageKey: $keyExpr });
+        store.onChange(function(rows){});
+        $extra
+        </script></body></html>"""
+
+    private val base = appWithRuntime("TABLE", "STORAGE_KEY")
+
+    @Test
+    fun `valid visual-only modification passes validation`() {
+        val candidate = base.replace("<div id=\"app\"></div>", "<div id=\"app\" class=\"prettier\"></div>")
+        assertNull(IncrementalAiEditor.validateCandidateHtml(base, candidate))
+    }
+
+    @Test
+    fun `constant renamed without changing value passes validation`() {
+        val candidate = base.replace("const TABLE =", "const TABLE_RENAMED =").replace("table: TABLE", "table: TABLE_RENAMED")
+        assertNull(IncrementalAiEditor.validateCandidateHtml(base, candidate))
+    }
+
+    @Test
+    fun `table rebound to a different constant value is rejected`() {
+        val attack = base.replace(
+            "const TABLE = \"notes_entries\";",
+            "const TABLE = \"notes_entries_v2\";"
+        )
+        val verdict = IncrementalAiEditor.validateCandidateHtml(base, attack)
+        assertNotNull("rebinding table to _v2 must be rejected", verdict)
+    }
+
+    @Test
+    fun `original identifier retained exclusively in a comment does not satisfy validation`() {
+        // The createRuntime call is commented out and a runtime-free script remains:
+        // the original binding exists ONLY inside the comment.
+        val attack = base.replace(
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });",
+            "// const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });"
+        )
+        val verdict = IncrementalAiEditor.validateCandidateHtml(base, attack)
+        assertNotNull("commented-out binding must not count as executable", verdict)
+    }
+
+    @Test
+    fun `original identifier retained exclusively in an unused string does not satisfy validation`() {
+        val attack = base.replace(
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });",
+            "const dead = \"notes_entries\"; const deadKey = \"notesapp\";"
+        )
+        val verdict = IncrementalAiEditor.validateCandidateHtml(base, attack)
+        assertNotNull("dead strings must not satisfy validation", verdict)
+    }
+
+    @Test
+    fun `table and storage key exchanged between two runtimes is rejected`() {
+        // Two runtimes: entries table with keyA, archive table with keyB.
+        val twoRuntime = base.replace(
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });",
+            """const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });
+            const store2 = ForgePersistence.createRuntime({ table: "archive_entries", storageKey: "archiveapp" });"""
+        ).replace(
+            "window.FORGE_STORAGE_CONTRACT = { tables: [\"notes_entries\"], storageKeys: [\"notesapp\"] };",
+            "window.FORGE_STORAGE_CONTRACT = { tables: [\"notes_entries\", \"archive_entries\"], storageKeys: [\"notesapp\", \"archiveapp\"] };"
+        )
+        // Attack: swap which key belongs with which table — same flat string set.
+        val swapped = twoRuntime.replace(
+            "const store2 = ForgePersistence.createRuntime({ table: \"archive_entries\", storageKey: \"archiveapp\" });",
+            "const store2 = ForgePersistence.createRuntime({ table: \"archive_entries\", storageKey: \"notesapp\" });"
+        ).replace(
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });",
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: \"archiveapp\" });"
+        )
+        val verdict = IncrementalAiEditor.validateCandidateHtml(twoRuntime, swapped)
+        assertNotNull("exchanging table/key associations must be rejected even when the flat identifier set is unchanged", verdict)
+    }
+
+    @Test
+    fun `stale metadata with changed runtime bindings is rejected`() {
+        // Contract metadata preserved verbatim, runtime rebound: the classic attack.
+        val attack = base.replace("table: TABLE", "table: \"notes_entries_v2\"")
+        val verdict = IncrementalAiEditor.validateCandidateHtml(base, attack)
+        assertNotNull("stale metadata + executable rebinding must be rejected", verdict)
+    }
+
+    @Test
+    fun `dynamic unresolvable bindings are rejected conservatively`() {
+        val dynamic = base.replace("table: TABLE", "table: userChosen + '_' + suffix")
+        val verdict = IncrementalAiEditor.validateCandidateHtml(base, dynamic)
+        assertNotNull("unverifiable dynamic bindings must reject conservatively", verdict)
+    }
+
+    @Test
+    fun `computed storage keys from literals and constants resolve`() {
+        val computed = base.replace("table: TABLE", "table: \"notes\" + \"_entries\"")
+        assertNull("simple computed bindings that resolve to the same value should pass",
+            IncrementalAiEditor.validateCandidateHtml(base, computed))
+    }
+
+    @Test
+    fun `attempted removal of persistence integration is rejected`() {
+        val attack = base.replace("ForgePersistence.createRuntime", "null && ForgePersistence.createRuntime")
+        // Still structurally references it — instead truly remove the call:
+        val gone = base.replace(
+            "const store = ForgePersistence.createRuntime({ table: TABLE, storageKey: STORAGE_KEY });",
+            "const store = { onChange: function(){} };"
+        )
+        assertNotNull(IncrementalAiEditor.validateCandidateHtml(base, gone))
+    }
+
+    @Test
+    fun `comment stripping respects strings`() {
+        val withUrl = base.replace(
+            "store.onChange",
+            "const u = \"http://example.com//not-a-comment\"; store.onChange"
+        )
+        assertTrue(IncrementalAiEditor.stripJsComments(withUrl).contains("http://example.com//not-a-comment"))
+    }
+    @Test
+    fun positionPreservingReassignmentOfNamedComponentIsRejected() {
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script src="forge_persistence.js"></script>
+            <script>
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            var customersRuntime = ForgePersistence.createRuntime({ table: "customers", storageKey: "customers" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        // The audit's rejection2 construction: positions preserved, but the name
+        // expensesRuntime now holds the CUSTOMERS binding — mutations through the
+        // expenses UI would silently write into the customers dataset.
+        val reassigned = base.replace("expensesRuntime", "alphaRuntime").replace("customersRuntime", "expensesRuntime")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, reassigned)
+        org.junit.Assert.assertNotNull(
+            "a named component persisting across the edit with a changed storage binding must be rejected",
+            verdict
+        )
+    }
+
+    @Test
+    fun consistentRenameOfAllReferencesRemainsAccepted() {
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script src="forge_persistence.js"></script>
+            <script>
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        val renamed = base.replace("expensesRuntime", "expenseTracker")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, renamed)
+        org.junit.Assert.assertNull("consistent rename must be accepted: $verdict", verdict)
+    }
+    @Test
+    fun embeddedRuntimeDeclarationNeverBlocksLegitimateEdits() {
+        // Round-6 A-02 regression: the embedded production persistence runtime
+        // contains `function createRuntime(config) {` — a DECLARATION, never a binding.
+        // A candidate inlining the runtime with legitimate runtime initializations
+        // plus a CSS-only modification must validate cleanly.
+        val runtimeStub = """
+            function createRuntime(config) {
+              var TABLE = config.table;
+              return { add: function() {}, list: function() {} };
+            }
+            global.ForgePersistence = { createRuntime: createRuntime, version: 4 };
+        """.trimIndent()
+        val base = """
+            <!DOCTYPE html><html><head></head><body>
+            <script>
+            $runtimeStub
+            var expensesRuntime = ForgePersistence.createRuntime({ table: "expenses", storageKey: "expenses" });
+            // ForgePersistence ForgeLocal
+            </script></body></html>
+        """.trimIndent()
+        // Positive control: unchanged application must be accepted.
+        val unchanged = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, base)
+        org.junit.Assert.assertNull("unchanged application must be accepted: $unchanged", unchanged)
+        // CSS-only modification must be accepted.
+        val cssOnly = base.replace("<body>", "<body class=" + 34.toChar() + "theme-calm" + 34.toChar() + ">")
+        val verdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, cssOnly)
+        org.junit.Assert.assertNull("CSS-only edit with embedded runtime must be accepted: $verdict", verdict)
+        // Negative control: storage reassignment must still be rejected.
+        val attack = base.replace("{ table: " + 34.toChar() + "expenses" + 34.toChar() + ", storageKey: " + 34.toChar() + "expenses" + 34.toChar() + " }",
+            "{ table: " + 34.toChar() + "customers" + 34.toChar() + ", storageKey: " + 34.toChar() + "customers" + 34.toChar() + " }")
+        val attackVerdict = com.example.engine.IncrementalAiEditor.validateCandidateHtml(base, attack)
+        org.junit.Assert.assertNotNull("storage reassignment must still be rejected", attackVerdict)
+    }
+}
+
