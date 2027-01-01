@@ -252,3 +252,23 @@ machine but not each case individually automated.
 - **Managed-memory measurement is an upper bound**: during-operation managed heap includes
   GC-timing artifacts; native heap and RSS are the primary bounded-streaming evidence.
   Both peak and post-GC values are reported rather than hidden.
+
+## Round-11 residual limitations (honest, verified at writing)
+
+- **Mid-replacement fault-injection matrix partial**: the survivor-generation crash-recovery
+  contract is regression-tested for termination mid-replacement; failed-rename and
+  metadata-persistence failure injection at each of the five enumerated interruption points
+  is not implemented as dedicated fixtures.
+- **Busy-checkpoint reproduction**: the active-reader test accepts either safe outcome
+  (halt with backup intact, or verifiably complete migration) because SQLite's checkpoint
+  semantics under in-process readers can legitimately complete — the audit requirement is
+  consistency of the snapshot, which is what the test verifies in both branches.
+- **en/fr-CA recovery UI**: verified at Compose-state level in both locales; end-to-end
+  through full production startup with retry tap is not separately automated.
+- **Multi-WebView concurrency**: two-instance overlapping operations verified with exactly-once
+  evidence; three-or-more-instance completion is not implemented.
+- **Identity matrix**: the full 8-case destruction-authorization matrix is partially fixtured
+  (missing/corrupted provenance, unrelated-schema, positive validation); unexplained
+  disappearance and conflicting-evidence combinations rely on the migration-state machine
+  tests from earlier rounds.
+
