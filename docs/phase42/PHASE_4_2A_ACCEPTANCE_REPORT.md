@@ -92,7 +92,7 @@ The corrective implementation and finding-by-finding evidence map is `PHASE_4_2A
 
 ### Whole 4.2A rollback
 
-Revert the Phase 4.2A pull request branch. Production-affecting changes are the WebView test-hook restructuring, backup PBKDF2 implementation correction and allocation-reducing streaming backup serialization correction; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`. Backup containers remain compatible across the KDF implementation correction, so revert does not strand user backups.
+Revert the Phase 4.2A pull request branch. Production-affecting changes are the WebView test-hook restructuring, backup PBKDF2 implementation correction and allocation-reducing SQLite JSON1 streaming backup serialization correction; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`. Backup containers remain compatible across the KDF implementation correction, so revert does not strand user backups.
 
 ### Test-hook rollback
 
@@ -108,7 +108,7 @@ If the Bouncy Castle PKCS5S2 dependency must be removed, revert to the platform 
 
 ### Streaming serialization rollback
 
-If the direct typed-row serialization correction must be reverted, the replacement must preserve exact backup format compatibility and pass the typed-value/escape regression test plus the strict memory matrix. Reverting to intermediate row-value serialization without another allocation correction is expected to reintroduce the measured transient-memory churn.
+If the SQLite JSON1/UTF-8 streaming serialization correction must be reverted, the replacement must preserve exact backup format compatibility and pass the typed-value/escape, two-page fast-path, blob-fallback and non-finite-value regression tests plus the strict memory matrix. Reverting to intermediate row-value serialization without another allocation correction is expected to reintroduce the measured transient-memory churn.
 
 ### CI rollback
 

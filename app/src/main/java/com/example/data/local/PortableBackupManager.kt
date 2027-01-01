@@ -378,7 +378,7 @@ class PortableBackupManager(private val context: Context) {
                         // JsonWriter emits many small fragments. Buffering plaintext before the
                         // compression/encryption pipeline avoids per-fragment stream overhead while
                         // preserving one-pass streaming behavior; rows are never materialized together.
-                        val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(counting, Charsets.UTF_8), 32 * 1024)
+                        val writer = com.example.data.local.UserSqlEngine.Utf8BackupWriter(counting)
                         val producedInventory = entry.recordsWriter.invoke(writer)
                         writer.flush()
                         zip.closeEntry()

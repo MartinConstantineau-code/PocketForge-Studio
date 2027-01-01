@@ -90,6 +90,79 @@ class BackupSerializationInstrumentedTest {
             context.deleteDatabase("preview_$pid2.db")
         }
     }
+
+    @Test
+    fun sqliteGeneratedFastPathPreservesTypesEscapesAndPaging() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.nanoTime()
+        val pid2 = pid + 1
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        val restoredEngine = com.example.data.local.UserSqlEngine(context, projectId = pid2)
+        try {
+            fun sqlite(sql: String) {
+                val result = kotlinx.coroutines.runBlocking {
+                    engine.executeSql(sql, SqlDialect.SQLITE)
+                }
+                assertFalse("SQL failed: $sql -> ${result.affectedMessage}", result.isError)
+            }
+            sqlite(
+                "CREATE TABLE fastpath_roundtrip (" +
+                    "id INTEGER PRIMARY KEY, int_value INTEGER, real_value REAL, text_value TEXT, null_value TEXT)"
+            )
+            sqlite(
+                "WITH RECURSIVE cnt(x) AS (" +
+                    "SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 105" +
+                    ") INSERT INTO fastpath_roundtrip " +
+                    "SELECT x, x * 2, x + 0.25, " +
+                    "'row ' || x || ' quote \" backslash ' || char(92) || char(10) || char(1) || ' café 🚀' || char(8232), " +
+                    "CASE WHEN x % 2 = 0 THEN NULL ELSE 'present' END FROM cnt"
+            )
+
+            val out = java.io.StringWriter()
+            engine.writeBackupJsonBlocking(out)
+            val document = JSONObject(out.toString())
+            val tables = document.getJSONArray("tables")
+            var rows: org.json.JSONArray? = null
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                if (table.getString("name") == "fastpath_roundtrip") rows = table.getJSONArray("rows")
+            }
+            val typedRows = rows ?: throw AssertionError("fastpath_roundtrip missing from streamed backup JSON")
+            assertEquals(105, typedRows.length())
+            fun expectedText(id: Int) = "row $id quote \" backslash \\\n" + 1.toChar() + " café 🚀" + 8232.toChar()
+            val first = typedRows.getJSONArray(0)
+            assertEquals(1L, first.getLong(0))
+            assertEquals(2L, first.getLong(1))
+            assertEquals(1.25, first.getDouble(2), 0.0)
+            assertEquals(expectedText(1), first.getString(3))
+            assertEquals("present", first.getString(4))
+            val last = typedRows.getJSONArray(104)
+            assertEquals(105L, last.getLong(0))
+            assertEquals(210L, last.getLong(1))
+            assertEquals(105.25, last.getDouble(2), 0.0)
+            assertEquals(expectedText(105), last.getString(3))
+            assertEquals("present", last.getString(4))
+            assertTrue(typedRows.getJSONArray(103).isNull(4))
+
+            restoredEngine.restoreBackupJson(java.io.StringReader(out.toString()))
+            val verify = restoredEngine.executeSql(
+                "SELECT count(*), " +
+                    "sum(typeof(int_value) = 'integer'), " +
+                    "sum(typeof(real_value) = 'real'), " +
+                    "sum(typeof(text_value) = 'text'), " +
+                    "sum(null_value IS NULL) FROM fastpath_roundtrip",
+                SqlDialect.SQLITE
+            )
+            assertFalse(verify.affectedMessage, verify.isError)
+            assertEquals(listOf("105", "105", "105", "105", "52"), verify.rows.single())
+        } finally {
+            engine.close()
+            restoredEngine.close()
+            context.deleteDatabase("preview_$pid.db")
+            context.deleteDatabase("preview_$pid2.db")
+        }
+    }
+
     @Test
     fun nonFiniteRealValuesAreRejectedInsteadOfWritingInvalidJson() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

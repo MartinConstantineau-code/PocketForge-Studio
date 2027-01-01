@@ -2,6 +2,7 @@
 # Round-10 Stage A: committed instrumented-test inventory baseline.
 # Shrinking this file requires a reviewed commit — that review IS the control.
 com.example.BackupSerializationInstrumentedTest.nonFiniteRealValuesAreRejectedInsteadOfWritingInvalidJson
+com.example.BackupSerializationInstrumentedTest.sqliteGeneratedFastPathPreservesTypesEscapesAndPaging
 com.example.BackupSerializationInstrumentedTest.typedValuesAndEscapesSurviveStreamingBackupSerialization
 com.example.ExampleInstrumentedTest.backupRestorePreservesBlueprintAndFiles
 com.example.ExampleInstrumentedTest.editorSessionsAreIsolatedAcrossProjects
