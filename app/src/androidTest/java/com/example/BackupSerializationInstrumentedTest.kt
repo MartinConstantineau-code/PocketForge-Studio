@@ -90,4 +90,30 @@ class BackupSerializationInstrumentedTest {
             context.deleteDatabase("preview_$pid2.db")
         }
     }
+    @Test
+    fun nonFiniteRealValuesAreRejectedInsteadOfWritingInvalidJson() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pid = System.nanoTime()
+        val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+        try {
+            for (sql in listOf(
+                "CREATE TABLE nonfinite_real (id INTEGER PRIMARY KEY, real_value REAL)",
+                "INSERT INTO nonfinite_real VALUES (1, 1e999)"
+            )) {
+                val result = engine.executeSql(sql, SqlDialect.SQLITE)
+                assertFalse("SQL failed: $sql -> ${result.affectedMessage}", result.isError)
+            }
+            var rejected = false
+            try {
+                engine.writeBackupJsonBlocking(java.io.StringWriter())
+            } catch (_: com.example.data.local.UserSqlEngine.BackupReadException) {
+                rejected = true
+            }
+            assertTrue("non-finite REAL values must not be serialized as invalid JSON", rejected)
+        } finally {
+            engine.close()
+            context.deleteDatabase("preview_$pid.db")
+        }
+    }
+
 }

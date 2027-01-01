@@ -1269,7 +1269,13 @@ class UserSqlEngine(
                             when (cursor.getType(i)) {
                                 android.database.Cursor.FIELD_TYPE_NULL -> writer.write("null")
                                 android.database.Cursor.FIELD_TYPE_INTEGER -> writeLongDirect(cursor.getLong(i))
-                                android.database.Cursor.FIELD_TYPE_FLOAT -> writer.write(cursor.getDouble(i).toString())
+                                android.database.Cursor.FIELD_TYPE_FLOAT -> {
+                                    val value = cursor.getDouble(i)
+                                    if (!java.lang.Double.isFinite(value)) {
+                                        throw IllegalArgumentException("non-finite REAL value cannot be represented in backup JSON")
+                                    }
+                                    writer.write(value.toString())
+                                }
                                 android.database.Cursor.FIELD_TYPE_BLOB -> {
                                     writer.write("{\"${'$'}blob\":\"")
                                     writer.write(android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP))
