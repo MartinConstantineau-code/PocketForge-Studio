@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Constrained-environment controlled performance evidence. Baseline and candidate
-# execute back-to-back with the exact same canonical measurement filter.
+# execute the exact same canonical measurement filter across equivalent cold controlled restarts.
 set -euo pipefail
 : "${HEAD_SHA:?exact tested revision is required}"
 
