@@ -256,6 +256,23 @@ def validate_memory_repetition_schema(rows, failures):
                     failures.append(f"memory row {label} aggregate {metric} does not equal its repetition median")
             except Exception:
                 failures.append(f"memory row {label} has missing, malformed or nonfinite {metric} repetitions")
+        try:
+            for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+                live = float(row[f"peak_managed_live_heap_increase_bytes_run_{repetition}"])
+                occupancy = float(row[f"peak_managed_heap_increase_bytes_run_{repetition}"])
+                if live > occupancy:
+                    failures.append(
+                        f"memory row {label} repetition {repetition} live-memory increase exceeds occupancy increase"
+                    )
+        except Exception:
+            failures.append(f"memory row {label} lacks comparable live/occupancy repetition evidence")
+        try:
+            if float(row["peak_managed_live_heap_bytes"]) > float(row["peak_managed_heap_bytes"]):
+                failures.append(f"memory row {label} live heap peak exceeds occupancy peak")
+            if float(row["peak_managed_live_heap_increase_bytes"]) > float(row["peak_managed_heap_increase_bytes"]):
+                failures.append(f"memory row {label} live heap increase exceeds occupancy increase")
+        except Exception:
+            failures.append(f"memory row {label} has malformed live/occupancy aggregate evidence")
 
 
 def validate_memory(path, revision, failures, expected_environment):

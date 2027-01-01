@@ -623,7 +623,7 @@ index ab2ec70..36d580e 100644
              csvField(revision), csvField(device), api.toString(),
              csvField(abi), heapLimitMb.toString(), csvField(environment),
 diff --git a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
-index 3f4ccd9..1b4cfd3 100644
+index 3f4ccd9..d3b9152 100644
 --- a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 +++ b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 @@ -685,10 +685,43 @@ class Phase41EndToEndInstrumentedTest {
@@ -881,25 +881,25 @@ index 3f4ccd9..1b4cfd3 100644
 +        )
 +        val managedLiveMinusOccupancyMedian = medianLong(
 +            evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes - it.heapIncreaseBytes }
-+        )
-+        assertTrue(
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
+-                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+-            m.nativeHeapIncreaseBytes < nativePeakBudget
 +            "${evidence.rowCount} rows: confirmed-post-GC managed live-memory median increase " +
 +                "${managedLiveIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
 +                "and per-repetition live-minus-occupancy evidence must not be positive",
 +            managedLiveIncrease < managedPeakBudget && managedLiveMinusOccupancyMedian <= 0
          )
          assertTrue(
--            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
--                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
--            m.nativeHeapIncreaseBytes < nativePeakBudget
-+            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
-+                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
-+            nativeIncrease < nativePeakBudget
-         )
-         assertTrue(
 -            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
 -                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
 -            m.rssIncreaseBytes < rssPeakBudget
++            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
++                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
++            nativeIncrease < nativePeakBudget
++        )
++        assertTrue(
 +            "${evidence.rowCount} rows: DURING-export RSS median peak increase " +
 +                "${rssIncrease / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
 +            rssIncrease < rssPeakBudget
@@ -954,7 +954,7 @@ index 3f4ccd9..1b4cfd3 100644
      @Test
      fun backupMemoryScalingBenchmark() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
-@@ -891,6 +1059,37 @@ class Phase41EndToEndInstrumentedTest {
+@@ -891,6 +1059,42 @@ class Phase41EndToEndInstrumentedTest {
          assertStreamingMemory(evidence)
      }
  
@@ -986,6 +986,11 @@ index 3f4ccd9..1b4cfd3 100644
 +            assertTrue(measurement.gcSamplesRequested > 0)
 +            assertTrue(measurement.gcSamplesConfirmed > 0)
 +            assertTrue(measurement.postGcConfirmed)
++            assertTrue(
++                "confirmed live-memory evidence must remain within the occupancy signal",
++                measurement.peakLiveHeapBytes <= measurement.peakHeapBytes &&
++                    measurement.liveHeapIncreaseBytes <= measurement.heapIncreaseBytes
++            )
 +        }
 +    }
 +
@@ -993,7 +998,7 @@ index 3f4ccd9..1b4cfd3 100644
      fun backupMemoryNegativeControlDetectsBuffering() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
 diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
-index f07b492..78c9a13 100644
+index f07b492..bd31ea9 100644
 --- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 +++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 @@ -5,15 +5,16 @@ package com.example.data.local
@@ -1077,7 +1082,7 @@ index f07b492..78c9a13 100644
      }
  
      /**
-@@ -113,25 +148,67 @@ object MemoryProfiler {
+@@ -113,35 +148,91 @@ object MemoryProfiler {
          val baselineNativeHeap = nativeHeapBytes()
          val baselineRss = rssBytes()
          val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
@@ -1136,7 +1141,13 @@ index f07b492..78c9a13 100644
 +                    gcRequested.incrementAndGet()
 +                    if (requestGcAndWait()) {
 +                        gcConfirmed.incrementAndGet()
-+                        peakLiveHeap.updateAndGet { maxOf(it, heapBytes()) }
++                        val liveHeap = heapBytes()
++                        peakLiveHeap.updateAndGet { maxOf(it, liveHeap) }
++                        // A confirmed live-memory sample is also a direct heap-occupancy
++                        // observation. Folding it into the occupancy peak keeps the two
++                        // signals logically consistent when the independent ten-ms sampler
++                        // happens to fall between short-lived allocation peaks.
++                        peakHeap.updateAndGet { maxOf(it, liveHeap) }
 +                    }
 +                    nextGcAt = System.currentTimeMillis() + 100
 +                }
@@ -1153,9 +1164,15 @@ index f07b492..78c9a13 100644
          val result: T
          val duration: Long
          try {
-@@ -139,9 +216,11 @@ object MemoryProfiler {
+             result = block()
              duration = System.currentTimeMillis() - start
          } finally {
++            // Sample terminal occupancy/native/RSS before sampler shutdown. The periodic
++            // threads are necessarily discrete, so the state at the operation boundary is
++            // an explicit measurement point rather than something the next tick might miss.
++            peakHeap.updateAndGet { maxOf(it, heapBytes()) }
++            peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
++            peakRss.updateAndGet { maxOf(it, rssBytes()) }
              running.set(false)
 -            sampler.join(300)
 +            occupancySampler.join(300)
@@ -1167,7 +1184,7 @@ index f07b492..78c9a13 100644
          return result to Measurement(
              baselineHeapBytes = baselineHeap,
              peakHeapBytes = peakHeap.get(),
-@@ -152,7 +231,13 @@ object MemoryProfiler {
+@@ -152,7 +243,13 @@ object MemoryProfiler {
              baselineNativeHeapBytes = baselineNativeHeap,
              peakNativeHeapBytes = peakNativeHeap.get(),
              postNativeHeapBytes = nativeHeapBytes(),

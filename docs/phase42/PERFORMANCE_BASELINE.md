@@ -5,7 +5,7 @@ Machine-readable baseline and pre-registered thresholds: `performance/baseline-a
 ## Device class and method
 
 - Emulator class: Android API 35, x86_64, Linux host.
-- Startup emulator configuration: 480x800 screen, 240 dpi, 512 MiB RAM, 4 cores, API 35 x86_64. Encrypted-storage standard evidence uses an explicit 2048 MiB API 35 x86_64 emulator configuration (validated in the 1800–4096 MB host-visible tolerance range); constrained evidence uses a separate explicit 1536 MiB emulator (validated in the 1400–1700 MB host-visible range). Baseline and candidate are always measured back-to-back in the same job/environment.
+- Startup emulator configuration: 480x800 screen, 240 dpi, 2,560 MiB RAM (the effective API 35 x86_64 emulator floor), 4 cores, API 35 x86_64. Encrypted-storage standard evidence uses an explicit 2048 MiB API 35 x86_64 emulator configuration (validated in the 1800–4096 MB host-visible tolerance range); constrained evidence uses a separate explicit 1536 MiB emulator (validated in the 1400–1700 MB host-visible range). Baseline and candidate are always measured in the same job/environment, separated by an equivalent cold controlled-emulator restart so neither inherits JIT, page-cache or process warm state from the other.
 - Build: unsigned debug APK.
 - Startup: install, perform one unrecorded priming launch, force-stop, then record only genuine `TotalTime` process-cold starts with `adb shell am start -W`; median and worst across exactly five repetitions. `WaitTime` is never substituted when API 35 reports `LaunchState UNKNOWN`.
 - Memory: `dumpsys meminfo` total PSS after launch.

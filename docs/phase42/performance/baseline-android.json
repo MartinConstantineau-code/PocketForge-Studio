@@ -23,7 +23,7 @@
       "cpuCores": 4,
       "densityDpi": 240,
       "note": "configuration inferred from the genaitest emulator used for the accepted baseline; CI must match it because startup timing is environment-sensitive",
-      "ram": "512M",
+      "ram": "2560M",
       "screen": "480x800",
       "systemImage": "google_apis"
     },
@@ -56,7 +56,7 @@
     "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "2a391ef687c225edc0366a042a38a013ca18fd43058d29700d930e7bc01aa82a",
+    "measurementOverlaySha256": "b908248633ccfaece8556997468287fb127d862fc54280f7a2d64978b6102179",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "preRegistrationNote": "These v2 thresholds are intentionally provisional bootstrap registrations. They must be reconciled to the first controlled CI baseline/candidate artifact pair; final acceptance may use only exact-head CI evidence."
   },

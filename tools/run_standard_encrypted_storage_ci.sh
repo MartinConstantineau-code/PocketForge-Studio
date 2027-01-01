@@ -9,6 +9,7 @@ set -euo pipefail
 # Revalidate the accepted Phase 4.1 production baseline first on this exact
 # emulator, using only the committed measurement instrumentation overlay.
 bash tools/revalidate_phase41_baseline.sh standard
+bash tools/restart_controlled_emulator.sh 5554 2048
 adb logcat -G 4M 2>/dev/null || true
 adb logcat -c 2>/dev/null || true
 
@@ -21,7 +22,9 @@ bash tools/run_instrumented_with_benchmarks.sh \
   "-Pandroid.testInstrumentationRunnerArguments.class=$PERF_FILTER -Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" \
   benchmark-results-comparison.csv standard 10
 
-# Full suite: preserves all Phase 4.1 regression coverage.
+# Full suite: preserves all Phase 4.1 regression coverage. Restarting again keeps
+# this independent candidate evidence free of accumulated controlled-matrix state.
+bash tools/restart_controlled_emulator.sh 5554 2048
 adb logcat -c 2>/dev/null || true
 bash tools/run_instrumented_with_benchmarks.sh \
   "-Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" \

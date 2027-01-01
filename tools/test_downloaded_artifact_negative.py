@@ -191,6 +191,18 @@ def main():
         # and cross-checked rather than decorative.
         rows = [dict(r) for r in rows]
         rows[0]["peak_managed_heap_increase_bytes_run_3"] = "100"
+        rows[0]["peak_managed_live_heap_increase_bytes_run_3"] = "150"
+        rewrite_memory(memory, rows)
+        expect(bench, memory, False, "live-memory repetition exceeding occupancy")
+
+        rows = [dict(r) for r in rows]
+        rows[0]["peak_managed_live_heap_increase_bytes_run_3"] = "50"
+        rows[0]["peak_managed_live_heap_bytes"] = "1200"
+        rewrite_memory(memory, rows)
+        expect(bench, memory, False, "aggregate live-memory peak exceeding occupancy")
+
+        rows = [dict(r) for r in rows]
+        rows[0]["peak_managed_live_heap_bytes"] = "1050"
         rows[0]["managed_heap_retained_bytes_run_2"] = "-Infinity"
         rewrite_memory(memory, rows)
         expect(bench, memory, False, "negative-infinity signed retention repetition")

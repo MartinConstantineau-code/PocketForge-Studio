@@ -51,10 +51,22 @@ require("benchmark-results.csv standard 10" in standard,
         "standard full regression suite invocation is missing")
 require(standard.index("benchmark-results-comparison.csv standard 10") < standard.index("benchmark-results.csv standard 10"),
         "controlled comparison matrix must run immediately after baseline and before the full regression suite")
+require(standard.count("restart_controlled_emulator.sh 5554 2048") == 2,
+        "standard baseline, comparison matrix and full suite must be separated by cold controlled-emulator restarts")
+require(constrained.count("restart_controlled_emulator.sh 5556 1536") == 1,
+        "constrained baseline and candidate matrix must be separated by a cold controlled-emulator restart")
 require("bash tools/run_standard_encrypted_storage_ci.sh" in workflow,
         "workflow does not invoke the fail-closed standard runner")
 require("bash tools/run_constrained_performance_ci.sh" in workflow,
         "workflow does not invoke the fail-closed constrained runner")
+require("ram-size: 2048\n" in workflow and "-qemu -m 2048" in workflow,
+        "standard emulator must request numeric MiB and enforce effective QEMU guest memory")
+require("ram-size: 1536\n" in workflow and "-qemu -m 1536" in workflow,
+        "constrained emulator must request numeric MiB and enforce effective QEMU guest memory")
+require("ram-size: 2560\n" in workflow and "-qemu -m 2560" in workflow,
+        "startup emulator must record and enforce the effective API35 memory floor")
+require("ram-size: 1536M" not in workflow and "ram-size: 2048M" not in workflow and "ram-size: 512M" not in workflow,
+        "emulator RAM inputs must not use suffixes that current emulator config parsing ignores")
 runner = (ROOT / "tools/run_instrumented_with_benchmarks.sh").read_text()
 require("benchmark-results.csv" in runner and "backup-memory-benchmark.csv" in runner and "rm -f" in runner,
         "instrumented benchmark runner does not clear both fallback file channels")

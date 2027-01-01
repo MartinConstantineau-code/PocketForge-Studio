@@ -289,8 +289,10 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          ram-size: 512M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -skin 480x800 -cores 4
+          # API 35 x86_64 images enforce a 2,560 MiB floor. Record and enforce the
+          # effective memory rather than nominally requesting an impossible 512 MiB guest.
+          ram-size: 2560
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -skin 480x800 -cores 4 -qemu -m 2560
           disable-animations: true
           script: |
             set -e
@@ -388,7 +390,10 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          ram-size: 2048M
+          # Unit suffixes are silently mis-parsed by current emulator config handling;
+          # use numeric MiB and enforce the effective QEMU guest memory explicitly.
+          ram-size: 2048
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -qemu -m 2048
           disable-animations: true
           script: |
             bash tools/run_standard_encrypted_storage_ci.sh
@@ -466,10 +471,12 @@ jobs:
           # cross-environment comparisons invalid. Constrained-ness is memory, not API level.
           api-level: 35
           arch: x86_64
-          ram-size: 1536M
+          # Unit suffixes are silently mis-parsed by current emulator config handling;
+          # use numeric MiB and enforce the effective QEMU guest memory explicitly.
+          ram-size: 1536
           emulator-port: 5556
           emulator-boot-timeout: 1200
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -qemu -m 1536
           disable-animations: true
           # Genuine constrained execution: a 1,536MB-RAM emulator configuration. The
           # benchmark assertions are the same production streaming workflow — an RSS

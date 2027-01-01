@@ -1087,6 +1087,11 @@ class Phase41EndToEndInstrumentedTest {
             assertTrue(measurement.gcSamplesRequested > 0)
             assertTrue(measurement.gcSamplesConfirmed > 0)
             assertTrue(measurement.postGcConfirmed)
+            assertTrue(
+                "confirmed live-memory evidence must remain within the occupancy signal",
+                measurement.peakLiveHeapBytes <= measurement.peakHeapBytes &&
+                    measurement.liveHeapIncreaseBytes <= measurement.heapIncreaseBytes
+            )
         }
     }
 

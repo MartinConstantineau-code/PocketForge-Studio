@@ -6,6 +6,7 @@ set -euo pipefail
 
 adb shell dumpsys meminfo | head -5 || true
 bash tools/revalidate_phase41_baseline.sh constrained
+bash tools/restart_controlled_emulator.sh 5556 1536
 adb logcat -c 2>/dev/null || true
 PERF_FILTER="$(bash tools/performance_matrix_filter.sh)"
 bash tools/run_instrumented_with_benchmarks.sh \

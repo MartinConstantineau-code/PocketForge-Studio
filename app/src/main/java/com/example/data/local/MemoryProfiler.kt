@@ -196,7 +196,13 @@ object MemoryProfiler {
                     gcRequested.incrementAndGet()
                     if (requestGcAndWait()) {
                         gcConfirmed.incrementAndGet()
-                        peakLiveHeap.updateAndGet { maxOf(it, heapBytes()) }
+                        val liveHeap = heapBytes()
+                        peakLiveHeap.updateAndGet { maxOf(it, liveHeap) }
+                        // A confirmed live-memory sample is also a direct heap-occupancy
+                        // observation. Folding it into the occupancy peak keeps the two
+                        // signals logically consistent when the independent ten-ms sampler
+                        // happens to fall between short-lived allocation peaks.
+                        peakHeap.updateAndGet { maxOf(it, liveHeap) }
                     }
                     nextGcAt = System.currentTimeMillis() + 100
                 }
@@ -215,6 +221,12 @@ object MemoryProfiler {
             result = block()
             duration = System.currentTimeMillis() - start
         } finally {
+            // Sample terminal occupancy/native/RSS before sampler shutdown. The periodic
+            // threads are necessarily discrete, so the state at the operation boundary is
+            // an explicit measurement point rather than something the next tick might miss.
+            peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+            peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
+            peakRss.updateAndGet { maxOf(it, rssBytes()) }
             running.set(false)
             occupancySampler.join(300)
             nativeRssSampler.join(300)

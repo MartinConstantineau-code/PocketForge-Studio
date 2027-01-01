@@ -155,6 +155,17 @@ def validate_memory_repetitions(rec, errors):
                 f"{metric} aggregate mismatch in {rec.get('scenario')!r}/{rec.get('row_count')!r}: "
                 f"{reported} != median repetition {expected_median}"
             )
+    try:
+        for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+            live = float(rec[f"peak_managed_live_heap_increase_bytes_run_{repetition}"])
+            occupancy = float(rec[f"peak_managed_heap_increase_bytes_run_{repetition}"])
+            if live > occupancy:
+                errors.append(
+                    f"confirmed live-memory repetition exceeds occupancy in {rec.get('scenario')!r}/{rec.get('row_count')!r} "
+                    f"run {repetition}: {live} > {occupancy}"
+                )
+    except (KeyError, ValueError):
+        pass
 
 
 def validate_memory_rows(header, rows, expected_revision=None, expected_environment="standard"):
@@ -207,6 +218,12 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
                 bad = True
                 break
         if bad:
+            continue
+        if float(rec["peak_managed_live_heap_bytes"]) > float(rec["peak_managed_heap_bytes"]):
+            errors.append(f"logical memory violation in {rec['scenario']!r}/{rec['row_count']}: live heap peak above occupancy peak")
+            continue
+        if float(rec["peak_managed_live_heap_increase_bytes"]) > float(rec["peak_managed_heap_increase_bytes"]):
+            errors.append(f"logical memory violation in {rec['scenario']!r}/{rec['row_count']}: live heap increase above occupancy increase")
             continue
         validate_memory_repetitions(rec, errors)
         if expected_revision:
