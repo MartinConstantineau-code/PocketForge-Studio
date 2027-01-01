@@ -1,8 +1,10 @@
 # Phase 4.1 — Final Reliability and Acceptance Closure (round 5)
 
-This document is the closure record for the round-5 assignment. PR #7 remains open
-and unmerged; Phase 4.2 has not started. Final CI evidence is recorded here once the
-closing run completes.
+This document is the historical closure record for the round-5 assignment. Its original
+statement that PR #7 remained open and unmerged is now superseded: PR #7 was merged at
+`4b2c1125e3acce79b852e1a332aebf6195fe8dd4` after exact-head CI passed at reviewed head
+`bf8aa6d1cd6ddc17466de78648e2178bdca62813` (run `53070922167`). The current acceptance
+record is `docs/phase42/PHASE_4_1_ACCEPTANCE_RECORD.md`.
 
 ## Scope closure summary
 
@@ -21,8 +23,11 @@ closing run completes.
 
 ## Closing CI evidence
 
-(filled in at closing — head SHA, run id, test counts, failures, skips, emulator
-configurations, performance artifacts)
+Final exact-head run `53070922167` passed at reviewed head
+`bf8aa6d1cd6ddc17466de78648e2178bdca62813` with 110/110 instrumented tests, validated
+standard and constrained benchmark artifacts, required memory rows, 9/9 mid-operation
+and 7/7 mid-restoration process-death checkpoints. PR #7 was then merged on `main` as
+`4b2c1125e3acce79b852e1a332aebf6195fe8dd4`.
 
 ## Self-audit defect list (round 5)
 

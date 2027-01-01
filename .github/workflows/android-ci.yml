@@ -101,6 +101,206 @@ jobs:
           path: |
             app/build/test-results/
             app/build/reports/
+  architecture-foundations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Check source, architecture and release-hook boundaries
+        run: |
+          python3 tools/check_source.py
+          python3 tools/check_architecture.py
+      - name: Verify compiled release test hook is inert
+        run: |
+          ./gradlew :app:compileReleaseKotlin --no-daemon
+          python3 tools/verify_release_hook_inert.py
+      - name: Test Rust domain core
+        run: cargo test --manifest-path core/pocketforge_core/Cargo.toml --locked
+      - name: Compile Flutter Rust bridge crate
+        run: cargo test --manifest-path apps/studio_flutter/rust/Cargo.toml --locked
+      - name: Build TypeScript evidence tooling
+        working-directory: tools/devtools
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Generate SBOM from lockfiles
+        run: python3 tools/generate_sbom.py
+      - name: Verify deterministic foundation builds
+        run: python3 tools/verify_reproducible_builds.py --include-android-debug
+      - name: Offline network-isolation probe
+        run: |
+          set +e
+          tools/offline_network_isolation_test.sh | tee offline-network-isolation.log
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -eq 77 ]; then
+            echo "network namespace unsupported; explicit skip, no offline claim" | tee -a offline-network-isolation.log
+            exit 0
+          fi
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: architecture-foundation-evidence
+          path: |
+            build/sbom/pocketforge-sbom.json
+            offline-network-isolation.log
+          if-no-files-found: error
+
+  flutter-linux-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install Linux desktop dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev xvfb
+      - name: Install pinned Rust toolchains and FRB codegen
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustup toolchain install nightly-2026-12-31 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain nightly-2026-12-31
+          rustup component add rust-src --toolchain nightly-2026-12-31
+          ln -sfn "$HOME/.rustup/toolchains/nightly-2026-12-31-x86_64-unknown-linux-gnu" "$HOME/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu"
+          cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+      - name: Flutter analyze and unit test
+        working-directory: apps/studio_flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+      - name: Build Linux shell and run real FRB integration tests
+        working-directory: apps/studio_flutter
+        run: |
+          flutter build linux --debug
+          xvfb-run -a flutter test integration_test/simple_test.dart -d linux
+      - name: Build Rust WASM bridge and web bundle
+        working-directory: apps/studio_flutter
+        run: |
+          FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          PATH="$FLUTTER_ROOT/bin:$PATH" flutter_rust_bridge_codegen build-web
+          flutter build web --release --no-web-resources-cdn
+      - name: Build TypeScript tooling and run cross-origin-isolated web smoke
+        run: |
+          cd tools/devtools
+          npm ci --ignore-scripts
+          npm run build
+          cd "$GITHUB_WORKSPACE"
+          node tools/devtools/dist/web-runtime-smoke.js apps/studio_flutter/build/web 8877
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-linux-web-evidence
+          path: |
+            apps/studio_flutter/build/web/index.html
+            apps/studio_flutter/build/web/main.dart.js
+            apps/studio_flutter/build/web/pkg/pocketforge_core.js
+            apps/studio_flutter/build/web/pkg/pocketforge_core_bg.wasm
+          if-no-files-found: error
+
+  flutter-android-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Flutter shell integration tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: |
+            cd apps/studio_flutter
+            flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-android-smoke-evidence
+          path: apps/studio_flutter/flutter-android-integration.log
+          if-no-files-found: error
+
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Analyze, test and compile Windows shell
+        working-directory: apps/studio_flutter
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --debug
+      - name: Run Windows FRB integration smoke
+        working-directory: apps/studio_flutter
+        shell: pwsh
+        run: |
+          flutter test integration_test/simple_test.dart -d windows 2>&1 | Tee-Object flutter-windows-integration.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-windows-build-evidence
+          path: |
+            apps/studio_flutter/build/windows/x64/runner/Debug/
+            apps/studio_flutter/flutter-windows-integration.log
+          if-no-files-found: error
+
   encrypted-storage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -119,6 +319,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -158,6 +361,8 @@ jobs:
           # download — never assumed identical to what the pipeline wrote.
           if [ -f downloaded-benchmark-artifact/benchmark-results.csv ]; then
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results.csv "$HEAD_SHA"
+            (cd tools/devtools && npm ci --ignore-scripts && npm run build)
+            node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact "$HEAD_SHA"
           else
             echo "benchmark artifact missing after download — publication failure"
             exit 1
@@ -223,6 +428,8 @@ jobs:
         run: |
           if [ -f downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv ]; then
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv "$HEAD_SHA"
+            (cd tools/devtools && npm ci --ignore-scripts && npm run build)
+            node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact-constrained "$HEAD_SHA"
           else
             echo "constrained benchmark artifact missing after download — publication failure"
             exit 1

@@ -1,0 +1,148 @@
+{
+  "baselineName": "accepted-android-phase41",
+  "defaultGuardrail": "No more than 10% median regression or 20% worst-repetition regression unless a stricter metric-specific threshold is recorded here.",
+  "limitations": [
+    "startup and post-launch memory are emulator measurements, not physical-device evidence",
+    "debug APK size is a development baseline; signed release size requires a keystore and separate baseline",
+    "single-run workflow measurements use the 10% registered metric threshold rather than a median-of-many claim",
+    "startup timing is host/emulator-state sensitive; comparisons require matched controlled emulator conditions, and artifact identity evidence must be reported alongside timing results"
+  ],
+  "schemaVersion": 1,
+  "source": {
+    "benchmarkArtifact": "benchmark-results from exact-head CI",
+    "ciRunId": "53070922167",
+    "localDevice": "genaitest emulator, Android API 35, x86_64, Linux host",
+    "localMeasurementDateUtc": "2027-01-01T02:14:00Z",
+    "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+    "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813"
+  },
+  "startup": {
+    "baseline": {
+      "coldStartTotalMsMedian": 3136,
+      "coldStartTotalMsWorst": 3457,
+      "debugApkBytes": 80798806,
+      "debugApkSha256": "032c14f26d8773742ea3f0d5372a4db846d64265a6eea4e6985262a7226dbbca",
+      "postLaunchTotalPssKib": 135780
+    },
+    "method": "five force-stop cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
+    "thresholds": {
+      "coldStartTotalMsMedianMax": 3449,
+      "coldStartTotalMsWorstMax": 4148,
+      "debugApkBytesMax": 88878686,
+      "postLaunchTotalPssKibMax": 149358
+    }
+  },
+  "workflows": [
+    {
+      "baseline": {
+        "backupBytes": 6834,
+        "durationMs": 1201,
+        "peakManagedHeapIncreaseBytes": 1232944,
+        "peakRssIncreaseBytes": 1044480
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 1001,
+      "scenario": "streaming-export-1001",
+      "thresholds": {
+        "durationMsMax": 1321,
+        "peakManagedHeapIncreaseBytesMax": 1356238,
+        "peakRssIncreaseBytesMax": 1148928
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 56640,
+        "durationMs": 738,
+        "peakManagedHeapIncreaseBytes": 1978416,
+        "peakRssIncreaseBytes": 3047424
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 10000,
+      "scenario": "streaming-export-10000",
+      "thresholds": {
+        "durationMsMax": 811,
+        "peakManagedHeapIncreaseBytesMax": 2176257,
+        "peakRssIncreaseBytesMax": 3352166
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 551438,
+        "durationMs": 1443,
+        "peakManagedHeapIncreaseBytes": 4083760,
+        "peakRssIncreaseBytes": 3698688
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 100001,
+      "scenario": "streaming-export-100001",
+      "thresholds": {
+        "durationMsMax": 1587,
+        "peakManagedHeapIncreaseBytesMax": 4492136,
+        "peakRssIncreaseBytesMax": 4068556
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 34583,
+        "exportMs": 625,
+        "restoreMs": 1193
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 1000,
+      "scenario": "backup-restore-1k-records",
+      "thresholds": {
+        "exportMsMax": 687,
+        "restoreMsMax": 1312
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 579201,
+        "exportMs": 1431,
+        "restoreMs": 2473
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 100001,
+      "scenario": "backup-restore-100k-records",
+      "thresholds": {
+        "exportMsMax": 1574,
+        "restoreMsMax": 2720
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 84398,
+        "exportMs": 706,
+        "restoreMs": 1292
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 10000,
+      "scenario": "backup-restore-10k-records",
+      "thresholds": {
+        "exportMsMax": 776,
+        "restoreMsMax": 1421
+      }
+    },
+    {
+      "baseline": {
+        "backupBytes": 34543,
+        "exportMs": 616,
+        "restoreMs": 1174
+      },
+      "environment": "standard",
+      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "rowCount": 1000,
+      "scenario": "backup-restore-interrupted-restoration-retry",
+      "thresholds": {
+        "exportMsMax": 677,
+        "restoreMsMax": 1291
+      }
+    }
+  ]
+}
