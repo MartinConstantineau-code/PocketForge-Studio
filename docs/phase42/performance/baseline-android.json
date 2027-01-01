@@ -57,7 +57,7 @@
     "controlledThresholdRegistration": {
       "ciRunId": "53173683336",
       "method": "baseline-only registration: medians capped at 110% of accepted-baseline medians and worst repetitions capped at 120% of accepted-baseline worst repetitions; streaming occupancy/retention uses pre-existing absolute hard bounds because GC/RSS noise is environmental; duration and native-heap medians/worsts use 110%/120% of the accepted baseline, with absolute dispersion variance limits; no candidate measurements were inputs",
-      "registeredAtUtc": "2027-01-01T18:18:05.560572Z"
+      "registeredAtUtc": "2027-01-01T18:35:00.051145Z"
     }
   },
   "startup": {
@@ -77,10 +77,14 @@
     },
     "method": "one post-install priming launch, then five force-stop process-cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
     "thresholds": {
-      "coldStartTotalMsMedianMax": 2389,
-      "coldStartTotalMsWorstMax": 2669,
       "debugApkBytesMax": 88878687,
       "postLaunchTotalPssKibMax": 142567
+    },
+    "regressionGuardrails": {
+      "coldStartTotalMsMedianMaxRatioToSameJobBaseline": 1.1,
+      "coldStartTotalMsWorstMaxRatioToSameJobBaseline": 1.2,
+      "postLaunchTotalPssKibMaxRatioToSameJobBaseline": 1.1,
+      "debugApkBytesMaxRatioToSameJobBaseline": 1.1
     }
   },
   "workflows": [

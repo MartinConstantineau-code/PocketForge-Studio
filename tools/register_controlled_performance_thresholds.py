@@ -240,11 +240,19 @@ def update_startup(config: dict, startup_path: Path) -> None:
     if not isinstance(baseline["debugApkSha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", baseline["debugApkSha256"]):
         fail("startup APK digest missing or malformed")
     config["startup"]["baseline"] = baseline
+    # Startup wall-clock time varies with shared CI host speed even when the emulator
+    # class is fixed. Absolute timing values are therefore reference measurements, while
+    # acceptance applies the pre-registered ratios to the same-job accepted baseline.
+    # Package size and post-launch PSS remain absolute pre-registered ceilings.
     config["startup"]["thresholds"] = {
-        "coldStartTotalMsMedianMax": math.ceil(baseline["coldStartTotalMsMedian"] * 1.10),
-        "coldStartTotalMsWorstMax": math.ceil(baseline["coldStartTotalMsWorst"] * 1.20),
         "debugApkBytesMax": math.ceil(baseline["debugApkBytes"] * 1.10),
         "postLaunchTotalPssKibMax": math.ceil(baseline["postLaunchTotalPssKib"] * 1.10),
+    }
+    config["startup"]["regressionGuardrails"] = {
+        "coldStartTotalMsMedianMaxRatioToSameJobBaseline": 1.10,
+        "coldStartTotalMsWorstMaxRatioToSameJobBaseline": 1.20,
+        "postLaunchTotalPssKibMaxRatioToSameJobBaseline": 1.10,
+        "debugApkBytesMaxRatioToSameJobBaseline": 1.10,
     }
 
 

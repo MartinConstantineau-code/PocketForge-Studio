@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Emit a machine-readable same-job comparison of accepted-baseline and candidate startup evidence."""
 import json
+import math
 import re
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE_CONFIG = ROOT / "docs/phase42/performance/baseline-android.json"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 METRICS = (
     "coldStartTotalMsMedian",
@@ -66,6 +69,35 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
     print(f"wrote startup baseline/candidate comparison to {out}")
+
+    try:
+        config = json.loads(BASELINE_CONFIG.read_text())
+        guardrails = config["startup"]["regressionGuardrails"]
+    except Exception as exc:
+        print(f"startup regression guardrails missing or unreadable: {exc}", file=sys.stderr)
+        return 1
+    failures = []
+    for metric, limit in guardrails.items():
+        if not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit <= 0:
+            failures.append(f"startup guardrail {metric} is malformed")
+            continue
+        base_metric = metric.removesuffix("MaxRatioToSameJobBaseline")
+        if base_metric not in comparisons:
+            failures.append(f"startup guardrail {metric} does not name a measured metric")
+            continue
+        baseline_value = comparisons[base_metric]["baseline"]
+        ratio = comparisons[base_metric]["ratio"]
+        if baseline_value == 0 or ratio is None or not math.isfinite(ratio):
+            failures.append(f"startup metric {base_metric} lacks a finite same-job comparison ratio")
+        elif ratio > float(limit):
+            failures.append(
+                f"startup {base_metric} same-job ratio {ratio:.4f} exceeds pre-registered limit {limit}"
+            )
+    if failures:
+        for failure in failures:
+            print(f"- {failure}", file=sys.stderr)
+        return 1
+    print("startup candidate satisfies pre-registered same-job regression guardrails")
     return 0
 
 

@@ -62,7 +62,7 @@ def main():
     wrong_build = valid_measurement(); wrong_build["buildConfiguration"] = "release"; cases.append(("wrong build", wrong_build))
     missing_runs = valid_measurement(); missing_runs["startup"]["coldStartTotalMsRuns"] = [1]; cases.append(("missing repetitions", missing_runs))
     nonfinite = valid_measurement(); nonfinite["startup"]["coldStartTotalMsMedian"] = float("nan"); cases.append(("nonfinite metric", nonfinite))
-    regressed = valid_measurement(); regressed["startup"]["coldStartTotalMsMedian"] = 999999; cases.append(("threshold regression", regressed))
+    regressed = valid_measurement(); regressed["startup"]["postLaunchTotalPssKib"] = 999999; cases.append(("absolute memory/package threshold regression", regressed))
     bad_digest = valid_measurement(); bad_digest["startup"]["debugApkSha256"] = "not-a-sha"; cases.append(("malformed artifact digest", bad_digest))
     missing_metric = valid_measurement(); del missing_metric["startup"]["postLaunchTotalPssKib"]; cases.append(("missing metric", missing_metric))
     mismatched_median = valid_measurement(); mismatched_median["startup"]["coldStartTotalMsMedian"] = 2; cases.append(("mismatched median", mismatched_median))

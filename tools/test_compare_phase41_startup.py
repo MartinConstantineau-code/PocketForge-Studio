@@ -55,4 +55,22 @@ with tempfile.TemporaryDirectory() as td:
     if result.returncode == 0 or "api metadata diverges" not in result.stderr:
         raise SystemExit("mixed startup environment metadata accepted")
     print("rejected: mixed startup environment metadata")
+
+    (root / "baseline.json").write_text(json.dumps(payload(BASELINE_REV, median=100)))
+    (root / "candidate.json").write_text(json.dumps(payload(CANDIDATE_REV, median=111)))
+    result = invoke(root)
+    if result.returncode == 0 or "coldStartTotalMsMedian same-job ratio" not in result.stderr:
+        raise SystemExit(f"same-job median startup regression accepted: {result.stderr}")
+    print("rejected: same-job median startup regression")
+
+    baseline = payload(BASELINE_REV, median=100)
+    baseline["startup"]["coldStartTotalMsWorst"] = 110
+    candidate = payload(CANDIDATE_REV, median=109)
+    candidate["startup"]["coldStartTotalMsWorst"] = 140
+    (root / "baseline.json").write_text(json.dumps(baseline))
+    (root / "candidate.json").write_text(json.dumps(candidate))
+    result = invoke(root)
+    if result.returncode == 0 or "coldStartTotalMsWorst same-job ratio" not in result.stderr:
+        raise SystemExit(f"same-job worst startup regression accepted: {result.stderr}")
+    print("rejected: same-job worst startup regression")
 print("startup comparison controls passed")
