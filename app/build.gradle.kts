@@ -119,3 +119,10 @@ dependencies {
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
+// Some unit tests intentionally export generated fixtures when FORGE_FIXTURE_DIR is set.
+// Those filesystem side effects are outside the declared test outputs, so cached or
+// up-to-date test execution can incorrectly omit required fixture generation.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    outputs.cacheIf { false }
+    outputs.upToDateWhen { false }
+}
