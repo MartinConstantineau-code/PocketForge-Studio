@@ -40,7 +40,8 @@ Local corrective-pass evidence before the final push:
 - SBOM generation: passed with 656 locked components after adding the Flutter Android lockfile and new Rust dependency coverage.
 - TypeScript evidence tooling: compiled successfully and recognizes explicit `evidenceRevision` keys.
 - Generated bindings: regenerated locally with pinned FRB 2.13.0/Pigeon inputs; CI fails on unexpected regeneration diffs.
-- Production validation: final exact-head CI must confirm `assembleDebug`, unit tests, lint and all instrumentation suites. Local production validation results are recorded in session evidence but are not a substitute for final exact-head CI.
+- Production validation: `assembleDebug`, unit tests, lint, release assembly and release-DEX bridge verification passed locally after the KDF correction. The 38-test `Phase41EndToEndInstrumentedTest` class passed locally, including backup memory, recovery, concurrency, corruption and compatibility coverage. Final exact-head CI must still confirm all instrumentation suites.
+- Corrected memory evidence example from the local full instrumented class: streaming 1,001-row median RSS increase was 200,704 bytes with worst repetition 700,416 bytes (thresholds 1,148,928/1,253,376); streaming 100,001-row median RSS increase was 2,387,968 bytes with worst repetition 2,834,432 bytes (thresholds 4,068,556/4,438,426). The local full-class duration evidence was host-load-affected and is not used as final acceptance evidence.
 
 Final evidence must be the exact-head CI run linked in the pull request after push. Local evidence is not a substitute for exact-SHA CI evidence. The final commit SHA cannot be embedded inside this same commit and is therefore recorded externally in the PR evidence.
 
@@ -70,13 +71,14 @@ Backup/restore workflow baselines are machine-registered in `docs/phase42/perfor
 9. The production WebView bridge no longer exposes the test-only method, but the inert release `MutationTestCheckpoints` compatibility shim still exists in release bytecode as a fail-safe.
 10. Reproducibility is proven only for selected artifacts in the same environment. Signed release APKs and all Flutter platform artifacts are not yet cross-machine bit-for-bit reproducibility claims.
 11. Gradle lockfiles pin versions without artifact digests; Flutter engine runtime artifacts require a future provenance strategy because legitimate ABI filtering prevents global runtime locking.
-12. Go is absent. Any future introduction requires a separate written justification.
+12. Bouncy Castle is a broad cryptographic dependency introduced for allocation-stable PBKDF2. It is version-locked and not registered as a global provider, but vulnerability/license tooling and optional future minimization remain open.
+13. Go is absent. Any future introduction requires a separate written justification.
 
 ## Rollback procedures
 
 ### Whole 4.2A rollback
 
-Revert the Phase 4.2A pull request branch. Production application behavior is isolated to WebView test-hook restructuring; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`.
+Revert the Phase 4.2A pull request branch. Production-affecting changes are the WebView test-hook restructuring and the backup PBKDF2 implementation correction; other foundations are additive under `apps/`, `core/`, `docs/phase42/`, `research/s0/` and `tools/`. Backup containers remain compatible across the KDF implementation correction, so revert does not strand user backups.
 
 ### Test-hook rollback
 
@@ -85,6 +87,10 @@ If the instrumentation-only bridge subclass regresses process-death testing, res
 ### Dependency-lock rollback
 
 If dependency locking blocks an urgent security update, update dependencies and regenerate the affected lockfiles in the same reviewed change. Do not disable locking silently.
+
+### Backup KDF rollback
+
+If the Bouncy Castle PKCS5S2 dependency must be removed, revert to the platform PBKDF2 provider only together with a separate correction for the measured memory regression. Compatibility fixtures must continue passing. Because both implementations use standard PBKDF2-HMAC-SHA256 with UTF-8 password encoding, user backup compatibility is preserved in either direction; reverting without another memory correction would reintroduce the performance failure.
 
 ### CI rollback
 

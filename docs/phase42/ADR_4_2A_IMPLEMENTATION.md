@@ -14,8 +14,8 @@ This file maps the approved Revision 3.0 ADR baseline to the limited foundations
 | ADR-042-008 Agent permissions/privacy | S0 threat model plus Linux disposable containment harness; no expanded agent capability exposed. Process-count containment and Android sandboxing remain explicit residual risks. |
 | ADR-042-009 Mobile toolchain/distribution | Platform matrix records current limits; no compilation/signing/install claim. |
 | ADR-042-010 Offline reference app | Not started; B-series remains outside scope. |
-| ADR-042-011 Cryptographic agility | No cryptography changed or newly claimed. |
-| ADR-042-012 Benchmark and performance acceptance | Accepted Android baseline and numerical thresholds preserved; startup and workflow measurements integrated into exact-head CI with strict evidence validation and negative-control tests. Emulator variance documented; physical-device validation remains deferred. |
+| ADR-042-011 Cryptographic agility | No new cryptographic algorithm or capability claimed. The existing standard PBKDF2-HMAC-SHA256 backup KDF implementation was replaced with Bouncy Castle's allocation-stable PKCS5S2 implementation to correct measured memory churn; ASCII/Unicode compatibility fixtures are mandatory. Broader algorithm agility/PQC readiness remains deferred. |
+| ADR-042-012 Benchmark and performance acceptance | Accepted Android baseline and numerical median thresholds preserved; startup and workflow measurements integrated into exact-head CI with strict evidence validation, five-repetition memory evidence, worst-repetition gates and negative-control tests. Emulator variance documented; physical-device validation remains deferred. |
 | ADR-042-013 Platform rollout | Initial honest host/target capability matrix implemented; H-series validation deferred. |
 | ADR-042-014 Optional Go and additional runtimes | Go absent; architecture checker requires written justification before introduction. |
 | ADR-042-015 Localization, accessibility and simplicity | Existing production en/fr localization/accessibility preserved; shell carries bilingual experimental labeling and semantic text. |

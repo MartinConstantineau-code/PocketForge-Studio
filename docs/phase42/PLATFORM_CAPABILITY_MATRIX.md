@@ -6,7 +6,7 @@ Legend: **Verified** means executed evidence exists for the implemented probe; *
 
 | Platform | 4.2A status | Evidence / limitation |
 |---|---|---|
-| Android | Preserved production + experimental shell verified | production Compose app unchanged; Flutter shell integration runs on API 35 emulator |
+| Android | Preserved production + experimental shell verified | production Compose UI preserved; backup KDF implementation corrected without format/behavior change; Flutter shell integration runs on API 35 emulator |
 | Linux | Experimental shell verified | Flutter Linux integration tests execute real FRB calls |
 | Windows | Experimental shell runtime smoke in CI | Windows integration test is required; no production Windows support claim |
 | Web | Experimental runtime smoke | cross-origin-isolated browser smoke validates real rendered Rust/WASM proof; browser persistence/support not accepted |

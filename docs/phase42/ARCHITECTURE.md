@@ -4,7 +4,7 @@
 flowchart LR
   subgraph Production[Production Android application - unchanged authority]
     Compose[Kotlin Compose UI]
-    KPersist[Kotlin SQLCipher persistence\nbackup / restore / recovery]
+    KPersist[Kotlin SQLCipher persistence\nbackup / restore / recovery\nBouncy Castle PKCS5S2 KDF]
     WebView[Encapsulated generated-app WebView\ntest-only bridge method absent in release]
     Compose --> KPersist
     Compose --> WebView
