@@ -141,6 +141,7 @@ jobs:
           python3 tools/test_backup_kdf_hardening.py
           python3 tools/test_phase41_baseline_artifact_negative.py
           python3 tools/test_compare_phase41_candidate_benchmarks.py
+          python3 tools/test_compare_phase41_startup.py
           python3 tools/test_measurement_overlay_integrity.py
       - name: Verify assembled release security boundaries
         run: |
@@ -296,6 +297,7 @@ jobs:
             bash tools/revalidate_phase41_startup.sh
             ./gradlew :app:assembleDebug --no-daemon
             python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json
+            python3 tools/compare_phase41_startup.py build/phase41-baseline-performance.json build/phase42-performance-current.json build/phase41-startup-comparison.json
             python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"
             cd apps/studio_flutter
             flutter pub get
@@ -311,6 +313,7 @@ jobs:
             apps/studio_flutter/flutter-android-integration.log
             build/phase42-performance-current.json
             build/phase41-baseline-performance.json
+            build/phase41-startup-comparison.json
           if-no-files-found: error
 
   windows-build:

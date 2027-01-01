@@ -82,7 +82,19 @@ def main() -> int:
         print("baseline/candidate controlled environment metadata diverges", file=sys.stderr)
         return 1
     environment = next(iter(base_env))[4]
-    comparisons = {"schemaVersion": 1, "environment": environment, "memory": {}, "workflows": {}}
+    baseline_revisions = {row.get("revision", "") for row in baseline_workflows.values()} | {row.get("revision", "") for row in baseline_memory.values()}
+    candidate_revisions = {row.get("revision", "") for row in candidate_workflows.values()} | {row.get("revision", "") for row in candidate_memory.values()}
+    if len(baseline_revisions) != 1 or len(candidate_revisions) != 1:
+        print("baseline or candidate artifacts contain mixed revisions", file=sys.stderr)
+        return 1
+    comparisons = {
+        "schemaVersion": 1,
+        "environment": environment,
+        "baselineRevision": next(iter(baseline_revisions)),
+        "candidateRevision": next(iter(candidate_revisions)),
+        "memory": {},
+        "workflows": {},
+    }
     for key in sorted(baseline_memory):
         if key[0] != "streaming-export":
             continue

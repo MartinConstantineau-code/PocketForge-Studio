@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Positive/negative controls for same-job startup comparison evidence."""
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "tools/compare_phase41_startup.py"
+BASELINE_REV = "4" * 40
+CANDIDATE_REV = "5" * 40
+
+
+def payload(revision, median=100, api="35"):
+    return {
+        "measurementSchema": "pocketforge.android.performance/v2",
+        "revision": revision,
+        "repetitions": 5,
+        "device": "Android SDK built for x86_64",
+        "deviceClass": "android-emulator-api35-x86_64",
+        "api": api,
+        "abi": "x86_64",
+        "buildConfiguration": "debug",
+        "startup": {
+            "coldStartTotalMsMedian": median,
+            "coldStartTotalMsWorst": median + 10,
+            "coldStartTotalMsRuns": [median] * 5,
+            "postLaunchTotalPssKib": 1000,
+            "debugApkBytes": 2000,
+        },
+    }
+
+
+def invoke(directory):
+    return subprocess.run(
+        ["python3", str(SCRIPT), str(directory / "baseline.json"), str(directory / "candidate.json"), str(directory / "comparison.json")],
+        cwd=ROOT, text=True, capture_output=True,
+    )
+
+
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td)
+    (root / "baseline.json").write_text(json.dumps(payload(BASELINE_REV)))
+    (root / "candidate.json").write_text(json.dumps(payload(CANDIDATE_REV, median=90)))
+    result = invoke(root)
+    if result.returncode != 0 or not (root / "comparison.json").is_file():
+        raise SystemExit(f"valid startup comparison rejected: {result.stderr}")
+    comparison = json.loads((root / "comparison.json").read_text())
+    if comparison["baselineRevision"] != BASELINE_REV or comparison["candidateRevision"] != CANDIDATE_REV:
+        raise SystemExit("startup comparison is not revision-bound")
+    print("accepted valid: revision-bound startup comparison")
+
+    (root / "candidate.json").write_text(json.dumps(payload(CANDIDATE_REV, median=90, api="34")))
+    result = invoke(root)
+    if result.returncode == 0 or "api metadata diverges" not in result.stderr:
+        raise SystemExit("mixed startup environment metadata accepted")
+    print("rejected: mixed startup environment metadata")
+print("startup comparison controls passed")

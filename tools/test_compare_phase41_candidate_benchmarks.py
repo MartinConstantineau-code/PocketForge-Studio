@@ -37,4 +37,13 @@ with tempfile.TemporaryDirectory() as td:
     if result.returncode == 0:
         raise AssertionError("mixed baseline/candidate environment metadata accepted")
     print("rejected: mixed baseline/candidate environment metadata")
+
+    rows = list(csv.DictReader(cm.open()))
+    rows[0]["api"] = "35"
+    rows[0]["revision"] = "d" * 40
+    full.rewrite_memory(cm, rows)
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode == 0:
+        raise AssertionError("mixed candidate revisions accepted")
+    print("rejected: mixed candidate revision metadata")
 print("baseline/candidate comparison controls passed")
