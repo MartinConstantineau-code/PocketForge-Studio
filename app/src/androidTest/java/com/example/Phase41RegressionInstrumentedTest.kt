@@ -1777,6 +1777,54 @@ class Phase41EndToEndInstrumentedTest {
     }
 
     /**
+     * Round-11 P0-2: process termination mid-replacement — the survivor generation must
+     * be recoverable when the migration restarts: a complete, readable recovery generation
+     * survives the interruption in every case.
+     */
+    @Test
+    fun interruptedReplacementSurvivorGenerationRecovered() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_survivor.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        val survivor = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup.previous")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete(); survivor.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            createGenuinePlaintextDb(dbFile, "survivor-live")
+            // Simulate termination mid-replacement: backup already renamed to survivor,
+            // staged never activated — active backup absent, survivor present.
+            createGenuinePlaintextDb(survivor, "survivor-generation-content")
+            com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(context, ByteArray(32) { 1 }, dbName)
+            // At least one complete readable recovery generation must exist afterwards.
+            val recovery = when {
+                backup.isFile -> backup
+                survivor.isFile -> survivor
+                else -> null
+            }
+            assertNotNull("a complete recovery generation must survive every interruption", recovery)
+            // Survivor content or newly staged content — either way it must be readable plaintext.
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                recovery!!.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+            )
+            val ok = try {
+                db.rawQuery("SELECT COUNT(*) FROM seed_check", null).use { it.moveToFirst(); true }
+            } catch (e: Exception) { false }
+            db.close()
+            assertTrue("recovery generation must be complete and readable", ok)
+        } finally {
+            dbFile.delete(); backup.delete(); survivor.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
      * Round-11 P0-3: valid encrypted database WITHOUT provenance evidence — authority
      * is uncertain, and uncertain authority must NEVER authorize destruction even when
      * retention is long expired.
