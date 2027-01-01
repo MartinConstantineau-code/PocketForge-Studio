@@ -185,7 +185,11 @@ object MemoryProfiler {
         // requesting System.gc() is not evidence. Confirmation and sample counts are
         // recorded so validators can reject unsupported or unproven live-memory evidence.
         val gcSampler = if (periodicManagedGc) Thread {
-            var nextGcAt = System.currentTimeMillis() + 100
+            // Request an immediate confirmed live-memory sample as well as periodic samples.
+            // Very short operations must still produce positive evidence of the measurement
+            // method; silently returning zero requested samples would make the negative control
+            // unable to distinguish a working sampler from an unsupported one.
+            var nextGcAt = System.currentTimeMillis()
             while (running.get()) {
                 val now = System.currentTimeMillis()
                 if (now >= nextGcAt) {

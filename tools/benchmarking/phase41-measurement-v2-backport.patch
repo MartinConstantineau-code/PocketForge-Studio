@@ -571,7 +571,7 @@ index 3f4ccd9..dc15c05 100644
      fun backupMemoryNegativeControlDetectsBuffering() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
 diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
-index f07b492..d3bb5d4 100644
+index f07b492..78c9a13 100644
 --- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 +++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 @@ -5,15 +5,16 @@ package com.example.data.local
@@ -655,7 +655,7 @@ index f07b492..d3bb5d4 100644
      }
  
      /**
-@@ -113,25 +148,63 @@ object MemoryProfiler {
+@@ -113,25 +148,67 @@ object MemoryProfiler {
          val baselineNativeHeap = nativeHeapBytes()
          val baselineRss = rssBytes()
          val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
@@ -703,7 +703,11 @@ index f07b492..d3bb5d4 100644
 +        // requesting System.gc() is not evidence. Confirmation and sample counts are
 +        // recorded so validators can reject unsupported or unproven live-memory evidence.
 +        val gcSampler = if (periodicManagedGc) Thread {
-+            var nextGcAt = System.currentTimeMillis() + 100
++            // Request an immediate confirmed live-memory sample as well as periodic samples.
++            // Very short operations must still produce positive evidence of the measurement
++            // method; silently returning zero requested samples would make the negative control
++            // unable to distinguish a working sampler from an unsupported one.
++            var nextGcAt = System.currentTimeMillis()
 +            while (running.get()) {
 +                val now = System.currentTimeMillis()
 +                if (now >= nextGcAt) {
@@ -727,7 +731,7 @@ index f07b492..d3bb5d4 100644
          val result: T
          val duration: Long
          try {
-@@ -139,9 +212,11 @@ object MemoryProfiler {
+@@ -139,9 +216,11 @@ object MemoryProfiler {
              duration = System.currentTimeMillis() - start
          } finally {
              running.set(false)
@@ -741,7 +745,7 @@ index f07b492..d3bb5d4 100644
          return result to Measurement(
              baselineHeapBytes = baselineHeap,
              peakHeapBytes = peakHeap.get(),
-@@ -152,7 +227,13 @@ object MemoryProfiler {
+@@ -152,7 +231,13 @@ object MemoryProfiler {
              baselineNativeHeapBytes = baselineNativeHeap,
              peakNativeHeapBytes = peakNativeHeap.get(),
              postNativeHeapBytes = nativeHeapBytes(),
