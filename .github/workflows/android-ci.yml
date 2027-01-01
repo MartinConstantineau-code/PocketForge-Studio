@@ -299,12 +299,11 @@ jobs:
             python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json
             python3 tools/compare_phase41_startup.py build/phase41-baseline-performance.json build/phase42-performance-current.json build/phase41-startup-comparison.json
             python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"
-            cd apps/studio_flutter
-            flutter pub get
-            cd android
-            ./gradlew :app:testDebugUnitTest --no-daemon
-            cd ..
-            flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
+            # android-emulator-runner executes script lines as independent shell commands;
+            # keep each directory change scoped inside the command that needs it.
+            (cd apps/studio_flutter && flutter pub get)
+            (cd apps/studio_flutter/android && ./gradlew :app:testDebugUnitTest --no-daemon)
+            (cd apps/studio_flutter && flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
