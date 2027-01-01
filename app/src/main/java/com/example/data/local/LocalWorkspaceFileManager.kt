@@ -85,12 +85,23 @@ class LocalWorkspaceFileManager(private val context: Context) {
         }
     }
 
-    /** Byte-oriented counterpart of atomicWrite for binary content. */
+    /** Byte-oriented counterpart of atomicWrite for binary content — same durability contract. */
     private fun atomicWriteBytes(target: File, bytes: ByteArray) {
-        val tmp = File(target.parentFile, target.name + ".tmp-write")
-        tmp.outputStream().use { it.write(bytes) }
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(bytes)
+        writeFaultInjector?.invoke()
+        val parent = requireNotNull(target.parentFile)
+        parent.mkdirs()
+        val tmpRoot = File(context.noBackupFilesDir, "tmp").apply { mkdirs() }
+        val tmp = File.createTempFile("write-", ".part", tmpRoot)
+        try {
+            tmp.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            val committed = tmp.renameTo(target) || run {
+                runCatching { tmp.copyTo(target, overwrite = true); tmp.delete() }.isSuccess
+            }
+            if (!committed) throw java.io.IOException("Could not commit file")
+        } finally {
             tmp.delete()
         }
     }
