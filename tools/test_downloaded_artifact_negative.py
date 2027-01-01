@@ -82,6 +82,20 @@ def write_artifact(root, environment="standard"):
     memory_base = root / f"{stem}-memory"
     write_pair(bench_base, collector.EXPECTED_HEADER.split(","), bench_rows, environment)
     write_pair(memory_base, collector.EXPECTED_MEMORY_HEADER.split(","), memory_rows, environment)
+    driver = {
+        "schemaVersion": 1,
+        "driverMetadataSchema": "pocketforge.android-driver-environment/v1",
+        "revision": REV,
+        "environment": environment,
+        "device": DEVICE,
+        "api": "35",
+        "abi": "x86_64",
+        "heapLimitMb": 192,
+        "ramTotalMb": 1536 if environment == "constrained" else 2048,
+        "captureChannel": "host-adb",
+    }
+    driver_name = "benchmark-constrained-driver-environment.json" if environment == "constrained" else "benchmark-driver-environment.json"
+    (root / driver_name).write_text(json.dumps(driver, indent=2) + "\n")
     return bench_base.with_suffix(".csv"), memory_base.with_suffix(".csv")
 
 
@@ -155,6 +169,21 @@ def main():
         rows[0]["peak_managed_heap_increase_bytes_run_3"] = "99999999"
         rewrite_memory(memory, rows)
         expect(bench, memory, False, "hard per-run streaming peak violation")
+
+        # Restore valid memory evidence, then prove host-independent driver metadata is mandatory
+        # and cross-checked rather than decorative.
+        rows = [dict(r) for r in rows]
+        rows[0]["peak_managed_heap_increase_bytes_run_3"] = "100"
+        rewrite_memory(memory, rows)
+        driver_path = root / "benchmark-driver-environment.json"
+        original_driver = driver_path.read_text()
+        driver_path.unlink()
+        expect(bench, memory, False, "missing independent host driver metadata")
+        driver_path.write_text(original_driver)
+        driver = json.loads(original_driver)
+        driver["heapLimitMb"] = 256
+        driver_path.write_text(json.dumps(driver, indent=2) + "\n")
+        expect(bench, memory, False, "host driver/in-process heap divergence")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

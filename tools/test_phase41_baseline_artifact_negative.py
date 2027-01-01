@@ -36,6 +36,19 @@ def write_artifact(root, environment="standard"):
     memory_base = root / f"{stem}-memory"
     fixtures.write_pair(bench_base, collector.EXPECTED_HEADER.split(","), bench_rows, environment)
     fixtures.write_pair(memory_base, collector.EXPECTED_MEMORY_HEADER.split(","), memory_rows, environment)
+    driver = {
+        "schemaVersion": 1,
+        "driverMetadataSchema": "pocketforge.android-driver-environment/v1",
+        "revision": REV,
+        "environment": environment,
+        "device": fixtures.DEVICE,
+        "api": "35",
+        "abi": "x86_64",
+        "heapLimitMb": 192,
+        "ramTotalMb": 1536 if environment == "constrained" else 2048,
+        "captureChannel": "host-adb",
+    }
+    (root / f"phase41-baseline-{environment}-driver-environment.json").write_text(json.dumps(driver, indent=2) + "\n")
     return bench_base.with_suffix(".csv"), memory_base.with_suffix(".csv")
 
 

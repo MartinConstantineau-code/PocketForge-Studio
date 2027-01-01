@@ -52,6 +52,9 @@ set -e
 
 cd "$ROOT"
 COLLECT_RC=0
+# Host adb records the device/API/ABI/RAM/heap configuration independently of the
+# application process before measurement evidence is interpreted.
+python3 tools/write_android_driver_environment.py   "phase41-baseline-$ENVIRONMENT-driver-environment.json"   "$BASELINE_SHA"   "$ENVIRONMENT" || COLLECT_RC=1
 EXPECTED_REVISION="$BASELINE_SHA" python3 tools/collect_benchmark_evidence.py "$OUT_CSV" "$ENVIRONMENT" || COLLECT_RC=$?
 if [ -f "$OUT_CSV" ]; then
   EXPECTED_REVISION="$BASELINE_SHA" EXPECTED_ENVIRONMENT="$ENVIRONMENT" bash tools/validate_benchmark_csv.sh "$OUT_CSV" 2 || COLLECT_RC=1

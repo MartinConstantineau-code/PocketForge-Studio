@@ -36,6 +36,8 @@ def main() -> int:
     revision = sys.argv[2] if len(sys.argv) > 2 else "4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
     memory_path = sys.argv[3] if len(sys.argv) > 3 else path.rsplit(".csv", 1)[0] + "-memory.csv"
     expected_environment = "constrained" if "constrained" in os.path.basename(path) else "standard"
+    default_driver_name = f"phase41-baseline-{expected_environment}-driver-environment.json"
+    driver_path = sys.argv[4] if len(sys.argv) > 4 else os.path.join(os.path.dirname(path), default_driver_name)
     failures = []
     try:
         with open(path, newline="") as handle:
@@ -71,6 +73,7 @@ def main() -> int:
     memory_metadata = common.validate_memory(memory_path, revision, failures, expected_environment) or set()
     if benchmark_metadata and memory_metadata and next(iter(benchmark_metadata)) != next(iter(memory_metadata)):
         failures.append("baseline benchmark/memory driver environment metadata divergence")
+    common.validate_driver_environment(driver_path, revision, expected_environment, rows, memory_path, failures)
     if failures:
         print("PHASE41-BASELINE ARTIFACT VALIDATION FAILURE:", file=sys.stderr)
         for failure in failures:

@@ -15,6 +15,11 @@ set -e
 
 COLLECT_RC=0
 export EXPECTED_REVISION="${EXPECTED_REVISION:-${HEAD_SHA:-${GITHUB_SHA:-}}}"
+DRIVER_JSON="benchmark-driver-environment.json"
+if [ "$ENVIRONMENT" = "constrained" ]; then
+  DRIVER_JSON="benchmark-constrained-driver-environment.json"
+fi
+python3 tools/write_android_driver_environment.py "$DRIVER_JSON" "$EXPECTED_REVISION" "$ENVIRONMENT" || COLLECT_RC=1
 python3 tools/collect_benchmark_evidence.py "$OUT_CSV" "$ENVIRONMENT" || COLLECT_RC=$?
 if [ -f "$OUT_CSV" ]; then
 EXPECTED_REVISION="$EXPECTED_REVISION" EXPECTED_ENVIRONMENT="$ENVIRONMENT" bash tools/validate_benchmark_csv.sh "$OUT_CSV" "$MIN_SCENARIOS" || COLLECT_RC=1

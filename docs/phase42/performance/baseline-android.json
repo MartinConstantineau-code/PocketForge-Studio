@@ -11,14 +11,6 @@
   "measurementContract": {
     "buildConfiguration": "debug",
     "deviceClass": "android-emulator-api35-x86_64",
-    "emulatorConfiguration": {
-      "cpuCores": 4,
-      "densityDpi": 240,
-      "note": "configuration inferred from the genaitest emulator used for the accepted baseline; CI must match it because startup timing is environment-sensitive",
-      "ram": "512M",
-      "screen": "480x800",
-      "systemImage": "google_apis"
-    },
     "measurementSchema": "pocketforge.android.performance/v2",
     "requiredRepetitions": 5,
     "schemaVersion": 2,
@@ -26,7 +18,33 @@
     "workflowMemoryRepetitions": 5,
     "workflowMemoryWorstGuardrailPercent": 120,
     "protocol": "pocketforge-memory/v2",
-    "varianceGuardrail": "No repetition may exceed the registered worst threshold; worst-to-median spread is bounded at 120% for positive-valued duration/peak metrics. Near-zero or signed retention uses absolute hard streaming bounds."
+    "varianceGuardrail": "No repetition may exceed the registered worst threshold; worst-to-median spread is bounded at 120% for positive-valued duration/peak metrics. Near-zero or signed retention uses absolute hard streaming bounds.",
+    "startupEmulatorConfiguration": {
+      "cpuCores": 4,
+      "densityDpi": 240,
+      "note": "configuration inferred from the genaitest emulator used for the accepted baseline; CI must match it because startup timing is environment-sensitive",
+      "ram": "512M",
+      "screen": "480x800",
+      "systemImage": "google_apis"
+    },
+    "standardWorkflowEnvironment": {
+      "api": "35",
+      "abi": "x86_64",
+      "device": "Android SDK built for x86_64",
+      "hostVisibleRamRangeMb": "1800-4096",
+      "heapLimitMbRange": "128-512",
+      "note": "standard encrypted-storage workflow emulator configuration; exact baseline/candidate pair executes in the same job",
+      "requestedRam": "2048M"
+    },
+    "constrainedWorkflowEnvironment": {
+      "api": "35",
+      "abi": "x86_64",
+      "device": "Android SDK built for x86_64",
+      "requestedRam": "1536M",
+      "acceptedHostVisibleRamRangeMb": "1400-1700",
+      "heapLimitMbRange": "128-512",
+      "note": "separate constrained workflow environment; numerical thresholds must be independently registered"
+    }
   },
   "schemaVersion": 2,
   "source": {

@@ -142,6 +142,74 @@ def validate_environment_metadata(rows, failures, label, expected_environment):
     return tuples
 
 
+def validate_driver_environment(driver_path, revision, expected_environment, benchmark_rows, memory_path, failures):
+    """Cross-check in-process metadata against host-adb metadata recorded independently."""
+    if not os.path.isfile(driver_path):
+        failures.append("independently recorded host Android driver metadata missing")
+        return
+    try:
+        with open(driver_path) as handle:
+            driver = json.load(handle)
+    except Exception as exc:
+        failures.append(f"independent Android driver metadata unparsable: {exc}")
+        return
+    if driver.get("driverMetadataSchema") != "pocketforge.android-driver-environment/v1":
+        failures.append("unsupported independent Android driver metadata schema")
+        return
+    if revision and driver.get("revision") != revision:
+        failures.append("independent Android driver metadata revision mismatch")
+        return
+    if driver.get("environment") != expected_environment:
+        failures.append("independent Android driver metadata environment mismatch")
+        return
+    if driver.get("captureChannel") != "host-adb":
+        failures.append("independent Android driver metadata was not captured through host adb")
+        return
+    if driver.get("device") != EXPECTED_DEVICE:
+        failures.append(f"independent driver device mismatch: {driver.get('device')!r}")
+        return
+    if str(driver.get("api")) != "35" or "x86_64" not in str(driver.get("abi")):
+        failures.append("independent driver API/ABI metadata outside the controlled environment")
+        return
+    if not finite_number(driver.get("heapLimitMb")) or not 128 <= float(driver.get("heapLimitMb", 0)) <= 512:
+        failures.append("independent driver heap metadata implausible")
+        return
+    if not finite_number(driver.get("ramTotalMb")):
+        failures.append("independent driver RAM metadata malformed")
+        return
+    ram = float(driver.get("ramTotalMb", 0))
+    if expected_environment == "constrained":
+        ram_valid = 1400 <= ram <= 1700
+    else:
+        ram_valid = 1800 <= ram <= 4096
+    if not ram_valid:
+        failures.append(f"independent driver RAM metadata outside controlled {expected_environment} range: {ram}")
+        return
+
+    if benchmark_rows:
+        row = benchmark_rows[0]
+        for driver_key, row_key in (("device", "device"), ("api", "api"), ("abi", "abi"), ("heapLimitMb", "heap_limit_mb")):
+            if str(driver.get(driver_key)) != str(row.get(row_key)):
+                failures.append(f"benchmark/driver {row_key} divergence: {row.get(row_key)!r} != host {driver.get(driver_key)!r}")
+    try:
+        with open(memory_path, newline="") as handle:
+            memory_rows = list(csv.DictReader(handle))
+    except Exception:
+        memory_rows = []
+    if memory_rows:
+        row = memory_rows[0]
+        for driver_key, row_key in (("device", "device"), ("api", "api"), ("abi", "abi"), ("heapLimitMb", "heap_limit_mb")):
+            if str(driver.get(driver_key)) != str(row.get(row_key)):
+                failures.append(f"memory/driver {row_key} divergence: {row.get(row_key)!r} != host {driver.get(driver_key)!r}")
+        try:
+            if abs(float(row.get("ram_total_mb", "-999999")) - float(driver.get("ramTotalMb"))) > 2:
+                failures.append(
+                    f"memory/driver RAM divergence: {row.get('ram_total_mb')!r} MB != host {driver.get('ramTotalMb')!r} MB"
+                )
+        except (TypeError, ValueError):
+            failures.append("memory/driver RAM comparison malformed")
+
+
 def validate_memory_repetition_schema(rows, failures):
     for row in rows:
         label = f"{row.get('scenario')!r}/{row.get('row_count')!r}"
@@ -234,6 +302,8 @@ def main():
     revision = sys.argv[2] if len(sys.argv) > 2 else None
     memory_path = sys.argv[3] if len(sys.argv) > 3 else path.rsplit(".csv", 1)[0] + "-memory.csv"
     expected_environment = "constrained" if "constrained" in os.path.basename(path) else "standard"
+    default_driver_name = "benchmark-constrained-driver-environment.json" if expected_environment == "constrained" else "benchmark-driver-environment.json"
+    driver_path = sys.argv[4] if len(sys.argv) > 4 else os.path.join(os.path.dirname(path), default_driver_name)
     failures = []
     with open(path) as f:
         rows = list(csv.DictReader(f))
@@ -263,6 +333,7 @@ def main():
         m = next(iter(memory_metadata))
         if b != m:
             failures.append("benchmark/memory driver environment metadata divergence")
+    validate_driver_environment(driver_path, revision, expected_environment, rows, memory_path, failures)
     if failures:
         print("DOWNLOADED-ARTIFACT VALIDATION FAILURE:", file=sys.stderr)
         for x in failures:

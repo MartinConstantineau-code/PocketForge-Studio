@@ -384,6 +384,7 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
+          ram-size: 2048M
           disable-animations: true
           script: |
             # Revalidate the accepted Phase 4.1 production baseline first on this
@@ -404,6 +405,8 @@ jobs:
             benchmark-results-memory.csv
             benchmark-results-memory.json
             benchmark-collection-diagnostics/
+            benchmark-driver-environment.json
+            phase41-baseline-standard-driver-environment.json
             phase41-baseline-standard-benchmark-results.csv
             phase41-baseline-standard-benchmark-results.json
             phase41-baseline-standard-benchmark-results-memory.csv
@@ -484,6 +487,8 @@ jobs:
             benchmark-results-constrained.json
             benchmark-results-constrained-memory.csv
             benchmark-results-constrained-memory.json
+            benchmark-constrained-driver-environment.json
+            phase41-baseline-constrained-driver-environment.json
             phase41-baseline-constrained-benchmark-results.csv
             phase41-baseline-constrained-benchmark-results.json
             phase41-baseline-constrained-benchmark-results-memory.csv
