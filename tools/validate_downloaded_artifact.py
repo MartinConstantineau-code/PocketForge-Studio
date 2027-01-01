@@ -50,6 +50,31 @@ def validate_csv_json_equivalence(path, rows, failures, label):
         failures.append(f"CSV/JSON measurement divergence in downloaded {label} artifact")
 
 
+MEMORY_REPETITION_COUNT = 5
+MEMORY_REPETITION_METRICS = ("duration_ms", "peak_managed_heap_increase_bytes", "peak_rss_increase_bytes")
+
+
+def median(values):
+    return sorted(values)[len(values) // 2]
+
+
+def validate_memory_repetition_schema(rows, failures):
+    for row in rows:
+        label = f"{row.get('scenario')!r}/{row.get('row_count')!r}"
+        if row.get("repetitions") != str(MEMORY_REPETITION_COUNT):
+            failures.append(f"memory row {label} has repetitions={row.get('repetitions')!r}, expected {MEMORY_REPETITION_COUNT}")
+            continue
+        for metric in MEMORY_REPETITION_METRICS:
+            try:
+                runs = [float(row[f"{metric}_run_{i}"]) for i in range(1, MEMORY_REPETITION_COUNT + 1)]
+                if any(not (value >= 0 and value == value and value != float("inf")) for value in runs):
+                    raise ValueError("nonfinite or negative repetition")
+                if float(row[metric]) != median(runs):
+                    failures.append(f"memory row {label} aggregate {metric} does not equal its repetition median")
+            except Exception:
+                failures.append(f"memory row {label} has missing, malformed or nonfinite {metric} repetitions")
+
+
 def validate_memory(path, revision, failures):
     if not os.path.isfile(path):
         failures.append("downloaded memory artifact missing")
@@ -71,6 +96,7 @@ def validate_memory(path, revision, failures):
             if not r.get(field):
                 failures.append(f"memory row {r.get('scenario')!r}/{r.get('row_count')!r} missing mandatory field {field}")
                 break
+    validate_memory_repetition_schema(rows, failures)
     control = next((r for r in rows if r.get("scenario") == "buffering-negative-control" and r.get("row_count") == "100001"), None)
     if control:
         try:

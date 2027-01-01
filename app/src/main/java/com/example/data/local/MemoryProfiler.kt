@@ -5,15 +5,16 @@ package com.example.data.local
  *
  * The sampler records three different signals because no single Android memory
  * value answers the streaming question:
- * - managed occupied heap (Runtime total-free), an upper bound that can include not-yet-collected garbage;
+ * - managed heap after a completed garbage collection when using [measureManagedLive],
+ *   which approximates live managed memory rather than allocation churn;
  * - native heap allocated bytes, which exposes CursorWindow/native allocations;
  * - process VmRSS, which is noisy but captures total resident memory pressure.
  *
  * Peaks are sampled during the operation. Post-operation values are measured after
  * a GC/settle delay so callers can distinguish transient occupancy from retention.
- * The during-operation managed value remains an occupancy upper bound, not a precise
- * live-object measurement; native heap and RSS are required corroborating evidence.
- * Neither value is hidden: both are reported to benchmark evidence.
+ * The plain [measure] path reports managed occupancy as an upper bound. The managed-live
+ * path waits for runtime GC completion before interpreting heap occupancy; native heap
+ * and RSS remain corroborating evidence. No signal is hidden.
  */
 object MemoryProfiler {
 
@@ -82,10 +83,35 @@ object MemoryProfiler {
         android.os.Debug.getNativeHeapAllocatedSize()
     }.getOrDefault(0L)
 
+    private fun runtimeGcCount(): Long? = runCatching {
+        val stats = android.os.Debug.getRuntimeStats()
+        val direct = stats["art.gc.gc-count"]
+        val fallback = stats.entries.firstOrNull { (key, _) ->
+            key.endsWith("gc-count") && !key.contains("blocking")
+        }?.value
+        (direct ?: fallback)?.toLongOrNull()
+    }.getOrNull()
+
+    private fun requestGcAndWait(timeoutMs: Long = 150L): Boolean {
+        val before = runtimeGcCount()
+        System.gc()
+        if (before == null) {
+            Thread.sleep(20)
+            return false
+        }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val after = runtimeGcCount()
+            if (after != null && after > before) return true
+            Thread.sleep(1)
+        }
+        return false
+    }
+
     private fun settleGc() {
         repeat(2) {
-            System.gc()
-            Thread.sleep(75)
+            requestGcAndWait()
+            Thread.sleep(25)
         }
     }
 
@@ -119,11 +145,20 @@ object MemoryProfiler {
         val sampler = Thread {
             var nextGcAt = System.currentTimeMillis() + 100
             while (running.get()) {
+                var sampleManagedHeap = !periodicManagedGc
                 if (periodicManagedGc && System.currentTimeMillis() >= nextGcAt) {
-                    System.gc()
+                    // Managed occupancy only answers the live-memory question immediately
+                    // after a completed collection. Wait for the runtime GC counter rather
+                    // than treating not-yet-collected garbage as workload memory. Objects
+                    // still live at a later collection are retained there, so post-GC
+                    // samples remain conservative for genuinely resident workload data.
+                    requestGcAndWait()
+                    sampleManagedHeap = true
                     nextGcAt = System.currentTimeMillis() + 100
                 }
-                peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                if (sampleManagedHeap) {
+                    peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                }
                 peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
                 peakRss.updateAndGet { maxOf(it, rssBytes()) }
                 Thread.sleep(10)

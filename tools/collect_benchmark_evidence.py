@@ -27,11 +27,18 @@ APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark
 MEM_APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/backup-memory-benchmark.csv"
 MEM_MARKER_ROW = "MEMCSV|"
 MEM_MARKER_HDR = "MEMHDR|"
+MEMORY_REPETITION_COUNT = 5
+MEMORY_REPETITION_METRICS = ("duration_ms", "peak_managed_heap_increase_bytes", "peak_rss_increase_bytes")
+MEMORY_REPETITION_HEADER = ",".join(
+    f"{metric}_run_{repetition}"
+    for metric in MEMORY_REPETITION_METRICS
+    for repetition in range(1, MEMORY_REPETITION_COUNT + 1)
+)
 EXPECTED_MEMORY_HEADER = ("scenario,row_count,backup_bytes,uncompressed_estimate_bytes,"
     "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes,"
     "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes,"
     "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms,"
-    "revision,device,api,abi,heap_limit_mb,environment")
+    "revision,device,api,abi,heap_limit_mb,environment,repetitions," + MEMORY_REPETITION_HEADER)
 DIAG_DIR = "benchmark-collection-diagnostics"
 
 
@@ -96,6 +103,44 @@ def memory_rss_retention_budget(estimate):
     return 10 * 1024 * 1024
 
 
+def median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+
+
+def validate_memory_repetitions(rec, errors):
+    try:
+        repetitions = int(rec.get("repetitions", ""))
+    except ValueError:
+        errors.append(f"missing or malformed repetition count in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+        return
+    if repetitions != MEMORY_REPETITION_COUNT:
+        errors.append(
+            f"memory measurement {rec.get('scenario')!r}/{rec.get('row_count')!r} has {repetitions} repetitions, "
+            f"expected exactly {MEMORY_REPETITION_COUNT}"
+        )
+        return
+    for metric in MEMORY_REPETITION_METRICS:
+        try:
+            runs = [float(rec[f"{metric}_run_{i}"]) for i in range(1, MEMORY_REPETITION_COUNT + 1)]
+        except (KeyError, ValueError):
+            errors.append(f"missing or malformed {metric} repetition series in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+            continue
+        if any(not (value >= 0 and value == value and value != float("inf")) for value in runs):
+            errors.append(f"nonfinite or negative {metric} repetition in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+            continue
+        expected_median = median(runs)
+        try:
+            reported = float(rec[metric])
+        except ValueError:
+            continue
+        if reported != expected_median:
+            errors.append(
+                f"{metric} aggregate mismatch in {rec.get('scenario')!r}/{rec.get('row_count')!r}: "
+                f"{reported} != median repetition {expected_median}"
+            )
+
+
 def validate_memory_rows(header, rows, expected_revision=None):
     """Validate dedicated during-export memory measurements.
 
@@ -147,6 +192,7 @@ def validate_memory_rows(header, rows, expected_revision=None):
                 break
         if bad:
             continue
+        validate_memory_repetitions(rec, errors)
         if expected_revision:
             if rec["revision"] == "local":
                 errors.append(f"literal 'local' revision in memory record {rec['scenario']!r}/{rec['row_count']}")

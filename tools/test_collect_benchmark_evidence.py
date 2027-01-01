@@ -157,10 +157,13 @@ def mem_row(scenario, rows, peak_increase, revision=REV):
     estimate = int(rows) * 70
     baseline = 1000000
     peak = baseline + int(peak_increase)
+    duration_runs = ",".join(["100"] * 5)
+    heap_runs = ",".join([str(peak_increase)] * 5)
+    rss_runs = ",".join(["1000000"] * 5)
     return (f"{scenario},{rows},12345,{estimate},{baseline},{peak},{peak_increase},{baseline},0,"
             f"2000000,2100000,100000,2000000,0,"
             f"200000000,201000000,1000000,200000000,0,100,"
-            f"{revision},emu64,35,x86_64,512,standard")
+            f"{revision},emu64,35,x86_64,512,standard,5,{duration_runs},{heap_runs},{rss_runs}")
 
 
 def complete_memory_rows():

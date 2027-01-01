@@ -10,7 +10,8 @@ Machine-readable baseline and pre-registered thresholds: `performance/baseline-a
 - Startup: force stop, `adb shell am start -W`, record `TotalTime`; median and worst across exactly five repetitions.
 - Memory: `dumpsys meminfo` total PSS after launch.
 - Package: byte size and SHA-256 of the exact APK.
-- Workflow backup/restore baselines: exact-head Phase 4.1 CI artifacts at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`.
+- Streaming backup memory: one unmeasured initialization export, then exactly five complete measured exports per required row count. Aggregate evidence is the median repetition; every individual repetition is also published and worst-repetition gates are enforced. Export duration is timed without memory-sampler overhead. Managed heap is sampled after completed collections so allocation garbage is not represented as live workload memory; native heap, total RSS and post-GC retention remain mandatory corroborating evidence.
+- Full backup/restore workflow baselines: exact-head Phase 4.1 CI artifacts at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. These end-to-end workflow rows remain single complete functional runs in Phase 4.2A; the repetition expansion applied to startup and streaming memory does not claim to make them repeated measurements.
 
 ## CI enforcement
 
@@ -29,15 +30,15 @@ python3 tools/check_workflow_performance_regression.py \
   --expected-revision "$HEAD_SHA" --environment standard
 ```
 
-The validators reject stale, missing, malformed, mismatched, nonfinite or nonnumeric evidence. They validate the exact 40-character reviewed head SHA, measurement schema version, device class, build configuration, required repetition count, metadata, APK digest and monotonic median/worst relationships. Negative-control tests prove stale evidence, malformed evidence, threshold regressions and nonfinite values are rejected.
+The validators reject stale, missing, malformed, mismatched, nonfinite or nonnumeric evidence. They validate the exact 40-character reviewed head SHA, measurement schema version, device class, build configuration, required repetition count, metadata, APK digest and monotonic median/worst relationships. Streaming-memory regression evidence must contain exactly five repetitions for duration, managed-heap increase and RSS increase; the aggregate fields must equal the repetition medians. The unchanged pre-registered median thresholds remain enforced, and additional 120%-of-baseline worst-repetition thresholds are enforced without weakening those medians. Negative-control tests prove stale evidence, malformed evidence, threshold regressions, missing repetitions, aggregate/repetition mismatches, worst-repetition regressions and nonfinite values are rejected.
 
 ## Interpretation rule
 
-Startup timing on an emulator is host- and emulator-state-sensitive. Repeated local measurements of materially identical artifacts can vary beyond the 10% median guardrail when host load or emulator boot state changes. Therefore:
+Startup timing and RSS on an emulator are host-, emulator-state- and memory-pressure-sensitive. Historical exact-head Phase 4.1 workflow artifacts showed materially different single-run RSS and managed-occupancy values even when code did not change; single-run comparisons were therefore not reliable regression evidence. The corrective methodology uses repeated measurements and median/worst statistics rather than silently widening thresholds. RSS still includes transient resident and reclaimable pages, so it is corroborating evidence rather than a precise live-object measurement; native heap and post-GC retention must be evaluated with it. Therefore:
 
 1. comparisons must use the registered emulator configuration, API, architecture, host state and measurement procedure;
 2. artifact size/hash and memory must be reported beside timing;
 3. a timing failure requires investigation, not silent threshold adjustment;
 4. physical-device acceptance remains a later requirement and is not claimed here.
 
-The pre-registered thresholds were not weakened in the corrective pass. If CI exposes a systematic environment mismatch, the required correction is to match the registered environment or document the blocker honestly, not to loosen the acceptance limits.
+The pre-registered median thresholds were not weakened in the corrective pass. Worst-repetition limits are additional, not replacements. If CI exposes a systematic environment mismatch, the required correction is to match the registered environment, improve the implementation or document the blocker honestly, not to loosen the acceptance limits. Full backup/restore workflow duration repetition expansion remains a residual measurement limitation and is not represented as complete.

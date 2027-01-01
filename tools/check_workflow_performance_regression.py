@@ -26,6 +26,19 @@ def finite(value: str) -> bool:
     return math.isfinite(number) and number >= 0
 
 
+REQUIRED_MEMORY_REPETITIONS = 5
+MEMORY_REPETITION_FIELDS = {
+    "durationMs": "duration_ms",
+    "peakManagedHeapIncreaseBytes": "peak_managed_heap_increase_bytes",
+    "peakRssIncreaseBytes": "peak_rss_increase_bytes",
+}
+
+
+def median(values: list[float]) -> float:
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+
+
 def rows(path: Path) -> list[dict]:
     if not path.exists():
         fail(f"missing benchmark artifact: {path}")
@@ -71,6 +84,7 @@ def main() -> int:
                 "durationMs": row.get("duration_ms"),
                 "peakManagedHeapIncreaseBytes": row.get("peak_managed_heap_increase_bytes"),
                 "peakRssIncreaseBytes": row.get("peak_rss_increase_bytes"),
+                "sourceRow": row,
             }
         else:
             short = scenario.removeprefix("backup-restore-")
@@ -95,8 +109,45 @@ def main() -> int:
             value = measured.get(metric)
             if not finite(value):
                 errors.append(f"{scenario}.{metric} missing, malformed or nonfinite: {value!r}")
-            elif float(value) > limit:
-                errors.append(f"{scenario}.{metric}: {float(value)} > pre-registered threshold {limit}")
+                continue
+            comparison = float(value)
+            if scenario.startswith("streaming-export-"):
+                row = measured.get("sourceRow", {})
+                if row.get("repetitions") != str(REQUIRED_MEMORY_REPETITIONS):
+                    errors.append(
+                        f"{scenario}.{metric} repetition count mismatch: "
+                        f"{row.get('repetitions')!r} != {REQUIRED_MEMORY_REPETITIONS}"
+                    )
+                    continue
+                repetition_field = MEMORY_REPETITION_FIELDS.get(metric)
+                if repetition_field is None:
+                    errors.append(f"{scenario}.{metric} has no registered repetition field")
+                    continue
+                runs = []
+                malformed_run = False
+                for repetition in range(1, REQUIRED_MEMORY_REPETITIONS + 1):
+                    run_value = row.get(f"{repetition_field}_run_{repetition}")
+                    if not finite(run_value):
+                        errors.append(f"{scenario}.{metric} run {repetition} missing, malformed or nonfinite: {run_value!r}")
+                        malformed_run = True
+                        break
+                    runs.append(float(run_value))
+                if malformed_run:
+                    continue
+                repetition_median = median(runs)
+                if repetition_median != comparison:
+                    errors.append(
+                        f"{scenario}.{metric} aggregate mismatch: {comparison} != median repetition {repetition_median}"
+                    )
+                    continue
+                worst = max(runs)
+                worst_limit = expected.get("worstThresholds", {}).get(key)
+                if worst_limit is None:
+                    errors.append(f"{scenario}.{metric} missing pre-registered worst-repetition threshold")
+                elif worst > worst_limit:
+                    errors.append(f"{scenario}.{metric} worst repetition: {worst} > pre-registered worst threshold {worst_limit}")
+            if comparison > limit:
+                errors.append(f"{scenario}.{metric} median: {comparison} > pre-registered threshold {limit}")
 
     if errors:
         for error in errors:

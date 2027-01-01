@@ -4,7 +4,7 @@
   "limitations": [
     "startup and post-launch memory are emulator measurements, not physical-device evidence",
     "debug APK size is a development baseline; signed release size requires a keystore and separate baseline",
-    "single-run workflow measurements use the 10% registered metric threshold rather than a median-of-many claim",
+    "full backup/restore workflow measurements remain single complete functional runs; streaming backup memory uses exactly five repetitions with median and worst-repetition validation",
     "startup timing is host/emulator-state sensitive; comparisons require matched controlled emulator conditions, and artifact identity evidence must be reported alongside timing results",
     "deviceClass alone is intentionally coarse; the registered emulator configuration is required environmental context for timing comparisons"
   ],
@@ -21,7 +21,10 @@
     },
     "measurementSchema": "pocketforge.android.performance/v1",
     "requiredRepetitions": 5,
-    "schemaVersion": 2
+    "schemaVersion": 2,
+    "workflowMemoryMedianGuardrailPercent": 110,
+    "workflowMemoryRepetitions": 5,
+    "workflowMemoryWorstGuardrailPercent": 120
   },
   "schemaVersion": 2,
   "source": {
@@ -64,6 +67,11 @@
         "durationMsMax": 1321,
         "peakManagedHeapIncreaseBytesMax": 1356238,
         "peakRssIncreaseBytesMax": 1148928
+      },
+      "worstThresholds": {
+        "durationMsMax": 1442,
+        "peakManagedHeapIncreaseBytesMax": 1479533,
+        "peakRssIncreaseBytesMax": 1253376
       }
     },
     {
@@ -81,6 +89,11 @@
         "durationMsMax": 811,
         "peakManagedHeapIncreaseBytesMax": 2176257,
         "peakRssIncreaseBytesMax": 3352166
+      },
+      "worstThresholds": {
+        "durationMsMax": 886,
+        "peakManagedHeapIncreaseBytesMax": 2374100,
+        "peakRssIncreaseBytesMax": 3656909
       }
     },
     {
@@ -98,6 +111,11 @@
         "durationMsMax": 1587,
         "peakManagedHeapIncreaseBytesMax": 4492136,
         "peakRssIncreaseBytesMax": 4068556
+      },
+      "worstThresholds": {
+        "durationMsMax": 1732,
+        "peakManagedHeapIncreaseBytesMax": 4900512,
+        "peakRssIncreaseBytesMax": 4438426
       }
     },
     {

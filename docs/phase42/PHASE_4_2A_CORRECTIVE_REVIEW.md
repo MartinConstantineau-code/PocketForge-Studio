@@ -46,6 +46,7 @@ This document maps the independent review findings to concrete implementation an
 - `tools/check_performance_regression.py` validates exact expected SHA, schema, device class, build configuration, required repetitions, metadata, finite numeric values, repetition-list length, APK digest and median/worst consistency before applying pre-registered thresholds.
 - `tools/check_workflow_performance_regression.py` validates downloaded standard-environment workflow artifacts against pre-registered backup/export/restore thresholds.
 - Negative-control tests prove stale revisions, malformed rows, missing rows, threshold regressions, nonfinite values and environment mismatches are rejected.
+- Backup memory evidence now uses one unmeasured initialization export followed by exactly five complete measured exports. Duration is measured without sampler overhead; managed heap is interpreted only after completed garbage collection; median and worst repetition values are validated. The deliberately buffering negative control detected approximately 18.7 MiB managed-live and 18.0 MiB RSS increases for 100,001 rows locally.
 - CI now measures startup performance in `flutter-android-smoke` and validates workflow artifacts in `encrypted-storage`.
 - The emulator CI configuration is aligned to the registered 480x800, 240 dpi, 512 MiB, 4-core measurement environment.
 
@@ -53,11 +54,11 @@ This document maps the independent review findings to concrete implementation an
 
 - Positive and negative strict-validation tests passed locally.
 - Workflow comparator negative controls passed locally.
-- Pre-registered thresholds were not changed.
+- Existing pre-registered median thresholds were not changed; additional worst-repetition gates were added rather than loosened.
 
 **Residual limitation**
 
-- Startup timing remains host/emulator-state sensitive; environment variance is documented and physical-device evidence remains deferred.
+- Startup timing remains host/emulator-state sensitive; environment variance is documented and physical-device evidence remains deferred. RSS remains a corroborating noisy high-water signal because fixed PBKDF2/stream-pipeline initialization and allocator-page behavior can dominate very small exports even when managed/native live memory is bounded.
 
 ## Finding 4 — release WebView security
 

@@ -685,9 +685,36 @@ class Phase41EndToEndInstrumentedTest {
         val rowCount: Int,
         val buffering: Boolean,
         val measurement: com.example.data.local.MemoryProfiler.Measurement,
+        val memoryRepetitions: List<com.example.data.local.MemoryProfiler.Measurement>,
+        val durationRepetitionsMs: List<Long>,
         val backupBytes: Long,
         val uncompressedEstimateBytes: Long
     )
+
+    private fun medianLong(values: List<Long>): Long {
+        require(values.isNotEmpty()) { "median requires at least one measurement" }
+        return values.sorted()[values.size / 2]
+    }
+
+    private fun aggregateMemoryMeasurement(
+        repetitions: List<com.example.data.local.MemoryProfiler.Measurement>,
+        durationMs: Long
+    ): com.example.data.local.MemoryProfiler.Measurement {
+        fun medianOf(selector: (com.example.data.local.MemoryProfiler.Measurement) -> Long): Long =
+            medianLong(repetitions.map(selector))
+        return com.example.data.local.MemoryProfiler.Measurement(
+            baselineHeapBytes = medianOf { it.baselineHeapBytes },
+            peakHeapBytes = medianOf { it.peakHeapBytes },
+            baselineRssBytes = medianOf { it.baselineRssBytes },
+            peakRssBytes = medianOf { it.peakRssBytes },
+            durationMs = durationMs,
+            postHeapBytes = medianOf { it.postHeapBytes },
+            baselineNativeHeapBytes = medianOf { it.baselineNativeHeapBytes },
+            peakNativeHeapBytes = medianOf { it.peakNativeHeapBytes },
+            postNativeHeapBytes = medianOf { it.postNativeHeapBytes },
+            postRssBytes = medianOf { it.postRssBytes }
+        )
+    }
 
     // Bounded streaming means independent of input size. These are deliberately
     // absolute ceilings, not allowances proportional to payload size: a proportional
@@ -731,8 +758,10 @@ class Phase41EndToEndInstrumentedTest {
     private fun measureExportMemory(
         context: android.content.Context,
         rowCount: Int,
-        bufferingNegativeControl: Boolean = false
+        bufferingNegativeControl: Boolean = false,
+        repetitionCount: Int = 5
     ): ExportMemoryEvidence {
+        require(repetitionCount == 5) { "registered backup memory methodology requires exactly five repetitions" }
         val pid = System.nanoTime()
         val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
         try {
@@ -749,7 +778,9 @@ class Phase41EndToEndInstrumentedTest {
         engine2.listTablesSync()
         val outFile = java.io.File(context.cacheDir, "bench-backup-$rowCount-${if (bufferingNegativeControl) "buffering" else "streaming"}.pfbak")
         outFile.delete()
-        val measured = try {
+        val memoryRepetitions = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
+        val durationRepetitionsMs = mutableListOf<Long>()
+        try {
             val entry = com.example.data.local.PortableBackupManager.BackupEntry(
                 name = "bench", description = "", blueprintJson = "{}", targetStack = "Flutter",
                 files = emptyMap(),
@@ -767,10 +798,28 @@ class Phase41EndToEndInstrumentedTest {
                     "[]"
                 }
             )
-            kotlinx.coroutines.runBlocking {
-                com.example.data.local.MemoryProfiler.measureManagedLive {
-                    outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
+            fun writeExportOnce() {
+                outFile.delete()
+                outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
+            }
+            // Prime lazy exporter, cursor, compression and cipher initialization before
+            // measurement. The registered methodology measures export behavior, not
+            // first-use runtime initialization; regression evidence still includes five
+            // complete measured exports and their worst repetition.
+            writeExportOnce()
+            repeat(repetitionCount) {
+                // Timing is measured without the memory sampler: sampler-forced GC is
+                // instrumentation overhead and must not be counted as production export time.
+                val start = System.currentTimeMillis()
+                writeExportOnce()
+                durationRepetitionsMs.add(System.currentTimeMillis() - start)
+
+                val measured = kotlinx.coroutines.runBlocking {
+                    com.example.data.local.MemoryProfiler.measureManagedLive {
+                        writeExportOnce()
+                    }
                 }
+                memoryRepetitions.add(measured.second)
             }
         } finally {
             engine2.close()
@@ -779,14 +828,23 @@ class Phase41EndToEndInstrumentedTest {
         }
         val backupSize = outFile.length()
         outFile.delete()
+        val durationMedian = medianLong(durationRepetitionsMs)
         return ExportMemoryEvidence(
             rowCount = rowCount,
             buffering = bufferingNegativeControl,
-            measurement = measured.second,
+            measurement = aggregateMemoryMeasurement(memoryRepetitions, durationMedian),
+            memoryRepetitions = memoryRepetitions,
+            durationRepetitionsMs = durationRepetitionsMs,
             backupBytes = backupSize,
             uncompressedEstimateBytes = estimatedUncompressedRecordsBytes(rowCount)
         )
     }
+
+    private fun memoryRepetitionHeader(): String =
+        listOf("duration_ms", "peak_managed_heap_increase_bytes", "peak_rss_increase_bytes")
+            .joinToString(",") { metric ->
+                (1..5).joinToString(",") { repetition -> "${metric}_run_$repetition" }
+            }
 
     private fun memoryCsvRow(evidence: ExportMemoryEvidence): String {
         val m = evidence.measurement
@@ -796,17 +854,28 @@ class Phase41EndToEndInstrumentedTest {
         val device = android.os.Build.MODEL.replace(",", ";")
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
         val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+        val managedHeapIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
+        val managedHeapRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.heapRetainedBytes })
+        val nativeHeapIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes })
+        val nativeHeapRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.nativeHeapRetainedBytes })
+        val rssIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.rssIncreaseBytes })
+        val rssRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.rssRetainedBytes })
+        val repetitionValues = evidence.durationRepetitionsMs.map { it.toString() } +
+            evidence.memoryRepetitions.map { it.heapIncreaseBytes.toString() } +
+            evidence.memoryRepetitions.map { it.rssIncreaseBytes.toString() }
+        require(repetitionValues.size == 15) { "five repetitions for three memory metrics are mandatory" }
         return listOf(
             if (evidence.buffering) "buffering-negative-control" else "streaming-export",
             evidence.rowCount.toString(),
             evidence.backupBytes.toString(),
             evidence.uncompressedEstimateBytes.toString(),
-            m.baselineHeapBytes.toString(), m.peakHeapBytes.toString(), m.heapIncreaseBytes.toString(), m.postHeapBytes.toString(), m.heapRetainedBytes.toString(),
-            m.baselineNativeHeapBytes.toString(), m.peakNativeHeapBytes.toString(), m.nativeHeapIncreaseBytes.toString(), m.postNativeHeapBytes.toString(), m.nativeHeapRetainedBytes.toString(),
-            m.baselineRssBytes.toString(), m.peakRssBytes.toString(), m.rssIncreaseBytes.toString(), m.postRssBytes.toString(), m.rssRetainedBytes.toString(),
+            m.baselineHeapBytes.toString(), m.peakHeapBytes.toString(), managedHeapIncreaseMedian.toString(), m.postHeapBytes.toString(), managedHeapRetainedMedian.toString(),
+            m.baselineNativeHeapBytes.toString(), m.peakNativeHeapBytes.toString(), nativeHeapIncreaseMedian.toString(), m.postNativeHeapBytes.toString(), nativeHeapRetainedMedian.toString(),
+            m.baselineRssBytes.toString(), m.peakRssBytes.toString(), rssIncreaseMedian.toString(), m.postRssBytes.toString(), rssRetainedMedian.toString(),
             m.durationMs.toString(),
-            revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), environment
-        ).joinToString(",")
+            revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), environment,
+            evidence.memoryRepetitions.size.toString()
+        ).plus(repetitionValues).joinToString(",")
     }
 
     private fun appendMemoryEvidence(context: android.content.Context, evidence: ExportMemoryEvidence) {
@@ -814,7 +883,7 @@ class Phase41EndToEndInstrumentedTest {
             "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes," +
             "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes," +
             "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms," +
-            "revision,device,api,abi,heap_limit_mb,environment"
+            "revision,device,api,abi,heap_limit_mb,environment,repetitions," + memoryRepetitionHeader()
         val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val file = java.io.File(dir, "backup-memory-benchmark.csv")
         if (!file.exists()) file.writeText(header + "\n")
@@ -829,46 +898,52 @@ class Phase41EndToEndInstrumentedTest {
     }
 
     private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
-        val m = evidence.measurement
         val estimated = evidence.uncompressedEstimateBytes
         val managedPeakBudget = managedPeakBudgetBytes(estimated)
         val nativePeakBudget = nativePeakBudgetBytes(estimated)
         val rssPeakBudget = rssPeakBudgetBytes(estimated)
+        val managedIncrease = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
+        val nativeIncrease = medianLong(evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes })
+        val rssIncrease = medianLong(evidence.memoryRepetitions.map { it.rssIncreaseBytes })
         assertTrue(
-            "${evidence.rowCount} rows: DURING-export managed heap occupancy upper-bound increase " +
-                "${m.heapIncreaseBytes / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
+            "${evidence.rowCount} rows: DURING-export managed live-memory median increase " +
+                "${managedIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
                 "(~${estimated / 1024} KiB uncompressed estimate; backup ${evidence.backupBytes / 1024} KiB)",
-            m.heapIncreaseBytes < managedPeakBudget
+            managedIncrease < managedPeakBudget
         )
         assertTrue(
-            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
-                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
-            m.nativeHeapIncreaseBytes < nativePeakBudget
+            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
+                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+            nativeIncrease < nativePeakBudget
         )
         assertTrue(
-            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
-                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
-            m.rssIncreaseBytes < rssPeakBudget
+            "${evidence.rowCount} rows: DURING-export RSS median peak increase " +
+                "${rssIncrease / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
+            rssIncrease < rssPeakBudget
         )
         val managedRetentionBudget = managedRetentionBudgetBytes(estimated)
         val nativeRetentionBudget = nativeRetentionBudgetBytes(estimated)
         val rssRetentionBudget = rssRetentionBudgetBytes(estimated)
+        val managedRetention = medianLong(evidence.memoryRepetitions.map { it.heapRetainedBytes })
+        val nativeRetention = medianLong(evidence.memoryRepetitions.map { it.nativeHeapRetainedBytes })
+        val rssRetention = medianLong(evidence.memoryRepetitions.map { it.rssRetainedBytes })
         assertTrue(
-            "${evidence.rowCount} rows: POST-GC managed heap occupancy retention " +
-                "${m.heapRetainedBytes / 1024} KiB must stay below ${managedRetentionBudget / 1024} KiB",
-            m.heapRetainedBytes < managedRetentionBudget
+            "${evidence.rowCount} rows: POST-GC managed heap median retention " +
+                "${managedRetention / 1024} KiB must stay below ${managedRetentionBudget / 1024} KiB",
+            managedRetention < managedRetentionBudget
         )
         assertTrue(
-            "${evidence.rowCount} rows: POST-GC native heap retention " +
-                "${m.nativeHeapRetainedBytes / 1024} KiB must stay below ${nativeRetentionBudget / 1024} KiB",
-            m.nativeHeapRetainedBytes < nativeRetentionBudget
+            "${evidence.rowCount} rows: POST-GC native heap median retention " +
+                "${nativeRetention / 1024} KiB must stay below ${nativeRetentionBudget / 1024} KiB",
+            nativeRetention < nativeRetentionBudget
         )
         assertTrue(
-            "${evidence.rowCount} rows: POST-GC RSS retention " +
-                "${m.rssRetainedBytes / 1024} KiB must stay below ${rssRetentionBudget / 1024} KiB",
-            m.rssRetainedBytes < rssRetentionBudget
+            "${evidence.rowCount} rows: POST-GC RSS median retention " +
+                "${rssRetention / 1024} KiB must stay below ${rssRetentionBudget / 1024} KiB",
+            rssRetention < rssRetentionBudget
         )
     }
+
 
     @Test
     fun backupMemoryScalingBenchmark() {
