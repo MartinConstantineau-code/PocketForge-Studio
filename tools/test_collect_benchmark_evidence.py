@@ -93,10 +93,10 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(len(valid), 0)
         self.assertTrue(any("local" in e for e in errors))
 
-    def test_identical_duplicates_deduped(self):
+    def test_identical_duplicates_rejected(self):
         valid, errors = self.validate([row("1k-records"), row("1k-records")])
         self.assertEqual(len(valid), 1)
-        self.assertEqual(errors, [])
+        self.assertTrue(any("duplicate measurement" in e for e in errors), errors)
 
     def test_conflicting_duplicates_rejected(self):
         valid, errors = self.validate([row("1k-records", export_ms="597"), row("1k-records", export_ms="999")])

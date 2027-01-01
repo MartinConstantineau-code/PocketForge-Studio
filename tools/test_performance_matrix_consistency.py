@@ -55,6 +55,11 @@ require("bash tools/run_standard_encrypted_storage_ci.sh" in workflow,
         "workflow does not invoke the fail-closed standard runner")
 require("bash tools/run_constrained_performance_ci.sh" in workflow,
         "workflow does not invoke the fail-closed constrained runner")
+runner = (ROOT / "tools/run_instrumented_with_benchmarks.sh").read_text()
+require("benchmark-results.csv" in runner and "backup-memory-benchmark.csv" in runner and "rm -f" in runner,
+        "instrumented benchmark runner does not clear both fallback file channels")
+require(runner.index("rm -f") < runner.index("connectedDebugAndroidTest"),
+        "fallback file channels must be cleared before instrumentation executes")
 require("benchmark-results-comparison-memory.csv" in workflow,
         "workflow does not upload controlled comparison memory evidence")
 require("compare_phase41_candidate_benchmarks.py" in workflow and "benchmark-results-comparison.csv" in workflow.split("compare_phase41_candidate_benchmarks.py", 1)[1],

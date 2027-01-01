@@ -141,6 +141,7 @@ def main():
         root = Path(td)
         bench, memory = write_artifact(root)
         expect(bench, memory, True, "standard artifact")
+        base_benchmark_rows = list(csv.DictReader(bench.open()))
 
         rows = list(csv.DictReader(memory.open()))
         manipulated = [dict(r) for r in rows]
@@ -207,18 +208,34 @@ def main():
         driver_path.write_text(json.dumps(driver, indent=2) + "\n")
         expect(bench, memory, False, "host driver/in-process heap divergence")
 
-        benchmark_rows = list(csv.DictReader(bench.open()))
+        benchmark_rows = [dict(row) for row in base_benchmark_rows]
         benchmark_rows[0]["export_ms_run_2"] = "unavailable"
         rewrite_benchmark(bench, benchmark_rows)
         expect(bench, memory, False, "successful workflow row missing repetition evidence")
 
-        benchmark_rows = list(csv.DictReader(bench.open()))
+        benchmark_rows = [dict(row) for row in base_benchmark_rows]
         extra = dict(benchmark_rows[0])
         extra["scenario"] = "substituted-extra-scenario"
         rewrite_benchmark(bench, benchmark_rows + [extra])
         expect(bench, memory, False, "unexpected extra workflow scenario")
 
-        benchmark_rows = list(csv.DictReader(bench.open()))
+        memory_json_path = memory.with_suffix(".json")
+        original_memory_json = memory_json_path.read_text()
+        memory_payload = json.loads(original_memory_json)
+        memory_payload["measurements"] = memory_payload["measurements"] + [dict(memory_payload["measurements"][0])]
+        memory_json_path.write_text(json.dumps(memory_payload, indent=2) + "\n")
+        expect(bench, memory, False, "duplicate memory record hidden in JSON companion")
+        memory_json_path.write_text(original_memory_json)
+
+        benchmark_json_path = bench.with_suffix(".json")
+        original_benchmark_json = benchmark_json_path.read_text()
+        benchmark_payload = json.loads(original_benchmark_json)
+        benchmark_payload["measurements"] = benchmark_payload["measurements"] + [dict(benchmark_payload["measurements"][0])]
+        benchmark_json_path.write_text(json.dumps(benchmark_payload, indent=2) + "\n")
+        expect(bench, memory, False, "duplicate workflow record hidden in JSON companion")
+        benchmark_json_path.write_text(original_benchmark_json)
+
+        benchmark_rows = [dict(row) for row in base_benchmark_rows]
         benchmark_rows[0]["actual_outcome"] = "failure: injected"
         rewrite_benchmark(bench, benchmark_rows)
         expect(bench, memory, False, "expected-success row with observed failure outcome")

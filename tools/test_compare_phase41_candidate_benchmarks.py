@@ -55,4 +55,20 @@ with tempfile.TemporaryDirectory() as td:
     if result.returncode == 0:
         raise AssertionError("mixed candidate revisions accepted")
     print("rejected: mixed candidate revision metadata")
+
+    rows = list(csv.DictReader(cm.open()))
+    rows[0]["revision"] = full.REV
+    full.rewrite_memory(cm, rows + [dict(rows[0])])
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode == 0:
+        raise AssertionError("duplicate candidate memory measurements accepted")
+    print("rejected: duplicate candidate memory measurements")
+    full.rewrite_memory(cm, rows)
+
+    workflow_rows = list(csv.DictReader(cb.open()))
+    full.rewrite_benchmark(cb, workflow_rows + [dict(workflow_rows[0])])
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode == 0:
+        raise AssertionError("duplicate candidate workflow measurements accepted")
+    print("rejected: duplicate candidate workflow measurements")
 print("baseline/candidate comparison controls passed")

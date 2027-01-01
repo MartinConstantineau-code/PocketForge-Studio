@@ -24,11 +24,23 @@ def rows(path):
 
 
 def keyed_memory(items):
-    return {(row["scenario"], row["row_count"]): row for row in items}
+    out = {}
+    for row in items:
+        key = (row["scenario"], row["row_count"])
+        if key in out:
+            raise ValueError(f"duplicate memory measurement {key}")
+        out[key] = row
+    return out
 
 
 def keyed_workflows(items):
-    return {row["scenario"]: row for row in items}
+    out = {}
+    for row in items:
+        key = row["scenario"]
+        if key in out:
+            raise ValueError(f"duplicate workflow measurement {key}")
+        out[key] = row
+    return out
 
 
 def number(value):
@@ -58,10 +70,14 @@ def main() -> int:
         print("usage: compare_phase41_candidate_benchmarks.py baseline.csv baseline-memory.csv candidate.csv candidate-memory.csv output.json", file=sys.stderr)
         return 2
     baseline_csv, baseline_memory_csv, candidate_csv, candidate_memory_csv, output = map(Path, sys.argv[1:])
-    baseline_workflows = keyed_workflows(rows(baseline_csv))
-    candidate_workflows = keyed_workflows(rows(candidate_csv))
-    baseline_memory = keyed_memory(rows(baseline_memory_csv))
-    candidate_memory = keyed_memory(rows(candidate_memory_csv))
+    try:
+        baseline_workflows = keyed_workflows(rows(baseline_csv))
+        candidate_workflows = keyed_workflows(rows(candidate_csv))
+        baseline_memory = keyed_memory(rows(baseline_memory_csv))
+        candidate_memory = keyed_memory(rows(candidate_memory_csv))
+    except (KeyError, ValueError) as exc:
+        print(f"baseline/candidate artifact structure invalid: {exc}", file=sys.stderr)
+        return 1
     errors = []
     for label, base, cand in (
         ("workflow", baseline_workflows, candidate_workflows),

@@ -42,11 +42,20 @@ def validate_csv_json_equivalence(path, rows, failures, label):
     key_fields = ("scenario", "row_count") if label == "memory" else ("scenario",)
     def keyed(items):
         out = {}
+        duplicate = False
         for r in items:
             key = tuple(r.get(k, "") for k in key_fields)
+            if key in out:
+                duplicate = True
             out[key] = r
-        return out
-    if keyed(jrows) != keyed(rows):
+        return out, duplicate
+    keyed_json, duplicate_json = keyed(jrows)
+    keyed_csv, duplicate_csv = keyed(rows)
+    if duplicate_json:
+        failures.append(f"duplicate measurement records inside JSON companion of downloaded {label} artifact")
+    if duplicate_csv:
+        failures.append(f"duplicate measurement records inside CSV of downloaded {label} artifact")
+    if keyed_json != keyed_csv:
         failures.append(f"CSV/JSON measurement divergence in downloaded {label} artifact")
 
 

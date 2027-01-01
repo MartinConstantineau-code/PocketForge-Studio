@@ -43,7 +43,7 @@ def fixture():
         memory.append(row)
     bench_fields = ["scenario","export_ms","export_ms_run_1","export_ms_run_2","export_ms_run_3","restore_ms","restore_ms_run_1","restore_ms_run_2","restore_ms_run_3","backup_bytes","revision","device","api","abi","heap_limit_mb","environment"]
     bench = []
-    for scenario in ("1k-records", "10k-records", "100k-records", "interrupted-restoration-retry"):
+    for scenario in ("1k-records", "10k-records", "100k-records", "100mb-workspace", "many-small-files", "ten-project-recovery", "binary-workspace-content", "legacy-import", "interrupted-restoration-retry", "insufficient-storage-pressure"):
         bench.append({"scenario":scenario,"export_ms":"1","export_ms_run_1":"1","export_ms_run_2":"1","export_ms_run_3":"1","restore_ms":"1","restore_ms_run_1":"1","restore_ms_run_2":"1","restore_ms_run_3":"1","backup_bytes":"1",**common})
     return memory_fields, memory, bench_fields, bench
 
