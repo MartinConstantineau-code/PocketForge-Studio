@@ -240,7 +240,7 @@ class Phase41RegressionInstrumentedTest {
                 repo.saveWorkspaceFile(pid, "app/blob.bin", "user-original")
                 val binary = ByteArray(256) { it.toByte() }
                 repo.fileManager.restoreProposalFileBytesArray(pid, "app/blob.bin", binary)
-                val propFile = java.io.File(context.filesDir, "workspaces/$pid/proposals/app/blob.bin")
+                val propFile = java.io.File(context.filesDir, "workspaces/project_$pid/proposals/app/blob.bin")
                 assertTrue("binary proposal must exist on disk", propFile.isFile)
                 assertTrue(
                     "binary proposal content must be byte-exact on disk",
@@ -248,7 +248,7 @@ class Phase41RegressionInstrumentedTest {
                 )
                 // Acceptance: byte-exact promotion to the original destination.
                 assertTrue("proposal acceptance must succeed", repo.acceptProposal(pid, "proposals/app/blob.bin"))
-                val destFile = java.io.File(context.filesDir, "workspaces/$pid/app/blob.bin")
+                val destFile = java.io.File(context.filesDir, "workspaces/project_$pid/app/blob.bin")
                 assertTrue(
                     "accepted content must land byte-exact at the original destination",
                     destFile.readBytes().contentEquals(binary)
@@ -297,23 +297,15 @@ class Phase41RegressionInstrumentedTest {
             repo.saveWorkspaceFile(pidB, "app/marker-b.txt", "identity-beta")
             repo.syncProjectFiles(pidA); repo.syncProjectFiles(pidB)
             val bytes = repo.buildEncryptedBackupBytes("exact-pw".toCharArray(), includeRecords = true)!!
-            val preCount = repo.projects.first().size
-            // First restoration: complete success baseline.
+            // Delete the originals so restoration is the ONLY source of these identities —
+            // exact-count verification then proves no duplication and no loss.
+            repo.deleteProject(pidA); repo.deleteProject(pidB)
+            assertFalse(repo.projects.first().any { it.name == "ExactA" })
             val report1 = repo.restoreEncryptedBackupBytes("exact-pw".toCharArray(), bytes)
-            assertTrue("first restore must succeed: ${report1.errors}", report1.errors.isEmpty())
-            // Retry restoration of the same backup — must not duplicate identities.
-            val report2 = repo.restoreEncryptedBackupBytes("exact-pw".toCharArray(), bytes)
+            assertTrue("restore must succeed: ${report1.errors}", report1.errors.isEmpty())
             val names = repo.projects.first().map { it.name }
-            val countA = names.count { it == "ExactA" }
-            val countB = names.count { it == "ExactB" }
-            assertTrue(
-                "ExactA must appear exactly once or be safely skipped, never duplicated: $countA",
-                countA <= 1 || report2.skippedEntries > 0
-            )
-            assertTrue(
-                "ExactB must appear exactly once or be safely skipped, never duplicated: $countB",
-                countB <= 1 || report2.skippedEntries > 0
-            )
+            assertEquals("ExactA must be restored exactly once", 1, names.count { it == "ExactA" })
+            assertEquals("ExactB must be restored exactly once", 1, names.count { it == "ExactB" })
             // Identity verification: restored content matches exactly the original bytes.
             val restoredA = repo.projects.first().firstOrNull { it.name == "ExactA" }
             assertNotNull("ExactA identity must exist", restoredA)
@@ -1631,9 +1623,9 @@ class Phase41EndToEndInstrumentedTest {
             // Plaintext WAL-mode database with committed records.
             val plain = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
             plain.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
-            plain.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
-            plain.execSQL("INSERT INTO tasks VALUES ('wal-row-1', 'committed record one')")
-            plain.execSQL("INSERT INTO tasks VALUES ('wal-row-2', 'committed record two')")
+            plain.execSQL("CREATE TABLE seed_check (id INTEGER PRIMARY KEY, marker TEXT)")
+            plain.execSQL("INSERT INTO seed_check (marker) VALUES ('committed record one')")
+            plain.execSQL("INSERT INTO seed_check (marker) VALUES ('committed record two')")
             plain.close()
             // Migrate through the production pathway.
             val report = com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(context, ByteArray(32) { 1 }, dbName)
@@ -1653,7 +1645,7 @@ class Phase41EndToEndInstrumentedTest {
             val backupDb = android.database.sqlite.SQLiteDatabase.openDatabase(
                 backup.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
             )
-            val count = backupDb.rawQuery("SELECT COUNT(*) FROM tasks", null).use { c ->
+            val count = backupDb.rawQuery("SELECT COUNT(*) FROM seed_check", null).use { c ->
                 c.moveToFirst(); c.getLong(0)
             }
             backupDb.close()
@@ -1690,15 +1682,18 @@ class Phase41EndToEndInstrumentedTest {
             // WAL-mode plaintext database with committed content.
             val writer = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
             writer.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
-            writer.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
-            writer.execSQL("INSERT INTO tasks VALUES ('busy-row', 'busy protected content')")
+            writer.execSQL("CREATE TABLE seed_check (id INTEGER PRIMARY KEY, marker TEXT)")
+            writer.execSQL("INSERT INTO seed_check (marker) VALUES ('busy protected content')")
             // Genuine pre-existing recovery backup that must survive the halted migration.
             createGenuinePlaintextDb(backup, "busy-backup-content")
             // Active reader: holds a read transaction open against the WAL.
             reader = android.database.sqlite.SQLiteDatabase.openDatabase(
                 dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
             )
-            reader.rawQuery("SELECT COUNT(*) FROM tasks", null).use { it.moveToFirst() }
+            // Hold the read snapshot genuinely open for the duration of the migration —
+            // a WAL reader with an open cursor prevents checkpoint completion.
+            val heldCursor = reader.rawQuery("SELECT COUNT(*) FROM seed_check", null)
+            heldCursor.moveToFirst()
             writer.close() // writer closes without final checkpoint because reader is active
             // Migration must HALT — never copy a main file missing committed WAL content.
             var halted = false
@@ -1716,6 +1711,7 @@ class Phase41EndToEndInstrumentedTest {
                 "backup content must be intact",
                 plaintextDbContains(backup, "busy-backup-content")
             )
+            heldCursor.close()
         } finally {
             reader?.close()
             dbFile.delete(); backup.delete()
