@@ -933,7 +933,8 @@ class Phase41EndToEndInstrumentedTest {
         val managedPeakBudget = managedPeakBudgetBytes(estimated)
         val nativePeakBudget = nativePeakBudgetBytes(estimated)
         val rssPeakBudget = rssPeakBudgetBytes(estimated)
-        val managedIncrease = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
+        val managedOccupancyIncrease = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
+        val managedLiveIncrease = medianLong(evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes })
         val nativeIncrease = medianLong(evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes })
         val rssIncrease = medianLong(evidence.memoryRepetitions.map { it.rssIncreaseBytes })
         evidence.memoryRepetitions.forEachIndexed { index, repetition ->
@@ -971,10 +972,16 @@ class Phase41EndToEndInstrumentedTest {
             )
         }
         assertTrue(
-            "${evidence.rowCount} rows: DURING-export managed live-memory median increase " +
-                "${managedIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
+            "${evidence.rowCount} rows: DURING-export managed occupancy median increase " +
+                "${managedOccupancyIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
                 "(~${estimated / 1024} KiB uncompressed estimate; backup ${evidence.backupBytes / 1024} KiB)",
-            managedIncrease < managedPeakBudget
+            managedOccupancyIncrease < managedPeakBudget
+        )
+        assertTrue(
+            "${evidence.rowCount} rows: confirmed-post-GC managed live-memory median increase " +
+                "${managedLiveIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
+                "and must not exceed occupancy evidence",
+            managedLiveIncrease < managedPeakBudget && managedLiveIncrease <= managedOccupancyIncrease
         )
         assertTrue(
             "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
