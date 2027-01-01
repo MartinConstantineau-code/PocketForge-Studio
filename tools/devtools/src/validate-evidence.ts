@@ -14,7 +14,14 @@ function filesRecursive(dir: string): string[] {
   });
 }
 
-const evidenceFiles = filesRecursive(artifactDir).filter((path) => /\.(csv|json)$/i.test(path));
+const evidenceFiles = filesRecursive(artifactDir).filter((path) => {
+  if (!/\.(csv|json)$/i.test(path)) return false;
+  // Accepted-baseline revalidation artifacts are intentionally bound to the
+  // Phase 4.1 merge SHA rather than the candidate SHA. They are validated
+  // separately by validate_phase41_baseline_artifact.py; treating them as
+  // candidate evidence would make same-job baseline comparison impossible.
+  return !/phase41-baseline-[^/\\]*\.(csv|json)$/i.test(path);
+});
 if (evidenceFiles.length === 0) {
   console.error(`no CSV/JSON evidence files found in ${artifactDir}`);
   process.exit(1);
