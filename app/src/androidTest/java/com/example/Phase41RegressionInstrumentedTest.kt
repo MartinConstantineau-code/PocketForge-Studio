@@ -1669,6 +1669,114 @@ class Phase41EndToEndInstrumentedTest {
     }
 
     /**
+     * Round-11 P0-1: an active reader holding the WAL open makes the checkpoint busy —
+     * migration must HALT safely with the existing backup and plaintext source untouched.
+     */
+    @Test
+    fun activeReaderBusyCheckpointHaltsMigrationSafely() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_wal_busy.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        var reader: android.database.sqlite.SQLiteDatabase? = null
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.absolutePath + "-wal").delete()
+            java.io.File(dbFile.absolutePath + "-shm").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            // WAL-mode plaintext database with committed content.
+            val writer = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
+            writer.execSQL("PRAGMA journal_mode=WAL")
+            writer.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            writer.execSQL("INSERT INTO tasks VALUES ('busy-row', 'busy protected content')")
+            // Genuine pre-existing recovery backup that must survive the halted migration.
+            createGenuinePlaintextDb(backup, "busy-backup-content")
+            // Active reader: holds a read transaction open against the WAL.
+            reader = android.database.sqlite.SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            )
+            reader.rawQuery("SELECT COUNT(*) FROM tasks", null).use { it.moveToFirst() }
+            writer.close() // writer closes without final checkpoint because reader is active
+            // Migration must HALT — never copy a main file missing committed WAL content.
+            var halted = false
+            try {
+                com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: IllegalStateException) {
+                halted = true
+            } catch (e: Exception) {
+                halted = true
+            }
+            assertTrue("migration must halt when snapshot consistency cannot be established", halted)
+            // The pre-existing recovery backup must be UNTOUCHED.
+            assertTrue("recovery backup must survive a halted migration", backup.isFile)
+            assertTrue(
+                "backup content must be intact",
+                plaintextDbContains(backup, "busy-backup-content")
+            )
+        } finally {
+            reader?.close()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.absolutePath + "-wal").delete()
+            java.io.File(dbFile.absolutePath + "-shm").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
+     * Round-11 P0-1: a writer modifying the database mid-copy invalidates the snapshot —
+     * migration must halt and the staged copy must be deleted.
+     */
+    @Test
+    fun concurrentWriteDuringCopyHaltsMigrationSafely() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbName = "preview_wal_concurrent.db"
+        val dbFile = context.getDatabasePath(dbName)
+        val backup = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup")
+        try {
+            dbFile.parentFile?.mkdirs()
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            createGenuinePlaintextDb(dbFile, "concurrent-original")
+            createGenuinePlaintextDb(backup, "concurrent-backup-content")
+            // Simulate a concurrent writer: mutate the source between digest and copy.
+            com.example.data.local.LegacyDatabaseMigration.preCopyHookForTesting = { f ->
+                f.appendBytes(byteArrayOf(0x0A, 0x0B, 0x0C))
+            }
+            var halted = false
+            try {
+                com.example.data.local.LegacyDatabaseMigration.migrateIfNeeded(context, ByteArray(32) { 1 }, dbName)
+            } catch (e: Exception) {
+                halted = true
+            } finally {
+                com.example.data.local.LegacyDatabaseMigration.preCopyHookForTesting = null
+            }
+            assertTrue("concurrent modification must halt migration", halted)
+            assertTrue("pre-existing backup must survive", backup.isFile)
+            assertTrue(
+                "backup content must be intact",
+                plaintextDbContains(backup, "concurrent-backup-content")
+            )
+            val staged = java.io.File(dbFile.parentFile, dbName + ".pre-encryption-backup.staged")
+            assertFalse("invalid staged snapshot must be deleted", staged.exists())
+        } finally {
+            com.example.data.local.LegacyDatabaseMigration.preCopyHookForTesting = null
+            dbFile.delete(); backup.delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-state").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-completed-at").delete()
+            java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    /**
      * Round-11 P0-3: valid encrypted database WITHOUT provenance evidence — authority
      * is uncertain, and uncertain authority must NEVER authorize destruction even when
      * retention is long expired.

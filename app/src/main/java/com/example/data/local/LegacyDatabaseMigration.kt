@@ -18,6 +18,10 @@ import java.io.File
  * - Validation compares table inventory and per-table row counts before accepting.
  */
 object LegacyDatabaseMigration {
+    /** TEST-ONLY: invoked between the pre-copy digest and the copy. Never set in production. */
+    @Volatile
+    var preCopyHookForTesting: ((java.io.File) -> Unit)? = null
+
     const val MAIN_DB_NAME = "forgelocal_encrypted_studio.db"
     private const val BACKUP_SUFFIX = ".pre-encryption-backup"
     private const val TEMP_SUFFIX = ".migration-tmp"
@@ -655,6 +659,7 @@ object LegacyDatabaseMigration {
         // and again after — any divergence means a writer modified the database mid-copy
         // and the snapshot is invalid.
         val preCopyDigest = sha256File(dbFile)
+        preCopyHookForTesting?.invoke(dbFile)
         dbFile.copyTo(stagedBackup, overwrite = false)
         val postCopyDigest = sha256File(dbFile)
         if (preCopyDigest != postCopyDigest) {
