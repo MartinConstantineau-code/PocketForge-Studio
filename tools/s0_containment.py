@@ -4,6 +4,10 @@
 This harness uses Linux bubblewrap namespaces plus inherited rlimits. It does not simulate
 containment: every verified row is a positive or negative execution result. Exit 77 means the
 host cannot support the required namespace mechanism and no containment claim is made.
+
+Scope is deliberately narrow: only the fixed, reviewed synthetic workloads below are executed.
+Arbitrary, user-generated, model-generated or subprocess-spawning workloads are outside the
+proved S0 scope and must be refused until process-tree containment is separately proved.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +28,54 @@ PYTHON = "/usr/bin/python3"
 MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
 CPU_LIMIT_SECONDS = 1
 FILE_LIMIT_BYTES = 1024 * 1024
+OUTPUT_LIMIT_BYTES = 64 * 1024
+WORKSPACE_AUDIT_LIMIT_BYTES = 2 * 1024 * 1024
+SECRET_CANARY_NAME = "PFO_S0_SECRET_CANARY"
+SECRET_CANARY_VALUE = "synthetic-host-only-secret"
+
+
+def capability(name: str, status: str, evidence: str) -> dict:
+    return {"name": name, "status": status, "evidence": evidence}
+
+
+def sandbox_environment() -> dict[str, str]:
+    # Deliberately do not copy os.environ. CI credentials, cloud tokens and arbitrary host
+    # variables are stripped before the sandbox process is launched.
+    return {
+        "HOME": "/workspace",
+        "PATH": "/usr/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+def read_bounded(pipe, state: dict, key: str, limit: int) -> None:
+    tail = bytearray()
+    while True:
+        chunk = pipe.read(4096)
+        if not chunk:
+            break
+        state[key + "TotalBytes"] += len(chunk)
+        if state[key + "TotalBytes"] > limit:
+            state[key + "Overflow"] = True
+            continue
+        tail.extend(chunk)
+        if len(tail) > limit:
+            del tail[: len(tail) - limit]
+    state[key] = bytes(tail).decode("utf-8", errors="replace")
+
+
+def workspace_size(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file():
+                total += item.stat().st_size
+        except OSError:
+            pass
+    return total
 
 
 def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
@@ -35,6 +88,7 @@ def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
         "--unshare-all",
         "--die-with-parent",
         "--new-session",
+        "--clearenv",
         "--proc",
         "/proc",
         "--dev",
@@ -59,6 +113,9 @@ def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
         "--setenv",
         "PATH",
         "/usr/bin",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
         PYTHON,
         "-c",
         code,
@@ -68,27 +125,45 @@ def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         start_new_session=True,
+        env=sandbox_environment(),
     )
+    state = {
+        "stdout": "",
+        "stderr": "",
+        "stdoutTotalBytes": 0,
+        "stderrTotalBytes": 0,
+        "stdoutOverflow": False,
+        "stderrOverflow": False,
+    }
+    readers = [
+        threading.Thread(target=read_bounded, args=(process.stdout, state, "stdout", OUTPUT_LIMIT_BYTES), daemon=True),
+        threading.Thread(target=read_bounded, args=(process.stderr, state, "stderr", OUTPUT_LIMIT_BYTES), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    timed_out = False
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
-        timed_out = False
+        process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        stdout, stderr = process.communicate()
         timed_out = True
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+    for reader in readers:
+        reader.join(timeout=1)
     return {
         "returncode": process.returncode,
-        "stdout": stdout[-2000:],
-        "stderr": stderr[-2000:],
+        "stdout": state["stdout"][-2000:],
+        "stderr": state["stderr"][-2000:],
+        "stdoutTotalBytes": state["stdoutTotalBytes"],
+        "stderrTotalBytes": state["stderrTotalBytes"],
+        "outputOverflow": state["stdoutOverflow"] or state["stderrOverflow"],
         "timedOut": timed_out,
         "elapsedMs": int((time.monotonic() - started) * 1000),
     }
-
-
-def capability(name: str, status: str, evidence: str) -> dict:
-    return {"name": name, "status": status, "evidence": evidence}
 
 
 def main() -> int:
@@ -96,6 +171,19 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=ROOT / "build/s0-containment.json")
     args = parser.parse_args()
 
+    names = [
+        "environment-isolation-negative",
+        "output-capture-limit-negative",
+        "workspace-write",
+        "filesystem-isolation-negative",
+        "network-isolation-negative",
+        "memory-limit-negative",
+        "file-size-limit-negative",
+        "cpu-limit-negative",
+        "workload-termination",
+        "workspace-usage-bounded",
+        "workspace-cleanup",
+    ]
     results = []
     unsupported = []
     if sys.platform != "linux":
@@ -105,42 +193,66 @@ def main() -> int:
     if not Path(PYTHON).exists():
         unsupported.append(f"{PYTHON} is unavailable")
     if unsupported:
-        for name in [
-            "workspace-write",
-            "filesystem-isolation-negative",
-            "network-isolation-negative",
-            "memory-limit-negative",
-            "file-size-limit-negative",
-            "cpu-limit-negative",
-            "workload-termination",
-            "workspace-cleanup",
-        ]:
+        for name in names:
             results.append(capability(name, "skipped", "; ".join(unsupported)))
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps({"schemaVersion": 1, "overall": "skipped", "capabilities": results}, indent=2) + "\n")
+        args.output.write_text(json.dumps({"schemaVersion": 2, "overall": "skipped", "capabilities": results}, indent=2) + "\n")
         print("S0 containment unsupported; checks skipped loudly: " + "; ".join(unsupported))
         return 77
 
     workspace = Path(tempfile.mkdtemp(prefix="pocketforge-s0-", dir=ROOT / "research/s0"))
     canary = Path(tempfile.gettempdir()) / f"pocketforge-s0-canary-{os.getpid()}"
     canary.write_text("host-only-canary\n")
+    overall = "failed"
+    exit_code = 1
     try:
-        support = run_contained(workspace, "print(' containment-ok')", timeout=3)
+        support = run_contained(workspace, "print('containment-ok')", timeout=3)
         if support["returncode"] != 0:
-            for name in [
-                "workspace-write",
-                "filesystem-isolation-negative",
-                "network-isolation-negative",
-                "memory-limit-negative",
-                "file-size-limit-negative",
-                "cpu-limit-negative",
-                "workload-termination",
-                "workspace-cleanup",
-            ]:
+            for name in names:
                 results.append(capability(name, "skipped", "bubblewrap namespace creation failed: " + support["stderr"].strip()))
             overall = "skipped"
             exit_code = 77
         else:
+            os.environ[SECRET_CANARY_NAME] = SECRET_CANARY_VALUE
+            env_code = (
+                "import os; "
+                f"print('canaryPresent=%s home=%s path=%s github=%s cloud=%s' % ({SECRET_CANARY_NAME!r} in os.environ, os.environ.get('HOME'), os.environ.get('PATH'), any(k.startswith('GITHUB_') for k in os.environ), any(k.startswith(('AWS_','AZURE_','GOOGLE_','GCLOUD_') ) for k in os.environ)))"
+            )
+            env_probe = run_contained(workspace, env_code)
+            env_ok = (
+                env_probe["returncode"] == 0
+                and "canaryPresent=False" in env_probe["stdout"]
+                and "home=/workspace" in env_probe["stdout"]
+                and "path=/usr/bin" in env_probe["stdout"]
+                and "github=False" in env_probe["stdout"]
+                and "cloud=False" in env_probe["stdout"]
+            )
+            results.append(
+                capability(
+                    "environment-isolation-negative",
+                    "verified" if env_ok else "failed",
+                    f"rc={env_probe['returncode']} stdout={env_probe['stdout'].strip()!r}",
+                )
+            )
+
+            output_probe = run_contained(
+                workspace,
+                "import sys; sys.stdout.write('x'*(256*1024)); sys.stdout.flush()",
+                timeout=3,
+            )
+            output_ok = (
+                output_probe["outputOverflow"]
+                and output_probe["stdoutTotalBytes"] > OUTPUT_LIMIT_BYTES
+                and len(output_probe["stdout"].encode()) <= 2000
+            )
+            results.append(
+                capability(
+                    "output-capture-limit-negative",
+                    "verified" if output_ok else "failed",
+                    f"capturedBytes={len(output_probe['stdout'].encode())} totalBytes={output_probe['stdoutTotalBytes']} overflow={output_probe['outputOverflow']} limit={OUTPUT_LIMIT_BYTES}",
+                )
+            )
+
             allowed = run_contained(workspace, "open('/workspace/allowed.txt','w').write('ok'); print(open('/workspace/allowed.txt').read())")
             results.append(
                 capability(
@@ -226,9 +338,19 @@ def main() -> int:
                     f"timedOut={term['timedOut']} elapsedMs={term['elapsedMs']} rc={term['returncode']}",
                 )
             )
+
+            used = workspace_size(workspace)
+            results.append(
+                capability(
+                    "workspace-usage-bounded",
+                    "verified" if used <= WORKSPACE_AUDIT_LIMIT_BYTES else "failed",
+                    f"workspaceBytes={used} auditLimit={WORKSPACE_AUDIT_LIMIT_BYTES}; fixed reviewed workloads only, arbitrary/subprocess workloads refused by scope",
+                )
+            )
             overall = "verified" if all(item["status"] == "verified" for item in results) else "failed"
             exit_code = 0 if overall == "verified" else 1
     finally:
+        os.environ.pop(SECRET_CANARY_NAME, None)
         canary.unlink(missing_ok=True)
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -245,8 +367,9 @@ def main() -> int:
         exit_code = 0 if overall == "verified" else 1
 
     payload = {
-        "schemaVersion": 1,
-        "mechanism": "bubblewrap Linux user/mount/network/pid namespaces plus inherited prlimit CPU/address-space/file-size limits",
+        "schemaVersion": 2,
+        "mechanism": "bubblewrap Linux user/mount/network/pid namespaces, cleared allowlisted environment, bounded output capture, inherited prlimit CPU/address-space/file-size limits, workspace-use audit",
+        "scope": "fixed reviewed synthetic workloads only; arbitrary/model-generated/subprocess-spawning workloads are refused until process-tree containment is proved",
         "overall": overall,
         "capabilities": results,
     }

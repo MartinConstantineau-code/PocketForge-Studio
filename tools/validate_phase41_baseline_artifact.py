@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Independent validation of the measurement-only Phase 4.1 baseline artifacts."""
+import csv
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+import validate_downloaded_artifact as common
+
+BASELINE_REQUIRED = [
+    "1k-records",
+    "10k-records",
+    "100k-records",
+    "interrupted-restoration-retry",
+]
+RUN_FIELDS = tuple(
+    f"{metric}_run_{index}"
+    for metric in ("export_ms", "restore_ms")
+    for index in range(1, 4)
+)
+
+
+def finite(value):
+    try:
+        import math
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number >= 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        return 2
+    path = sys.argv[1]
+    revision = sys.argv[2] if len(sys.argv) > 2 else "4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
+    memory_path = sys.argv[3] if len(sys.argv) > 3 else path.rsplit(".csv", 1)[0] + "-memory.csv"
+    expected_environment = "constrained" if "constrained" in os.path.basename(path) else "standard"
+    failures = []
+    try:
+        with open(path, newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    except Exception as exc:
+        print(f"baseline artifact unreadable: {exc}", file=sys.stderr)
+        return 1
+    scenarios = [row.get("scenario", "") for row in rows]
+    missing = [scenario for scenario in BASELINE_REQUIRED if scenario not in scenarios]
+    if missing:
+        failures.append(f"missing required baseline workflow rows: {missing}")
+    unexpected = [scenario for scenario in scenarios if scenario not in BASELINE_REQUIRED]
+    if unexpected:
+        failures.append(f"unexpected baseline workflow rows: {unexpected}")
+    if len(set(scenarios)) != len(scenarios):
+        failures.append("duplicate baseline workflow rows")
+    for row in rows:
+        if row.get("revision") != revision:
+            failures.append(f"baseline workflow row {row.get('scenario')!r} revision mismatch")
+        for field in ("export_ms", "restore_ms", "backup_bytes", *RUN_FIELDS):
+            if not finite(row.get(field)):
+                failures.append(f"baseline workflow row {row.get('scenario')!r} malformed/nonfinite {field}")
+                break
+        for metric in ("export_ms", "restore_ms"):
+            try:
+                runs = sorted(float(row[f"{metric}_run_{index}"]) for index in range(1, 4))
+                if float(row[metric]) != runs[1]:
+                    failures.append(f"baseline workflow row {row.get('scenario')!r} {metric} is not the repetition median")
+            except Exception:
+                pass
+    common.validate_csv_json_equivalence(path, rows, failures, "benchmark")
+    benchmark_metadata = common.validate_environment_metadata(rows, failures, "benchmark", expected_environment)
+    memory_metadata = common.validate_memory(memory_path, revision, failures, expected_environment) or set()
+    if benchmark_metadata and memory_metadata and next(iter(benchmark_metadata)) != next(iter(memory_metadata)):
+        failures.append("baseline benchmark/memory driver environment metadata divergence")
+    if failures:
+        print("PHASE41-BASELINE ARTIFACT VALIDATION FAILURE:", file=sys.stderr)
+        for failure in failures:
+            print("  - " + failure, file=sys.stderr)
+        return 1
+    print("phase41 baseline artifact validated: exact revision, environment metadata, repetitions and memory evidence")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

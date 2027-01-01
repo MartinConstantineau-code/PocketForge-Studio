@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Re-measure the accepted Phase 4.1 production baseline with the corrective
+# measurement-only v2 instrumentation overlay. The overlay is applied to a
+# disposable worktree; the reviewed candidate checkout is never rewritten.
+set -u
+
+ENVIRONMENT="${1:-standard}"
+if [ "$ENVIRONMENT" != "standard" ] && [ "$ENVIRONMENT" != "constrained" ]; then
+  echo "usage: $0 [standard|constrained]" >&2
+  exit 2
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BASELINE_SHA="4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
+PATCH_FILE="$ROOT/tools/benchmarking/phase41-measurement-v2-backport.patch"
+PATCH_SHA256="70c20c939fb3cf6692cbc30788f0dbab140997a3bc76905b0f87002c47399bdb"
+WORKTREE="${RUNNER_TEMP:-/tmp}/pocketforge-phase41-baseline-measurement"
+OUT_CSV="$ROOT/phase41-baseline-${ENVIRONMENT}-benchmark-results.csv"
+
+set -e
+actual_patch_hash="$(sha256sum "$PATCH_FILE" | awk '{print $1}')"
+if [ "$actual_patch_hash" != "$PATCH_SHA256" ]; then
+  echo "baseline measurement overlay digest mismatch: $actual_patch_hash" >&2
+  exit 1
+fi
+if git -C "$ROOT" worktree list --porcelain | grep -Fqx "worktree $WORKTREE"; then
+  git -C "$ROOT" worktree remove --force "$WORKTREE"
+else
+  rm -rf "$WORKTREE"
+fi
+if ! git -C "$ROOT" cat-file -e "$BASELINE_SHA^{commit}" 2>/dev/null; then
+  git -C "$ROOT" fetch --depth=1 origin "$BASELINE_SHA"
+fi
+git -C "$ROOT" worktree add --detach "$WORKTREE" "$BASELINE_SHA" >/dev/null
+cd "$WORKTREE"
+git apply --check "$PATCH_FILE"
+git apply "$PATCH_FILE"
+# Prove that the applied overlay is exactly the reviewed measurement-only patch:
+# reversing it must restore a clean accepted-baseline worktree.
+git apply --reverse --check "$PATCH_FILE"
+
+FILTER="com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering"
+adb logcat -G 4M 2>/dev/null || true
+adb logcat -c 2>/dev/null || true
+set +e
+./gradlew :app:connectedDebugAndroidTest --no-daemon \
+  "-Pandroid.testInstrumentationRunnerArguments.class=$FILTER" \
+  "-Pandroid.testInstrumentationRunnerArguments.revision=$BASELINE_SHA" \
+  "-Pandroid.testInstrumentationRunnerArguments.environment=$ENVIRONMENT"
+TEST_RC=$?
+set -e
+
+cd "$ROOT"
+COLLECT_RC=0
+EXPECTED_REVISION="$BASELINE_SHA" python3 tools/collect_benchmark_evidence.py "$OUT_CSV" "$ENVIRONMENT" || COLLECT_RC=$?
+if [ -f "$OUT_CSV" ]; then
+  EXPECTED_REVISION="$BASELINE_SHA" EXPECTED_ENVIRONMENT="$ENVIRONMENT" bash tools/validate_benchmark_csv.sh "$OUT_CSV" 2 || COLLECT_RC=1
+fi
+if [ "$TEST_RC" -ne 0 ]; then
+  echo "accepted-baseline revalidation instrumentation failed" >&2
+  exit "$TEST_RC"
+fi
+if [ "$COLLECT_RC" -ne 0 ]; then
+  echo "accepted-baseline revalidation evidence failed validation" >&2
+  exit "$COLLECT_RC"
+fi
+printf 'accepted Phase 4.1 baseline revalidated with measurement overlay %s\n' "$PATCH_SHA256"

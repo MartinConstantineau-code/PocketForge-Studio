@@ -1,5 +1,7 @@
 # Phase 4.2A corrective review report
 
+Superseded for the 2027-01-01 independent audit by `PHASE_4_2A_AUDIT_CORRECTIVE_REPORT.md`. This older report is retained as historical implementation context only; where methodology or evidence differs, the audit corrective report and exact-head CI evidence control.
+
 This document maps the independent review findings to concrete implementation and verification. It does not declare Phase 4.2A accepted. The exact final reviewed commit SHA and CI run links must be recorded in the pull-request evidence after the final commit because a commit cannot contain its own hash.
 
 ## Finding 1 — S0 containment

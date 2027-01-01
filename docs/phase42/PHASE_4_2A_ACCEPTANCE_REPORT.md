@@ -20,8 +20,8 @@
 | Revision-bound evidence validation | strict exact-SHA/schema/device/build/repetition validation for performance evidence and downloaded artifacts, plus registered new-capability procedure and mandatory/optional gate matrix | `tools/check_performance_regression.py`, `tools/check_workflow_performance_regression.py`, `tools/devtools/src/validate-evidence.ts`, `docs/phase42/PERFORMANCE_BASELINE.md` |
 | S0 containment | threat model, Linux disposable bubblewrap harness, resource limits, negative denial tests, explicit skip/fail/verified states and offline network probe | `research/s0`, `docs/phase42/S0_THREAT_MODEL.md`, `tools/s0_containment.py` |
 | Production WebView hooks | production bridge no longer exposes `testCheckpointHit`; instrumentation-only subclass preserves process-death tests; assembled release DEX verified | `OfflineAppRuntimeWebView.kt`, `ProcessDeathTest.kt`, `tools/verify_release_js_interface.py` |
-| Performance baseline | accepted emulator baseline and numerical thresholds preserved; startup/workflow regression validation integrated into CI | `docs/phase42/performance/baseline-android.json`, `docs/phase42/PERFORMANCE_BASELINE.md` |
-| Corrective review mapping | every independent finding mapped to implementation, evidence and residual limitations | `docs/phase42/PHASE_4_2A_CORRECTIVE_REVIEW.md` |
+| Performance baseline | accepted emulator baseline revalidated under protocol v2; startup/workflow regression validation integrated into CI | `docs/phase42/performance/baseline-android.json`, `docs/phase42/PERFORMANCE_BASELINE.md` |
+| Corrective review mapping | every independent finding mapped to implementation, evidence and residual limitations | `docs/phase42/PHASE_4_2A_AUDIT_CORRECTIVE_REPORT.md` |
 | Residual risks | explicit register of open/partially mitigated limitations | `docs/phase42/PHASE_4_2A_RESIDUAL_RISKS.md` |
 | Phase 4.1 preservation | production Kotlin/SQLCipher persistence, recovery tests and Compose UI not migrated or replaced | no production cutover in diff |
 
@@ -58,22 +58,17 @@ Local corrective-pass evidence before the final push:
 - TypeScript evidence tooling: compiled successfully and recognizes explicit `evidenceRevision` keys.
 - Generated bindings: regenerated locally with pinned FRB 2.13.0/Pigeon inputs; CI fails on unexpected regeneration diffs.
 - Production validation: `assembleDebug`, unit tests, lint, release assembly and release-DEX bridge verification passed locally after the KDF correction. The 38-test `Phase41EndToEndInstrumentedTest` class passed locally, including backup memory, recovery, concurrency, corruption and compatibility coverage. Final exact-head CI must still confirm all instrumentation suites.
-- Corrected memory evidence example from the local full instrumented class: streaming 1,001-row median RSS increase was 200,704 bytes with worst repetition 700,416 bytes (thresholds 1,148,928/1,253,376); streaming 100,001-row median RSS increase was 2,387,968 bytes with worst repetition 2,834,432 bytes (thresholds 4,068,556/4,438,426). The local full-class duration evidence was host-load-affected and is not used as final acceptance evidence.
+- Local corrective measurements are summarized only in the audit corrective report. They informed pre-registration and are not final acceptance evidence.
 
 Final evidence must be the exact-head CI run linked in the pull request after push. Local evidence is not a substitute for exact-SHA CI evidence. The final commit SHA cannot be embedded inside this same commit and is therefore recorded externally in the PR evidence.
 
 ## Accepted Android performance baseline registration
 
-Cold-start emulator baseline measured before any production-affecting 4.2A changes:
+The original v1 measurements are historical provenance only. Following the independent audit, acceptance evidence uses protocol v2: the accepted Phase 4.1 merge commit is re-measured with a pinned measurement-only overlay and compared with the exact-head candidate under the same controlled emulator conditions. Machine-registered values live in `docs/phase42/performance/baseline-android.json`; the detailed method is in `PERFORMANCE_BASELINE.md`.
 
-| Metric | Baseline | Registered maximum |
-|---|---:|---:|
-| cold start median | 3,136 ms | 3,449 ms |
-| cold start worst of 5 | 3,457 ms | 4,148 ms |
-| post-launch total PSS | 135,780 KiB | 149,358 KiB |
-| debug APK size | 80,798,806 B | 88,878,686 B |
+Startup evidence uses one post-install priming launch followed by five force-stop process-cold starts. Backup memory evidence uses five repetitions with independent continuous occupancy and native/RSS sampling, separately labelled confirmed-post-GC live memory, actual GC/sample accounting and hard per-run streaming budgets. Full backup/restore evidence uses three complete production export/delete/restore/inventory cycles. Median, worst-repetition and variance gates are enforced; constrained-environment thresholds fail closed if not explicitly registered.
 
-Backup/restore workflow baselines are machine-registered in `docs/phase42/performance/baseline-android.json` from exact-head CI run `53070922167` at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. Existing median thresholds were preserved; streaming-memory evidence now requires five repetitions, median consistency and additional worst-repetition gates rather than relaxed limits.
+The corrective implementation and finding-by-finding evidence map is `PHASE_4_2A_AUDIT_CORRECTIVE_REPORT.md`.
 
 ## Explicit limitations
 
@@ -84,13 +79,14 @@ Backup/restore workflow baselines are machine-registered in `docs/phase42/perfor
 5. Web uses generated Rust/WASM artifacts and a cross-origin-isolated local smoke test. Browser persistence, COOP/COEP deployment constraints, WASM threading behavior and browser durability remain unaccepted. The release web build still emits upstream warnings about unstable WASM atomics and an `invalid_runtime_check_with_js_interop_types` lint inside `flutter_rust_bridge` 2.13.0; those warnings are evidence limitations, not silently resolved defects.
 6. Android emulator evidence is not physical-device evidence. Startup comparisons require the registered emulator configuration and controlled host conditions.
 7. Offline/network containment currently proves Linux namespace behavior with a policy-aware connectivity probe; it is not a complete application firewall and does not yet prove Android generated-app network isolation.
-8. S0 process-count/fork-bomb containment is incomplete; CPU, memory and file-size limits are verified but process-count limiting is not claimed.
+8. S0 process-count/fork-bomb containment is incomplete; CPU, memory, bounded-output and file-size limits are verified for fixed synthetic workloads, but process-count limiting and arbitrary subprocess/model-generated workloads are not claimed.
 9. The production WebView bridge no longer exposes the test-only method, but the inert release `MutationTestCheckpoints` compatibility shim still exists in release bytecode as a fail-safe.
 10. Reproducibility is proven only for selected artifacts in the same environment. Signed release APKs and all Flutter platform artifacts are not yet cross-machine bit-for-bit reproducibility claims.
 11. Gradle lockfiles pin versions without artifact digests; Flutter engine runtime artifacts require a future provenance strategy because legitimate ABI filtering prevents global runtime locking.
-12. Bouncy Castle is a broad cryptographic dependency introduced for allocation-stable PBKDF2. It is version-locked and not registered as a global provider, but vulnerability/license tooling and optional future minimization remain open.
+12. Bouncy Castle is a broad cryptographic dependency introduced for allocation-stable PBKDF2. It is version-locked, hash/provenance/license reviewed, not registered as a global provider and currently has a zero-result point-in-time OSV query; continuous vulnerability/license tooling and optional future minimization remain open.
 13. Semantic-duplication checks reject known reimplementation patterns in experimental adapters, but they are static boundary controls rather than a future multi-language parity suite.
 14. Go is absent. Any future introduction requires a separate written justification.
+15. Direct panic injection is runtime-verified at the Android Flutter/FRB boundary and unit-verified in Rust, but explicitly skipped in the Linux Flutter test harness because that harness terminates during native Rust panic unwinding. Linux panic-containment assurance is therefore partial.
 
 ## Rollback procedures
 
@@ -123,6 +119,6 @@ New foundation jobs are additive. Reverting workflow job definitions does not af
 - [ ] Windows runtime smoke and web runtime smoke evidence is classified accurately.
 - [ ] S0 containment evidence distinguishes verified, failed and skipped capabilities and does not claim unsupported process-count containment.
 - [ ] Release test-hook exclusion is verified in the assembled release APK DEX.
-- [ ] Startup and workflow performance evidence passes strict exact-SHA/schema/device/build validation without weakened thresholds.
+- [ ] Startup and workflow performance evidence passes strict exact-SHA/schema/device/build validation with preserved guardrail ratios and unloosened hard streaming/data-integrity bounds.
 - [ ] Negative architecture, documentation-consistency and performance controls pass.
 - [ ] No production persistence migration, Compose replacement, destructive schema change or mandatory cloud dependency was introduced.

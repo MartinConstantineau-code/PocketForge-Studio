@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const MAX_ACTIVE_OPERATIONS: usize = 32;
 pub const MAX_RETAINED_OPERATIONS: usize = 64;
+pub const RESERVED_OPERATION_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationState {
@@ -25,12 +27,26 @@ pub struct OperationRecord {
     pub completed_steps: u32,
     pub sequence: u64,
     pub execution_started: bool,
+    pub execution_owner: Option<u64>,
+    pub reserved_at: Instant,
+    pub started_at: Option<Instant>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct OperationRegistry {
     pub records: HashMap<String, OperationRecord>,
     pub next_sequence: u64,
+    pub next_execution_owner: u64,
+}
+
+impl Default for OperationRegistry {
+    fn default() -> Self {
+        Self {
+            records: HashMap::new(),
+            next_sequence: 0,
+            next_execution_owner: 0,
+        }
+    }
 }
 
 impl OperationRegistry {
@@ -65,9 +81,35 @@ impl OperationRegistry {
                 completed_steps: 0,
                 sequence: self.next_sequence,
                 execution_started: false,
+                execution_owner: None,
+                reserved_at: Instant::now(),
+                started_at: None,
             },
         );
         self.prune_terminal();
+    }
+
+    pub fn allocate_execution_owner(&mut self) -> u64 {
+        self.next_execution_owner = self.next_execution_owner.saturating_add(1);
+        self.next_execution_owner
+    }
+
+    pub fn expire_abandoned(&mut self, max_reserved_age: Duration) -> u32 {
+        let now = Instant::now();
+        let mut expired = 0;
+        for record in self.records.values_mut() {
+            if !record.state.terminal()
+                && !record.execution_started
+                && now.duration_since(record.reserved_at) >= max_reserved_age
+            {
+                record.state = OperationState::TimedOut;
+                expired += 1;
+            }
+        }
+        if expired > 0 {
+            self.prune_terminal();
+        }
+        expired
     }
 }
 

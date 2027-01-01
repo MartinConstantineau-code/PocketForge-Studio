@@ -11,7 +11,7 @@ import time
 
 PACKAGE = "com.aistudio.forgelocal.vqxkzn"
 ACTIVITY = "com.example.MainActivity"
-MEASUREMENT_SCHEMA = "pocketforge.android.performance/v1"
+MEASUREMENT_SCHEMA = "pocketforge.android.performance/v2"
 
 
 def adb(*args: str) -> str:
@@ -43,15 +43,31 @@ def main() -> int:
         raise SystemExit(f"APK missing: {args.apk}")
 
     subprocess.run(["adb", "install", "-r", str(args.apk)], check=True, stdout=subprocess.DEVNULL)
+    # The very first launch after package installation can report LaunchState UNKNOWN
+    # rather than a cold-start TotalTime on API 35 emulators. Prime then force-stop the
+    # process so every recorded repetition is a genuine process-cold start under the
+    # same protocol for baseline and candidate.
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/{ACTIVITY}")
+    time.sleep(2)
+    adb("shell", "am", "force-stop", PACKAGE)
+    time.sleep(1)
     times = []
-    for _ in range(args.runs):
+    attempts = 0
+    while len(times) < args.runs:
         adb("shell", "am", "force-stop", PACKAGE)
         time.sleep(1)
         output = adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/{ACTIVITY}")
         match = re.search(r"TotalTime:\s*(\d+)", output)
-        if not match:
+        if match:
+            times.append(int(match.group(1)))
+            attempts = 0
+            continue
+        attempts += 1
+        # API 35 occasionally reports UNKNOWN immediately after a reinstall or an
+        # interrupted prime. Do not substitute WaitTime and do not record a partial
+        # repetition: force-stop and retry the same cold-start measurement.
+        if "LaunchState: UNKNOWN" not in output or attempts > 2:
             raise RuntimeError(f"TotalTime missing from am start output: {output}")
-        times.append(int(match.group(1)))
     time.sleep(2)
     meminfo = adb("shell", "dumpsys", "meminfo", PACKAGE)
     pss = re.search(r"TOTAL PSS:\s*(\d+)", meminfo)

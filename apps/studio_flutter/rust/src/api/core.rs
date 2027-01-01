@@ -1,12 +1,15 @@
 use std::fmt::{Display, Formatter};
 
-use crate::operation_registry::{registry_lock, OperationState, MAX_ACTIVE_OPERATIONS};
+use crate::operation_registry::{
+    registry_lock, OperationRegistry, OperationState, MAX_ACTIVE_OPERATIONS, RESERVED_OPERATION_TTL,
+};
 use pocketforge_domain::{
     admit_workload as domain_admit_workload, validate_project_spec as domain_validate_project_spec,
     CoreError as DomainError, CoreErrorCode as DomainErrorCode, ProjectSpec,
     ResourceBudget as DomainResourceBudget, ResourceUse as DomainResourceUse,
     WorkloadKind as DomainWorkloadKind, CORE_VERSION,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeErrorCode {
@@ -16,6 +19,7 @@ pub enum BridgeErrorCode {
     Cancelled,
     DeadlineExceeded,
     Conflict,
+    PanicContained,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,12 +179,7 @@ fn validate_operation_id(operation_id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-fn validate_probe_arguments(
-    operation_id: &str,
-    duration_ms: u32,
-    timeout_ms: u32,
-) -> Result<(), BridgeError> {
-    validate_operation_id(operation_id)?;
+fn validate_probe_window(duration_ms: u32, timeout_ms: u32) -> Result<(), BridgeError> {
     if duration_ms == 0
         || timeout_ms == 0
         || duration_ms > MAX_OPERATION_DURATION_MS
@@ -193,6 +192,15 @@ fn validate_probe_arguments(
         });
     }
     Ok(())
+}
+
+fn conflict(operation_id: &str, message: impl Into<String>) -> BridgeError {
+    let _ = operation_id;
+    BridgeError {
+        code: BridgeErrorCode::Conflict,
+        message: message.into(),
+        retryable: false,
+    }
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -279,6 +287,7 @@ pub fn admit_workload(
 pub fn begin_operation(operation_id: String) -> Result<OperationLifecycleSnapshot, BridgeError> {
     validate_operation_id(&operation_id)?;
     let mut registry = registry_lock();
+    registry.expire_abandoned(RESERVED_OPERATION_TTL);
     if let Some(existing) = registry.records.get(&operation_id) {
         return match existing.state {
             OperationState::CancelledBeforeStart => Err(BridgeError::cancelled(&operation_id)),
@@ -347,7 +356,8 @@ pub fn operation_lifecycle_status(
     operation_id: String,
 ) -> Result<OperationLifecycleSnapshot, BridgeError> {
     validate_operation_id(&operation_id)?;
-    let registry = registry_lock();
+    let mut registry = registry_lock();
+    registry.expire_abandoned(RESERVED_OPERATION_TTL);
     Ok(match registry.records.get(&operation_id) {
         Some(record) => OperationLifecycleSnapshot {
             operation_id,
@@ -368,6 +378,7 @@ pub fn operation_lifecycle_status(
 #[flutter_rust_bridge::frb(sync)]
 pub fn cleanup_finished_operations() -> u32 {
     let mut registry = registry_lock();
+    registry.expire_abandoned(RESERVED_OPERATION_TTL);
     let before = registry.records.len();
     registry
         .records
@@ -375,97 +386,154 @@ pub fn cleanup_finished_operations() -> u32 {
     (before - registry.records.len()) as u32
 }
 
-/// Bounded asynchronous proof of cooperative cancellation and timeout propagation.
-///
-/// This is deliberately a probe, not production work scheduling. Every operation id is
-/// unique while retained, pre-start cancellation is honored, duplicate starts conflict,
-/// and completion/cancellation transitions are serialized under one registry lock.
-pub async fn cooperative_probe(
-    operation_id: String,
-    duration_ms: u32,
-    timeout_ms: u32,
-) -> Result<OperationProbeResult, BridgeError> {
-    validate_probe_arguments(&operation_id, duration_ms, timeout_ms)?;
+/// Expire reserved operations that were never claimed by execution. A zero diagnostic
+/// threshold is intentionally supported so integration tests can prove capacity recovery
+/// without timing-dependent sleeps.
+#[flutter_rust_bridge::frb(sync)]
+pub fn expire_abandoned_operations(max_reserved_age_ms: u32) -> u32 {
+    let mut registry = registry_lock();
+    registry.expire_abandoned(Duration::from_millis(max_reserved_age_ms as u64))
+}
 
-    {
-        let mut registry = registry_lock();
-        let Some(record) = registry.records.get_mut(&operation_id) else {
-            return Err(BridgeError {
-                code: BridgeErrorCode::InvalidInput,
-                message: format!("operation {operation_id} must be begun before execution"),
-                retryable: false,
-            });
-        };
-        match record.state {
-            OperationState::Running {
-                cancel_requested: false,
-            } => {
-                record.execution_started = true;
+fn claimed_record<'a>(
+    registry: &'a mut OperationRegistry,
+    operation_id: &str,
+    owner: u64,
+) -> Result<&'a mut crate::operation_registry::OperationRecord, BridgeError> {
+    let Some(record) = registry.records.get_mut(operation_id) else {
+        return Err(conflict(
+            operation_id,
+            format!("operation {operation_id} was removed while active"),
+        ));
+    };
+    if record.execution_owner != Some(owner) || record.state.terminal() {
+        return Err(conflict(
+            operation_id,
+            format!("operation {operation_id} execution owner or state no longer matches"),
+        ));
+    }
+    Ok(record)
+}
+
+fn claim_execution(operation_id: &str) -> Result<(u64, Instant), BridgeError> {
+    let mut registry = registry_lock();
+    registry.expire_abandoned(RESERVED_OPERATION_TTL);
+    let owner = registry.allocate_execution_owner();
+    let Some(record) = registry.records.get_mut(operation_id) else {
+        return Err(BridgeError {
+            code: BridgeErrorCode::InvalidInput,
+            message: format!("operation {operation_id} must be begun before execution"),
+            retryable: false,
+        });
+    };
+    match record.state {
+        OperationState::Running {
+            cancel_requested: false,
+        } => {
+            if record.execution_owner.is_some() {
+                return Err(conflict(
+                    operation_id,
+                    format!("operation id {operation_id} execution is already claimed"),
+                ));
             }
-            OperationState::Running {
-                cancel_requested: true,
-            } => {
+            record.execution_owner = Some(owner);
+            record.execution_started = true;
+            let started_at = Instant::now();
+            record.started_at = Some(started_at);
+            Ok((owner, started_at))
+        }
+        OperationState::Running {
+            cancel_requested: true,
+        } => {
+            record.state = OperationState::Cancelled;
+            registry.prune_terminal();
+            Err(BridgeError::cancelled(operation_id))
+        }
+        OperationState::CancelledBeforeStart | OperationState::Cancelled => {
+            Err(BridgeError::cancelled(operation_id))
+        }
+        OperationState::TimedOut => Err(BridgeError {
+            code: BridgeErrorCode::DeadlineExceeded,
+            message: format!("operation {operation_id} expired before execution started"),
+            retryable: false,
+        }),
+        OperationState::Completed => Err(conflict(
+            operation_id,
+            format!("operation id {operation_id} has already reached a terminal state"),
+        )),
+    }
+}
+
+struct ExecutionGuard {
+    operation_id: String,
+    owner: u64,
+    active: bool,
+}
+
+impl ExecutionGuard {
+    fn new(operation_id: String, owner: u64) -> Self {
+        Self {
+            operation_id,
+            owner,
+            active: true,
+        }
+    }
+}
+
+impl Drop for ExecutionGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut registry = registry_lock();
+        if let Some(record) = registry.records.get_mut(&self.operation_id) {
+            if record.execution_owner == Some(self.owner) && !record.state.terminal() {
                 record.state = OperationState::Cancelled;
                 registry.prune_terminal();
-                return Err(BridgeError::cancelled(&operation_id));
-            }
-            OperationState::CancelledBeforeStart | OperationState::Cancelled => {
-                return Err(BridgeError::cancelled(&operation_id));
-            }
-            OperationState::Completed | OperationState::TimedOut => {
-                return Err(BridgeError {
-                    code: BridgeErrorCode::Conflict,
-                    message: format!(
-                        "operation id {operation_id} has already reached a terminal state"
-                    ),
-                    retryable: false,
-                });
             }
         }
     }
+}
 
-    let steps = duration_ms.div_ceil(PROBE_STEP_MS).max(1);
-    for step in 1..=steps {
-        futures_timer::Delay::new(std::time::Duration::from_millis(PROBE_STEP_MS as u64)).await;
-        let elapsed_ms = step.saturating_mul(PROBE_STEP_MS);
-        let mut registry = registry_lock();
-        let Some(record) = registry.records.get_mut(&operation_id) else {
-            return Err(BridgeError {
-                code: BridgeErrorCode::Conflict,
-                message: format!("operation {operation_id} was removed while active"),
-                retryable: false,
-            });
-        };
-        if matches!(
+fn finalize_claimed(
+    operation_id: &str,
+    owner: u64,
+    terminal_state: OperationState,
+    completed_steps: Option<u32>,
+) -> Result<(), BridgeError> {
+    let mut registry = registry_lock();
+    let record = claimed_record(&mut registry, operation_id, owner)?;
+    if record.state.terminal() {
+        return Err(conflict(
+            operation_id,
+            format!("operation id {operation_id} terminal state is immutable"),
+        ));
+    }
+    if terminal_state == OperationState::Completed
+        && matches!(
             record.state,
             OperationState::Running {
                 cancel_requested: true
             }
-        ) {
-            record.state = OperationState::Cancelled;
-            registry.prune_terminal();
-            return Err(BridgeError::cancelled(&operation_id));
-        }
-        if elapsed_ms > timeout_ms {
-            record.state = OperationState::TimedOut;
-            registry.prune_terminal();
-            return Err(BridgeError {
-                code: BridgeErrorCode::DeadlineExceeded,
-                message: format!("operation {operation_id} exceeded its {timeout_ms} ms timeout"),
-                retryable: false,
-            });
-        }
-        record.completed_steps = step;
+        )
+    {
+        // Cancellation and completion are serialized under the registry lock. If the
+        // cancellation request wins that race, completion must never overwrite it.
+        record.state = OperationState::Cancelled;
+        registry.prune_terminal();
+        return Err(BridgeError::cancelled(operation_id));
     }
+    record.state = terminal_state;
+    if let Some(steps) = completed_steps {
+        record.completed_steps = steps;
+    }
+    registry.prune_terminal();
+    Ok(())
+}
 
+fn cancel_claimed_if_requested(operation_id: &str, owner: u64) -> Result<(), BridgeError> {
     let mut registry = registry_lock();
-    let Some(record) = registry.records.get_mut(&operation_id) else {
-        return Err(BridgeError {
-            code: BridgeErrorCode::Conflict,
-            message: format!("operation {operation_id} was removed before completion"),
-            retryable: false,
-        });
-    };
+    let record = claimed_record(&mut registry, operation_id, owner)?;
     if matches!(
         record.state,
         OperationState::Running {
@@ -474,17 +542,87 @@ pub async fn cooperative_probe(
     ) {
         record.state = OperationState::Cancelled;
         registry.prune_terminal();
-        return Err(BridgeError::cancelled(&operation_id));
+        return Err(BridgeError::cancelled(operation_id));
     }
-    record.state = OperationState::Completed;
-    record.completed_steps = steps;
-    registry.prune_terminal();
+    Ok(())
+}
+
+/// Bounded asynchronous proof of cooperative cancellation and timeout propagation.
+///
+/// Execution ownership is atomically claimed under the registry lock. Each later mutation
+/// compares the unique monotonically allocated owner and requires the expected Running state;
+/// terminal states are immutable. Timeouts use a monotonic clock rather than planned tick
+/// counts, and the execution guard cancels the claimed record if the asynchronous future is
+/// abandoned before reaching a terminal transition.
+pub async fn cooperative_probe(
+    operation_id: String,
+    duration_ms: u32,
+    timeout_ms: u32,
+) -> Result<OperationProbeResult, BridgeError> {
+    validate_operation_id(&operation_id)?;
+    let (owner, started_at) = claim_execution(&operation_id)?;
+    let mut guard = ExecutionGuard::new(operation_id.clone(), owner);
+
+    if let Err(error) = validate_probe_window(duration_ms, timeout_ms) {
+        let _ = finalize_claimed(&operation_id, owner, OperationState::Cancelled, None);
+        return Err(error);
+    }
+
+    let deadline = started_at + Duration::from_millis(timeout_ms as u64);
+    let steps = duration_ms.div_ceil(PROBE_STEP_MS).max(1);
+    for step in 1..=steps {
+        futures_timer::Delay::new(Duration::from_millis(PROBE_STEP_MS as u64)).await;
+        cancel_claimed_if_requested(&operation_id, owner)?;
+        if Instant::now() >= deadline {
+            finalize_claimed(&operation_id, owner, OperationState::TimedOut, None)?;
+            return Err(BridgeError {
+                code: BridgeErrorCode::DeadlineExceeded,
+                message: format!("operation {operation_id} exceeded its {timeout_ms} ms timeout"),
+                retryable: false,
+            });
+        }
+        let mut registry = registry_lock();
+        let record = claimed_record(&mut registry, &operation_id, owner)?;
+        record.completed_steps = step;
+    }
+
+    cancel_claimed_if_requested(&operation_id, owner)?;
+    if Instant::now() >= deadline {
+        finalize_claimed(&operation_id, owner, OperationState::TimedOut, None)?;
+        return Err(BridgeError {
+            code: BridgeErrorCode::DeadlineExceeded,
+            message: format!("operation {operation_id} exceeded its {timeout_ms} ms timeout"),
+            retryable: false,
+        });
+    }
+    finalize_claimed(&operation_id, owner, OperationState::Completed, Some(steps))?;
+    guard.active = false;
 
     Ok(OperationProbeResult {
         operation_id,
         completed_steps: steps,
         cancelled: false,
     })
+}
+
+/// Direct asynchronous fault-injection probe used only by the experimental foundation tests.
+/// The panic is deliberately raised inside the Rust implementation and translated into a typed
+/// bridge error before it can cross the FFI boundary as an uncontrolled unwind. The integration
+/// proof verifies both the typed error and continued bridge usability.
+fn contained_panic_probe(panic_message: &'static str) -> Result<(), BridgeError> {
+    let outcome = std::panic::catch_unwind(|| panic!("{panic_message}"));
+    if outcome.is_err() {
+        return Err(BridgeError {
+            code: BridgeErrorCode::PanicContained,
+            message: "controlled Rust panic was contained at the FFI boundary".to_string(),
+            retryable: false,
+        });
+    }
+    Ok(())
+}
+
+pub async fn panic_probe() -> Result<(), BridgeError> {
+    contained_panic_probe("controlled asynchronous FFI panic-injection probe")
 }
 
 #[flutter_rust_bridge::frb(init)]
@@ -540,5 +678,63 @@ mod tests {
             "terminal retention must remain bounded, got {retained}"
         );
         cleanup_finished_operations();
+
+        let race_id = "rust-unit-atomic-claim".to_string();
+        begin_operation(race_id.clone()).expect("begin atomic claim probe");
+        let (first_owner, _) = claim_execution(&race_id).expect("first execution claim");
+        let duplicate_claim = claim_execution(&race_id).expect_err("second execution claim");
+        assert_eq!(duplicate_claim.code, BridgeErrorCode::Conflict);
+        finalize_claimed(&race_id, first_owner, OperationState::Completed, Some(1))
+            .expect("first owner may complete");
+        assert!(!cancel_operation(race_id.clone()).expect("terminal cancellation query"));
+        let immutable = operation_lifecycle_status(race_id.clone()).expect("terminal status");
+        assert_eq!(immutable.state, OperationLifecycleStateDto::Completed);
+        let terminal_claim =
+            claim_execution(&race_id).expect_err("terminal execution cannot be reclaimed");
+        assert_eq!(terminal_claim.code, BridgeErrorCode::Conflict);
+        assert!(cleanup_finished_operations() >= 1);
+
+        begin_operation(race_id.clone()).expect("id can be reused only after terminal cleanup");
+        let (second_owner, _) = claim_execution(&race_id).expect("new generation execution claim");
+        assert_ne!(first_owner, second_owner);
+        {
+            let mut registry = registry_lock();
+            assert!(
+                claimed_record(&mut registry, &race_id, first_owner).is_err(),
+                "an older owner must not mutate a reused operation id"
+            );
+            assert!(claimed_record(&mut registry, &race_id, second_owner).is_ok());
+        }
+        finalize_claimed(&race_id, second_owner, OperationState::Cancelled, None)
+            .expect("new owner may cancel");
+        assert!(cleanup_finished_operations() >= 1);
+
+        begin_operation(race_id.clone()).expect("terminal-race probe can begin after cleanup");
+        let (race_owner, _) = claim_execution(&race_id).expect("terminal-race execution claim");
+        assert!(cancel_operation(race_id.clone()).expect("cancellation request wins lock ordering"));
+        let completion_race =
+            finalize_claimed(&race_id, race_owner, OperationState::Completed, Some(1))
+                .expect_err("completion must not overwrite an earlier cancellation request");
+        assert_eq!(completion_race.code, BridgeErrorCode::Cancelled);
+        let raced = operation_lifecycle_status(race_id.clone()).expect("terminal-race status");
+        assert_eq!(raced.state, OperationLifecycleStateDto::Cancelled);
+        assert!(cleanup_finished_operations() >= 1);
+
+        for index in 0..32 {
+            begin_operation(format!("rust-unit-capacity-{index}")).expect("capacity begin");
+        }
+        let exhausted = begin_operation("rust-unit-capacity-overflow".to_string())
+            .expect_err("capacity must be bounded");
+        assert_eq!(exhausted.code, BridgeErrorCode::ResourceExhausted);
+        assert_eq!(expire_abandoned_operations(0), 32);
+        begin_operation("rust-unit-capacity-recovered".to_string())
+            .expect("expiring abandoned reservations recovers capacity");
+        assert!(expire_abandoned_operations(0) >= 1);
+        assert!(cleanup_finished_operations() >= 32);
+
+        let panic = contained_panic_probe("controlled test panic")
+            .expect_err("panic probe returns a typed containment error");
+        assert_eq!(panic.code, BridgeErrorCode::PanicContained);
+        assert_eq!(core_version(), CORE_VERSION);
     }
 }

@@ -1,0 +1,750 @@
+diff --git a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
+index ab2ec70..10f15fd 100644
+--- a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
+@@ -659,9 +659,41 @@ class Phase41FinalCorrectiveInstrumentedTest {
+         }
+     }
+ 
++    private fun medianLong(values: List<Long>): Long {
++        require(values.isNotEmpty()) { "median requires at least one measurement" }
++        return values.sorted()[values.size / 2]
++    }
++
++    private fun medianMeasurement(
++        repetitions: List<com.example.data.local.MemoryProfiler.Measurement>
++    ): com.example.data.local.MemoryProfiler.Measurement {
++        fun medianOf(selector: (com.example.data.local.MemoryProfiler.Measurement) -> Long): Long =
++            medianLong(repetitions.map(selector))
++        return com.example.data.local.MemoryProfiler.Measurement(
++            baselineHeapBytes = medianOf { it.baselineHeapBytes },
++            peakHeapBytes = medianOf { it.peakHeapBytes },
++            baselineRssBytes = medianOf { it.baselineRssBytes },
++            peakRssBytes = medianOf { it.peakRssBytes },
++            durationMs = medianOf { it.durationMs },
++            postHeapBytes = medianOf { it.postHeapBytes },
++            baselineNativeHeapBytes = medianOf { it.baselineNativeHeapBytes },
++            peakNativeHeapBytes = medianOf { it.peakNativeHeapBytes },
++            postNativeHeapBytes = medianOf { it.postNativeHeapBytes },
++            postRssBytes = medianOf { it.postRssBytes },
++            peakLiveHeapBytes = medianOf { it.peakLiveHeapBytes },
++            occupancySampleCount = medianOf { it.occupancySampleCount.toLong() }.toInt(),
++            nativeRssSampleCount = medianOf { it.nativeRssSampleCount.toLong() }.toInt(),
++            gcSamplesRequested = medianOf { it.gcSamplesRequested.toLong() }.toInt(),
++            gcSamplesConfirmed = medianOf { it.gcSamplesConfirmed.toLong() }.toInt(),
++            postGcConfirmed = repetitions.all { it.postGcConfirmed }
++        )
++    }
++
+     private fun recordCountRoundTripBenchmark(count: Int, label: String) {
+-        // Mandatory benchmark: complete record round trip — export, restore,
+-        // verify — with peak working memory measured separately for each stage.
++        // Mandatory performance benchmark: three complete production streaming
++        // export+restore cycles. Every repetition exports the active project, deletes it,
++        // restores the encrypted backup and verifies the complete row inventory. Median
++        // measurements are aggregated only after all per-repetition values are recorded.
+         val (_, repo) = freshRepo()
+         kotlinx.coroutines.runBlocking {
+             repo.projects.first().forEach { repo.deleteProject(it.id) }
+@@ -671,36 +703,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
+             }
+             android.util.Log.i("P108Bench", "seeded $count rows in ${seedMs}ms")
+ 
+-            // Production streaming URI workflow — the complete backup never resides in memory.
+             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+             val backupFile = java.io.File(ctx.cacheDir, "p108-100k-benchmark.pfbak")
+-            backupFile.delete()
+             val backupUri = android.net.Uri.fromFile(backupFile)
+-            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+-                repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+-            }
+-            assertTrue("export must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
+-            repo.deleteProject(pid)
++            val exportMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
++            val restoreMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
++            var backupBytes = 0L
++
++            repeat(3) { repetition ->
++                val active = repo.projects.first().singleOrNull()
++                    ?: throw IllegalStateException("benchmark repetition ${repetition + 1} requires exactly one active project")
++                backupFile.delete()
++                val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
++                    repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
++                }
++                assertTrue("export repetition ${repetition + 1} must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
++                backupBytes = backupFile.length()
++                repo.deleteProject(active.id)
+ 
+-            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+-                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
++                val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
++                    repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
++                }
++                assertEquals("$label restoration repetition ${repetition + 1} must succeed", 1, report.restoredProjects)
++                assertTrue("repetition ${repetition + 1} errors: ${report.errors}", report.errors.isEmpty())
++
++                val sample = repo.projects.first().single { it.name == "P108Large$label" }
++                val sw = java.io.StringWriter()
++                val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
++                val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
++                assertEquals("every record must round-trip in repetition ${repetition + 1}", count.toLong(), rows)
++                exportMeasurements += exportM
++                restoreMeasurements += restoreM
+             }
+-            assertEquals("$label restoration must succeed", 1, report.restoredProjects)
+-            assertTrue("errors: ${report.errors}", report.errors.isEmpty())
+ 
+-            val sample = repo.projects.first().first { it.name == "P108Large$label" }
+-            val sw = java.io.StringWriter()
+-            val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
+-            val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+-            assertEquals("every record must round-trip", count.toLong(), rows)
++            val exportM = medianMeasurement(exportMeasurements)
++            val restoreM = medianMeasurement(restoreMeasurements)
+             android.util.Log.i(
+                 "P108Bench",
+-                "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
+-                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length()}"
++                "$label three-repetition round trip: export ${exportMeasurements.map { it.durationMs }}ms " +
++                    "restore ${restoreMeasurements.map { it.durationMs }}ms backupBytes=$backupBytes"
++            )
++            recordBenchmark(
++                label, exportM, restoreM,
++                backupBytes = backupBytes,
++                recordCount = count.toLong(),
++                exportRunsMs = exportMeasurements.map { it.durationMs },
++                restoreRunsMs = restoreMeasurements.map { it.durationMs },
++                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+             )
+-            recordBenchmark(label, exportM, restoreM, backupBytes = backupFile.length(), recordCount = count.toLong(),
+-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+-        )
+             assertTrue(
+                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
+                 exportM.rssIncreaseMb < 350
+@@ -1011,9 +1061,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
+         val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+         assertEquals("every record must survive the genuine interruption + retry", 1_000L, count)
+         assertTrue("no duplicated projects after retry", repo2.projects.first().count { it.name == "P108Interrupt" } == 1)
+-        recordBenchmark("interrupted-restoration-retry", exportM, restoreM,
++
++        // Complete the three-repetition full export/restore timing series without
++        // repeating the fault itself. The first run is the genuine interruption+retry
++        // measurement above; the next two are complete production cycles over the same
++        // 1,000-record restorable state. This keeps the recovery assertion genuine while
++        // satisfying the performance repetition contract.
++        repo2.deleteProject(survivor)
++        val exportMeasurements = mutableListOf(exportM)
++        val restoreMeasurements = mutableListOf(restoreM)
++        repeat(2) { repetition ->
++            val active = repo2.projects.first().single { it.name == "P108Interrupt" }
++            backupFile.delete()
++            val (repeatExportResult, repeatExportM) = com.example.data.local.MemoryProfiler.measure {
++                repo2.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
++            }
++            assertTrue("interrupted-retry export repetition ${repetition + 2} must succeed", repeatExportResult.success)
++            repo2.deleteProject(active.id)
++            val (repeatReport, repeatRestoreM) = com.example.data.local.MemoryProfiler.measure {
++                repo2.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
++            }
++            assertEquals("interrupted-retry restoration repetition ${repetition + 2} must succeed", 1, repeatReport.restoredProjects)
++            assertTrue("interrupted-retry repetition ${repetition + 2} errors: ${repeatReport.errors}", repeatReport.errors.isEmpty())
++            exportMeasurements += repeatExportM
++            restoreMeasurements += repeatRestoreM
++        }
++        val repeatedExportM = medianMeasurement(exportMeasurements)
++        val repeatedRestoreM = medianMeasurement(restoreMeasurements)
++        recordBenchmark("interrupted-restoration-retry", repeatedExportM, repeatedRestoreM,
+             "interruptionMs=$interruptionMs,retryMs=$retryMs",
+             backupBytes = backupFile.length(), recordCount = 1000,
++            exportRunsMs = exportMeasurements.map { it.durationMs },
++            restoreRunsMs = restoreMeasurements.map { it.durationMs },
+             actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+         )
+         repo2.projects.first().forEach { repo2.deleteProject(it.id) }
+@@ -1099,7 +1178,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+             try {
+                 val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+                 val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
+-                val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
++                val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
+                 if (!f.exists()) f.writeText(header + "\n")
+                 val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                 val revision = args.getString("revision") ?: "local"
+@@ -1132,6 +1211,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
+         extra: String = "",
+         backupBytes: Long = -1L,
+         recordCount: Long = -1L,
++        exportRunsMs: List<Long> = emptyList(),
++        restoreRunsMs: List<Long> = emptyList(),
+         expectedOutcome: String = "pass",
+         actualOutcome: String
+     ) {
+@@ -1146,7 +1227,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+         val api = android.os.Build.VERSION.SDK_INT
+         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
+         val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
+-        val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
++        val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
+         val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
+         f.parentFile?.mkdirs()
+         if (!f.exists()) f.writeText(header + "\n")
+@@ -1154,14 +1235,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
+             if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
+                 "\"" + v.replace("\"", "\"\"") + "\"" else v
+         fun num(v: Long): String = if (v >= 0) v.toString() else "unavailable"
++        fun runField(values: List<Long>, index: Int): String = values.getOrNull(index)?.toString() ?: "unavailable"
+         val csvLine = listOf(
+             csvField(scenario),
+             exportM.baselineHeapBytes.toString(), exportM.peakHeapBytes.toString(), exportM.heapIncreaseBytes.toString(),
+             exportM.baselineRssBytes.toString(), exportM.peakRssBytes.toString(), exportM.rssIncreaseBytes.toString(),
+-            exportM.durationMs.toString(),
++            exportM.durationMs.toString(), runField(exportRunsMs, 0), runField(exportRunsMs, 1), runField(exportRunsMs, 2),
+             restoreM.baselineHeapBytes.toString(), restoreM.peakHeapBytes.toString(), restoreM.heapIncreaseBytes.toString(),
+             restoreM.baselineRssBytes.toString(), restoreM.peakRssBytes.toString(), restoreM.rssIncreaseBytes.toString(),
+-            restoreM.durationMs.toString(),
++            restoreM.durationMs.toString(), runField(restoreRunsMs, 0), runField(restoreRunsMs, 1), runField(restoreRunsMs, 2),
+             num(backupBytes), num(recordCount),
+             csvField(revision), csvField(device), api.toString(),
+             csvField(abi), heapLimitMb.toString(), csvField(environment),
+diff --git a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
+index 3f4ccd9..e571e6b 100644
+--- a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
++++ b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
+@@ -685,10 +685,43 @@ class Phase41EndToEndInstrumentedTest {
+         val rowCount: Int,
+         val buffering: Boolean,
+         val measurement: com.example.data.local.MemoryProfiler.Measurement,
++        val memoryRepetitions: List<com.example.data.local.MemoryProfiler.Measurement>,
++        val durationRepetitionsMs: List<Long>,
+         val backupBytes: Long,
+         val uncompressedEstimateBytes: Long
+     )
+ 
++    private fun medianLong(values: List<Long>): Long {
++        require(values.isNotEmpty()) { "median requires at least one measurement" }
++        return values.sorted()[values.size / 2]
++    }
++
++    private fun aggregateMemoryMeasurement(
++        repetitions: List<com.example.data.local.MemoryProfiler.Measurement>,
++        durationMs: Long
++    ): com.example.data.local.MemoryProfiler.Measurement {
++        fun medianOf(selector: (com.example.data.local.MemoryProfiler.Measurement) -> Long): Long =
++            medianLong(repetitions.map(selector))
++        return com.example.data.local.MemoryProfiler.Measurement(
++            baselineHeapBytes = medianOf { it.baselineHeapBytes },
++            peakHeapBytes = medianOf { it.peakHeapBytes },
++            baselineRssBytes = medianOf { it.baselineRssBytes },
++            peakRssBytes = medianOf { it.peakRssBytes },
++            durationMs = durationMs,
++            postHeapBytes = medianOf { it.postHeapBytes },
++            baselineNativeHeapBytes = medianOf { it.baselineNativeHeapBytes },
++            peakNativeHeapBytes = medianOf { it.peakNativeHeapBytes },
++            postNativeHeapBytes = medianOf { it.postNativeHeapBytes },
++            postRssBytes = medianOf { it.postRssBytes },
++            peakLiveHeapBytes = medianOf { it.peakLiveHeapBytes },
++            occupancySampleCount = medianOf { it.occupancySampleCount.toLong() }.toInt(),
++            nativeRssSampleCount = medianOf { it.nativeRssSampleCount.toLong() }.toInt(),
++            gcSamplesRequested = medianOf { it.gcSamplesRequested.toLong() }.toInt(),
++            gcSamplesConfirmed = medianOf { it.gcSamplesConfirmed.toLong() }.toInt(),
++            postGcConfirmed = repetitions.all { it.postGcConfirmed }
++        )
++    }
++
+     // Bounded streaming means independent of input size. These are deliberately
+     // absolute ceilings, not allowances proportional to payload size: a proportional
+     // budget would make linear growth easier to hide as fixtures grow. The values
+@@ -731,8 +764,10 @@ class Phase41EndToEndInstrumentedTest {
+     private fun measureExportMemory(
+         context: android.content.Context,
+         rowCount: Int,
+-        bufferingNegativeControl: Boolean = false
++        bufferingNegativeControl: Boolean = false,
++        repetitionCount: Int = 5
+     ): ExportMemoryEvidence {
++        require(repetitionCount == 5) { "registered backup memory methodology requires exactly five repetitions" }
+         val pid = System.nanoTime()
+         val engine = com.example.data.local.UserSqlEngine(context, projectId = pid)
+         try {
+@@ -749,7 +784,9 @@ class Phase41EndToEndInstrumentedTest {
+         engine2.listTablesSync()
+         val outFile = java.io.File(context.cacheDir, "bench-backup-$rowCount-${if (bufferingNegativeControl) "buffering" else "streaming"}.pfbak")
+         outFile.delete()
+-        val measured = try {
++        val memoryRepetitions = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
++        val durationRepetitionsMs = mutableListOf<Long>()
++        try {
+             val entry = com.example.data.local.PortableBackupManager.BackupEntry(
+                 name = "bench", description = "", blueprintJson = "{}", targetStack = "Flutter",
+                 files = emptyMap(),
+@@ -767,10 +804,28 @@ class Phase41EndToEndInstrumentedTest {
+                     "[]"
+                 }
+             )
+-            kotlinx.coroutines.runBlocking {
+-                com.example.data.local.MemoryProfiler.measureManagedLive {
+-                    outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
++            fun writeExportOnce() {
++                outFile.delete()
++                outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
++            }
++            // Prime lazy exporter, cursor, compression and cipher initialization before
++            // measurement. The registered methodology measures export behavior, not
++            // first-use runtime initialization; regression evidence still includes five
++            // complete measured exports and their worst repetition.
++            writeExportOnce()
++            repeat(repetitionCount) {
++                // Timing is measured without the memory sampler: sampler-forced GC is
++                // instrumentation overhead and must not be counted as production export time.
++                val start = System.currentTimeMillis()
++                writeExportOnce()
++                durationRepetitionsMs.add(System.currentTimeMillis() - start)
++
++                val measured = kotlinx.coroutines.runBlocking {
++                    com.example.data.local.MemoryProfiler.measureManagedLive {
++                        writeExportOnce()
++                    }
+                 }
++                memoryRepetitions.add(measured.second)
+             }
+         } finally {
+             engine2.close()
+@@ -779,15 +834,33 @@ class Phase41EndToEndInstrumentedTest {
+         }
+         val backupSize = outFile.length()
+         outFile.delete()
++        val durationMedian = medianLong(durationRepetitionsMs)
+         return ExportMemoryEvidence(
+             rowCount = rowCount,
+             buffering = bufferingNegativeControl,
+-            measurement = measured.second,
++            measurement = aggregateMemoryMeasurement(memoryRepetitions, durationMedian),
++            memoryRepetitions = memoryRepetitions,
++            durationRepetitionsMs = durationRepetitionsMs,
+             backupBytes = backupSize,
+             uncompressedEstimateBytes = estimatedUncompressedRecordsBytes(rowCount)
+         )
+     }
+ 
++    private fun memoryRepetitionHeader(): String =
++        listOf(
++            "duration_ms",
++            "peak_managed_heap_increase_bytes",
++            "peak_managed_live_heap_increase_bytes",
++            "peak_native_heap_increase_bytes",
++            "peak_rss_increase_bytes",
++            "managed_heap_retained_bytes",
++            "native_heap_retained_bytes",
++            "rss_retained_bytes"
++        )
++            .joinToString(",") { metric ->
++                (1..5).joinToString(",") { repetition -> "${metric}_run_$repetition" }
++            }
++
+     private fun memoryCsvRow(evidence: ExportMemoryEvidence): String {
+         val m = evidence.measurement
+         val args = InstrumentationRegistry.getArguments()
+@@ -796,25 +869,52 @@ class Phase41EndToEndInstrumentedTest {
+         val device = android.os.Build.MODEL.replace(",", ";")
+         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
+         val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
++        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
++        val activityManager = appContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
++        val memoryInfo = android.app.ActivityManager.MemoryInfo()
++        activityManager.getMemoryInfo(memoryInfo)
++        val ramTotalMb = memoryInfo.totalMem / (1024 * 1024)
++        val managedHeapIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
++        val managedLiveHeapIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes })
++        val managedHeapRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.heapRetainedBytes })
++        val nativeHeapIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes })
++        val nativeHeapRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.nativeHeapRetainedBytes })
++        val rssIncreaseMedian = medianLong(evidence.memoryRepetitions.map { it.rssIncreaseBytes })
++        val rssRetainedMedian = medianLong(evidence.memoryRepetitions.map { it.rssRetainedBytes })
++        val repetitionValues = evidence.durationRepetitionsMs.map { it.toString() } +
++            evidence.memoryRepetitions.map { it.heapIncreaseBytes.toString() } +
++            evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes.toString() } +
++            evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes.toString() } +
++            evidence.memoryRepetitions.map { it.rssIncreaseBytes.toString() } +
++            evidence.memoryRepetitions.map { it.heapRetainedBytes.toString() } +
++            evidence.memoryRepetitions.map { it.nativeHeapRetainedBytes.toString() } +
++            evidence.memoryRepetitions.map { it.rssRetainedBytes.toString() }
++        require(repetitionValues.size == 40) { "five repetitions for eight memory metrics are mandatory" }
+         return listOf(
+             if (evidence.buffering) "buffering-negative-control" else "streaming-export",
+             evidence.rowCount.toString(),
+             evidence.backupBytes.toString(),
+             evidence.uncompressedEstimateBytes.toString(),
+-            m.baselineHeapBytes.toString(), m.peakHeapBytes.toString(), m.heapIncreaseBytes.toString(), m.postHeapBytes.toString(), m.heapRetainedBytes.toString(),
+-            m.baselineNativeHeapBytes.toString(), m.peakNativeHeapBytes.toString(), m.nativeHeapIncreaseBytes.toString(), m.postNativeHeapBytes.toString(), m.nativeHeapRetainedBytes.toString(),
+-            m.baselineRssBytes.toString(), m.peakRssBytes.toString(), m.rssIncreaseBytes.toString(), m.postRssBytes.toString(), m.rssRetainedBytes.toString(),
++            m.baselineHeapBytes.toString(), m.peakHeapBytes.toString(), managedHeapIncreaseMedian.toString(), m.postHeapBytes.toString(), managedHeapRetainedMedian.toString(),
++            m.peakLiveHeapBytes.toString(), managedLiveHeapIncreaseMedian.toString(),
++            m.baselineNativeHeapBytes.toString(), m.peakNativeHeapBytes.toString(), nativeHeapIncreaseMedian.toString(), m.postNativeHeapBytes.toString(), nativeHeapRetainedMedian.toString(),
++            m.baselineRssBytes.toString(), m.peakRssBytes.toString(), rssIncreaseMedian.toString(), m.postRssBytes.toString(), rssRetainedMedian.toString(),
+             m.durationMs.toString(),
+-            revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), environment
+-        ).joinToString(",")
++            revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), ramTotalMb.toString(), environment,
++            evidence.memoryRepetitions.size.toString(),
++            m.occupancySampleCount.toString(), m.nativeRssSampleCount.toString(), m.gcSamplesRequested.toString(), m.gcSamplesConfirmed.toString(), m.postGcConfirmed.toString(),
++            "pocketforge-memory/v2", "prime-export-uninstrumented-duration-gc-measured-memory"
++        ).plus(repetitionValues).joinToString(",")
+     }
+ 
+     private fun appendMemoryEvidence(context: android.content.Context, evidence: ExportMemoryEvidence) {
+         val header = "scenario,row_count,backup_bytes,uncompressed_estimate_bytes," +
+             "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes," +
++            "peak_managed_live_heap_bytes,peak_managed_live_heap_increase_bytes," +
+             "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes," +
+             "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms," +
+-            "revision,device,api,abi,heap_limit_mb,environment"
++            "revision,device,api,abi,heap_limit_mb,ram_total_mb,environment,repetitions," +
++            "occupancy_sample_count,native_rss_sample_count,gc_samples_requested,gc_samples_confirmed,post_gc_confirmed,measurement_protocol,warmup_methodology," + memoryRepetitionHeader()
+         val dir = context.getExternalFilesDir(null) ?: context.filesDir
+         val file = java.io.File(dir, "backup-memory-benchmark.csv")
+         if (!file.exists()) file.writeText(header + "\n")
+@@ -829,47 +929,101 @@ class Phase41EndToEndInstrumentedTest {
+     }
+ 
+     private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
+-        val m = evidence.measurement
+         val estimated = evidence.uncompressedEstimateBytes
+         val managedPeakBudget = managedPeakBudgetBytes(estimated)
+         val nativePeakBudget = nativePeakBudgetBytes(estimated)
+         val rssPeakBudget = rssPeakBudgetBytes(estimated)
++        val managedIncrease = medianLong(evidence.memoryRepetitions.map { it.heapIncreaseBytes })
++        val nativeIncrease = medianLong(evidence.memoryRepetitions.map { it.nativeHeapIncreaseBytes })
++        val rssIncrease = medianLong(evidence.memoryRepetitions.map { it.rssIncreaseBytes })
++        evidence.memoryRepetitions.forEachIndexed { index, repetition ->
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: occupancy sampling evidence is missing",
++                repetition.occupancySampleCount > 0
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: native/RSS sampling evidence is missing",
++                repetition.nativeRssSampleCount > 0
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: managed-live evidence requires at least one confirmed completed GC",
++                repetition.gcSamplesConfirmed > 0
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: post-operation retention must follow a confirmed completed GC",
++                repetition.postGcConfirmed
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: managed occupancy peak must hard-limit every run",
++                repetition.heapIncreaseBytes < managedPeakBudget
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: native heap peak must hard-limit every run",
++                repetition.nativeHeapIncreaseBytes < nativePeakBudget
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: RSS peak must hard-limit every run",
++                repetition.rssIncreaseBytes < rssPeakBudget
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: confirmed post-GC live heap cannot exceed occupancy peak",
++                repetition.peakLiveHeapBytes <= repetition.peakHeapBytes
++            )
++        }
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export managed heap occupancy upper-bound increase " +
+-                "${m.heapIncreaseBytes / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
++            "${evidence.rowCount} rows: DURING-export managed live-memory median increase " +
++                "${managedIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
+                 "(~${estimated / 1024} KiB uncompressed estimate; backup ${evidence.backupBytes / 1024} KiB)",
+-            m.heapIncreaseBytes < managedPeakBudget
++            managedIncrease < managedPeakBudget
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
+-                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+-            m.nativeHeapIncreaseBytes < nativePeakBudget
++            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
++                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
++            nativeIncrease < nativePeakBudget
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
+-                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
+-            m.rssIncreaseBytes < rssPeakBudget
++            "${evidence.rowCount} rows: DURING-export RSS median peak increase " +
++                "${rssIncrease / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
++            rssIncrease < rssPeakBudget
+         )
+         val managedRetentionBudget = managedRetentionBudgetBytes(estimated)
+         val nativeRetentionBudget = nativeRetentionBudgetBytes(estimated)
+         val rssRetentionBudget = rssRetentionBudgetBytes(estimated)
++        val managedRetention = medianLong(evidence.memoryRepetitions.map { it.heapRetainedBytes })
++        val nativeRetention = medianLong(evidence.memoryRepetitions.map { it.nativeHeapRetainedBytes })
++        val rssRetention = medianLong(evidence.memoryRepetitions.map { it.rssRetainedBytes })
++        evidence.memoryRepetitions.forEachIndexed { index, repetition ->
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: managed retention must hard-limit every run",
++                repetition.heapRetainedBytes < managedRetentionBudget
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: native retention must hard-limit every run",
++                repetition.nativeHeapRetainedBytes < nativeRetentionBudget
++            )
++            assertTrue(
++                "${evidence.rowCount} rows repetition ${index + 1}: RSS retention must hard-limit every run",
++                repetition.rssRetainedBytes < rssRetentionBudget
++            )
++        }
+         assertTrue(
+-            "${evidence.rowCount} rows: POST-GC managed heap occupancy retention " +
+-                "${m.heapRetainedBytes / 1024} KiB must stay below ${managedRetentionBudget / 1024} KiB",
+-            m.heapRetainedBytes < managedRetentionBudget
++            "${evidence.rowCount} rows: POST-GC managed heap median retention " +
++                "${managedRetention / 1024} KiB must stay below ${managedRetentionBudget / 1024} KiB",
++            managedRetention < managedRetentionBudget
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: POST-GC native heap retention " +
+-                "${m.nativeHeapRetainedBytes / 1024} KiB must stay below ${nativeRetentionBudget / 1024} KiB",
+-            m.nativeHeapRetainedBytes < nativeRetentionBudget
++            "${evidence.rowCount} rows: POST-GC native heap median retention " +
++                "${nativeRetention / 1024} KiB must stay below ${nativeRetentionBudget / 1024} KiB",
++            nativeRetention < nativeRetentionBudget
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: POST-GC RSS retention " +
+-                "${m.rssRetainedBytes / 1024} KiB must stay below ${rssRetentionBudget / 1024} KiB",
+-            m.rssRetainedBytes < rssRetentionBudget
++            "${evidence.rowCount} rows: POST-GC RSS median retention " +
++                "${rssRetention / 1024} KiB must stay below ${rssRetentionBudget / 1024} KiB",
++            rssRetention < rssRetentionBudget
+         )
+     }
+ 
++
+     @Test
+     fun backupMemoryScalingBenchmark() {
+         val context = InstrumentationRegistry.getInstrumentation().targetContext
+@@ -891,6 +1045,34 @@ class Phase41EndToEndInstrumentedTest {
+         assertStreamingMemory(evidence)
+     }
+ 
++    @Test
++    fun memoryProfilerDetectsShortTransientAllocation() {
++        kotlinx.coroutines.runBlocking {
++            val transient = mutableListOf<ByteArray>()
++            val (_, measurement) = com.example.data.local.MemoryProfiler.measureManagedLive {
++                repeat(8) {
++                    transient.add(ByteArray(1024 * 1024))
++                }
++                // Keep the allocation live only briefly: this is the short transient
++                // negative control. A sampler that only observes post-GC steady state
++                // must not receive credit for detecting peak memory.
++                kotlinx.coroutines.delay(30)
++                transient.clear()
++            }
++            assertTrue(
++                "short transient negative control must be detected in continuous occupancy evidence " +
++                    "(measured ${measurement.heapIncreaseBytes / 1024} KiB)",
++                measurement.heapIncreaseBytes >= 6L * 1024L * 1024L
++            )
++            assertTrue(
++                "short transient negative control must not be reported as durable retention",
++                measurement.heapRetainedBytes < 2L * 1024L * 1024L
++            )
++            assertTrue(measurement.occupancySampleCount > 0)
++            assertTrue(measurement.nativeRssSampleCount > 0)
++        }
++    }
++
+     @Test
+     fun backupMemoryNegativeControlDetectsBuffering() {
+         val context = InstrumentationRegistry.getInstrumentation().targetContext
+diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
+index f07b492..d3bb5d4 100644
+--- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
++++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
+@@ -5,15 +5,16 @@ package com.example.data.local
+  *
+  * The sampler records three different signals because no single Android memory
+  * value answers the streaming question:
+- * - managed occupied heap (Runtime total-free), an upper bound that can include not-yet-collected garbage;
++ * - managed heap after a completed garbage collection when using [measureManagedLive],
++ *   which approximates live managed memory rather than allocation churn;
+  * - native heap allocated bytes, which exposes CursorWindow/native allocations;
+  * - process VmRSS, which is noisy but captures total resident memory pressure.
+  *
+  * Peaks are sampled during the operation. Post-operation values are measured after
+  * a GC/settle delay so callers can distinguish transient occupancy from retention.
+- * The during-operation managed value remains an occupancy upper bound, not a precise
+- * live-object measurement; native heap and RSS are required corroborating evidence.
+- * Neither value is hidden: both are reported to benchmark evidence.
++ * The plain [measure] path reports managed occupancy as an upper bound. The managed-live
++ * path waits for runtime GC completion before interpreting heap occupancy; native heap
++ * and RSS remain corroborating evidence. No signal is hidden.
+  */
+ object MemoryProfiler {
+ 
+@@ -27,9 +28,16 @@ object MemoryProfiler {
+         val baselineNativeHeapBytes: Long = 0L,
+         val peakNativeHeapBytes: Long = 0L,
+         val postNativeHeapBytes: Long = 0L,
+-        val postRssBytes: Long = 0L
++        val postRssBytes: Long = 0L,
++        val peakLiveHeapBytes: Long = baselineHeapBytes,
++        val occupancySampleCount: Int = 0,
++        val nativeRssSampleCount: Int = 0,
++        val gcSamplesRequested: Int = 0,
++        val gcSamplesConfirmed: Int = 0,
++        val postGcConfirmed: Boolean = false
+     ) {
+         val heapIncreaseBytes: Long get() = peakHeapBytes - baselineHeapBytes
++        val liveHeapIncreaseBytes: Long get() = peakLiveHeapBytes - baselineHeapBytes
+         val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
+         val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
+         val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
+@@ -82,11 +90,38 @@ object MemoryProfiler {
+         android.os.Debug.getNativeHeapAllocatedSize()
+     }.getOrDefault(0L)
+ 
+-    private fun settleGc() {
++    private fun runtimeGcCount(): Long? = runCatching {
++        val stats = android.os.Debug.getRuntimeStats()
++        val direct = stats["art.gc.gc-count"]
++        val fallback = stats.entries.firstOrNull { (key, _) ->
++            key.endsWith("gc-count") && !key.contains("blocking")
++        }?.value
++        (direct ?: fallback)?.toLongOrNull()
++    }.getOrNull()
++
++    private fun requestGcAndWait(timeoutMs: Long = 150L): Boolean {
++        val before = runtimeGcCount()
++        System.gc()
++        if (before == null) {
++            Thread.sleep(20)
++            return false
++        }
++        val deadline = System.currentTimeMillis() + timeoutMs
++        while (System.currentTimeMillis() < deadline) {
++            val after = runtimeGcCount()
++            if (after != null && after > before) return true
++            Thread.sleep(1)
++        }
++        return false
++    }
++
++    private fun settleGc(): Boolean {
++        var confirmed = false
+         repeat(2) {
+-            System.gc()
+-            Thread.sleep(75)
++            confirmed = requestGcAndWait() || confirmed
++            Thread.sleep(25)
+         }
++        return confirmed
+     }
+ 
+     /**
+@@ -113,25 +148,63 @@ object MemoryProfiler {
+         val baselineNativeHeap = nativeHeapBytes()
+         val baselineRss = rssBytes()
+         val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
++        val peakLiveHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
+         val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(baselineNativeHeap)
+         val peakRss = java.util.concurrent.atomic.AtomicLong(baselineRss)
++        val occupancySamples = java.util.concurrent.atomic.AtomicInteger(0)
++        val nativeRssSamples = java.util.concurrent.atomic.AtomicInteger(0)
++        val gcRequested = java.util.concurrent.atomic.AtomicInteger(0)
++        val gcConfirmed = java.util.concurrent.atomic.AtomicInteger(0)
+         val running = java.util.concurrent.atomic.AtomicBoolean(true)
+-        val sampler = Thread {
+-            var nextGcAt = System.currentTimeMillis() + 100
++
++        // Managed occupancy is sampled continuously and independently of garbage collection.
++        // This is the conservative peak-working-set signal required for regression detection.
++        val occupancySampler = Thread {
+             while (running.get()) {
+-                if (periodicManagedGc && System.currentTimeMillis() >= nextGcAt) {
+-                    System.gc()
+-                    nextGcAt = System.currentTimeMillis() + 100
+-                }
+                 peakHeap.updateAndGet { maxOf(it, heapBytes()) }
++                occupancySamples.incrementAndGet()
++                Thread.sleep(10)
++            }
++        }
++        occupancySampler.isDaemon = true
++
++        // Native heap and RSS must never wait on managed-GC completion. They are sampled
++        // continuously because a GC wait can otherwise hide their true transient peaks.
++        val nativeRssSampler = Thread {
++            while (running.get()) {
+                 peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
+                 peakRss.updateAndGet { maxOf(it, rssBytes()) }
++                nativeRssSamples.incrementAndGet()
+                 Thread.sleep(10)
+             }
+         }
+-        sampler.isDaemon = true
++        nativeRssSampler.isDaemon = true
++
++        // Managed-live memory is a separate, explicitly labelled signal. A sample counts
++        // only when the runtime GC counter proves that a collection completed; merely
++        // requesting System.gc() is not evidence. Confirmation and sample counts are
++        // recorded so validators can reject unsupported or unproven live-memory evidence.
++        val gcSampler = if (periodicManagedGc) Thread {
++            var nextGcAt = System.currentTimeMillis() + 100
++            while (running.get()) {
++                val now = System.currentTimeMillis()
++                if (now >= nextGcAt) {
++                    gcRequested.incrementAndGet()
++                    if (requestGcAndWait()) {
++                        gcConfirmed.incrementAndGet()
++                        peakLiveHeap.updateAndGet { maxOf(it, heapBytes()) }
++                    }
++                    nextGcAt = System.currentTimeMillis() + 100
++                }
++                Thread.sleep(5)
++            }
++        } else null
++        gcSampler?.isDaemon = true
++
+         val start = System.currentTimeMillis()
+-        sampler.start()
++        occupancySampler.start()
++        nativeRssSampler.start()
++        gcSampler?.start()
+         val result: T
+         val duration: Long
+         try {
+@@ -139,9 +212,11 @@ object MemoryProfiler {
+             duration = System.currentTimeMillis() - start
+         } finally {
+             running.set(false)
+-            sampler.join(300)
++            occupancySampler.join(300)
++            nativeRssSampler.join(300)
++            gcSampler?.join(300)
+         }
+-        settleGc()
++        val postGcConfirmed = settleGc()
+         return result to Measurement(
+             baselineHeapBytes = baselineHeap,
+             peakHeapBytes = peakHeap.get(),
+@@ -152,7 +227,13 @@ object MemoryProfiler {
+             baselineNativeHeapBytes = baselineNativeHeap,
+             peakNativeHeapBytes = peakNativeHeap.get(),
+             postNativeHeapBytes = nativeHeapBytes(),
+-            postRssBytes = rssBytes()
++            postRssBytes = rssBytes(),
++            peakLiveHeapBytes = peakLiveHeap.get(),
++            occupancySampleCount = occupancySamples.get(),
++            nativeRssSampleCount = nativeRssSamples.get(),
++            gcSamplesRequested = gcRequested.get(),
++            gcSamplesConfirmed = gcConfirmed.get(),
++            postGcConfirmed = postGcConfirmed
+         )
+     }
+-}
++}
+\ No newline at end of file

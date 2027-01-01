@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1551180925;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -721371056;
 
 // Section: executor
 
@@ -248,6 +248,38 @@ fn wire__crate__api__core__core_version_impl(
         },
     )
 }
+fn wire__crate__api__core__expire_abandoned_operations_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "expire_abandoned_operations",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_max_reserved_age_ms = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::core::expire_abandoned_operations(
+                    api_max_reserved_age_ms,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__core__init_app_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -309,6 +341,41 @@ fn wire__crate__api__core__operation_lifecycle_status_impl(
                 let output_ok = crate::api::core::operation_lifecycle_status(api_operation_id)?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__core__panic_probe_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "panic_probe",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::core::BridgeError>(
+                    (move || async move {
+                        let output_ok = crate::api::core::panic_probe().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
         },
     )
 }
@@ -399,6 +466,7 @@ impl SseDecode for crate::api::core::BridgeErrorCode {
             3 => crate::api::core::BridgeErrorCode::Cancelled,
             4 => crate::api::core::BridgeErrorCode::DeadlineExceeded,
             5 => crate::api::core::BridgeErrorCode::Conflict,
+            6 => crate::api::core::BridgeErrorCode::PanicContained,
             _ => unreachable!("Invalid variant for BridgeErrorCode: {}", inner),
         };
     }
@@ -614,7 +682,8 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         5 => wire__crate__api__core__cooperative_probe_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__core__init_app_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__core__init_app_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__core__panic_probe_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -632,8 +701,9 @@ fn pde_ffi_dispatcher_sync_impl(
         3 => wire__crate__api__core__cancel_operation_impl(ptr, rust_vec_len, data_len),
         4 => wire__crate__api__core__cleanup_finished_operations_impl(ptr, rust_vec_len, data_len),
         6 => wire__crate__api__core__core_version_impl(ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__core__operation_lifecycle_status_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__core__validate_project_spec_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__core__expire_abandoned_operations_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__core__operation_lifecycle_status_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__core__validate_project_spec_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -691,6 +761,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::core::BridgeErrorCode {
             Self::Cancelled => 3.into_dart(),
             Self::DeadlineExceeded => 4.into_dart(),
             Self::Conflict => 5.into_dart(),
+            Self::PanicContained => 6.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -978,6 +1049,7 @@ impl SseEncode for crate::api::core::BridgeErrorCode {
                 crate::api::core::BridgeErrorCode::Cancelled => 3,
                 crate::api::core::BridgeErrorCode::DeadlineExceeded => 4,
                 crate::api::core::BridgeErrorCode::Conflict => 5,
+                crate::api::core::BridgeErrorCode::PanicContained => 6,
                 _ => {
                     unimplemented!("");
                 }

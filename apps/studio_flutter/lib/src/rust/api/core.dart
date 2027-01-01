@@ -7,8 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cancelled`, `lifecycle_state_dto`, `validate_operation_id`, `validate_probe_arguments`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `cancel_claimed_if_requested`, `cancelled`, `claim_execution`, `claimed_record`, `conflict`, `contained_panic_probe`, `finalize_claimed`, `lifecycle_state_dto`, `new`, `validate_operation_id`, `validate_probe_window`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ExecutionGuard`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 String coreVersion() => RustLib.instance.api.crateApiCoreCoreVersion();
 
@@ -48,11 +49,21 @@ OperationLifecycleSnapshot operationLifecycleStatus({
 int cleanupFinishedOperations() =>
     RustLib.instance.api.crateApiCoreCleanupFinishedOperations();
 
+/// Expire reserved operations that were never claimed by execution. A zero diagnostic
+/// threshold is intentionally supported so integration tests can prove capacity recovery
+/// without timing-dependent sleeps.
+int expireAbandonedOperations({required int maxReservedAgeMs}) => RustLib
+    .instance
+    .api
+    .crateApiCoreExpireAbandonedOperations(maxReservedAgeMs: maxReservedAgeMs);
+
 /// Bounded asynchronous proof of cooperative cancellation and timeout propagation.
 ///
-/// This is deliberately a probe, not production work scheduling. Every operation id is
-/// unique while retained, pre-start cancellation is honored, duplicate starts conflict,
-/// and completion/cancellation transitions are serialized under one registry lock.
+/// Execution ownership is atomically claimed under the registry lock. Each later mutation
+/// compares the unique monotonically allocated owner and requires the expected Running state;
+/// terminal states are immutable. Timeouts use a monotonic clock rather than planned tick
+/// counts, and the execution guard cancels the claimed record if the asynchronous future is
+/// abandoned before reaching a terminal transition.
 Future<OperationProbeResult> cooperativeProbe({
   required String operationId,
   required int durationMs,
@@ -62,6 +73,8 @@ Future<OperationProbeResult> cooperativeProbe({
   durationMs: durationMs,
   timeoutMs: timeoutMs,
 );
+
+Future<void> panicProbe() => RustLib.instance.api.crateApiCorePanicProbe();
 
 class AdmissionDecisionDto {
   final SchedulerDecisionDto decision;
@@ -118,6 +131,7 @@ enum BridgeErrorCode {
   cancelled,
   deadlineExceeded,
   conflict,
+  panicContained,
 }
 
 class OperationLifecycleSnapshot {

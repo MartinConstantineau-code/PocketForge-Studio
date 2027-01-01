@@ -4,7 +4,7 @@
   "limitations": [
     "startup and post-launch memory are emulator measurements, not physical-device evidence",
     "debug APK size is a development baseline; signed release size requires a keystore and separate baseline",
-    "full backup/restore workflow measurements remain single complete functional runs; streaming backup memory uses exactly five repetitions with median and worst-repetition validation",
+    "full backup/restore workflow measurements use three complete production export/restore cycles; streaming backup memory uses exactly five repetitions with median and worst-repetition validation",
     "startup timing is host/emulator-state sensitive; comparisons require matched controlled emulator conditions, and artifact identity evidence must be reported alongside timing results",
     "deviceClass alone is intentionally coarse; the registered emulator configuration is required environmental context for timing comparisons"
   ],
@@ -19,163 +19,266 @@
       "screen": "480x800",
       "systemImage": "google_apis"
     },
-    "measurementSchema": "pocketforge.android.performance/v1",
+    "measurementSchema": "pocketforge.android.performance/v2",
     "requiredRepetitions": 5,
     "schemaVersion": 2,
     "workflowMemoryMedianGuardrailPercent": 110,
     "workflowMemoryRepetitions": 5,
-    "workflowMemoryWorstGuardrailPercent": 120
+    "workflowMemoryWorstGuardrailPercent": 120,
+    "protocol": "pocketforge-memory/v2",
+    "varianceGuardrail": "No repetition may exceed the registered worst threshold; worst-to-median spread is bounded at 120% for positive-valued duration/peak metrics. Near-zero or signed retention uses absolute hard streaming bounds."
   },
   "schemaVersion": 2,
   "source": {
-    "benchmarkArtifact": "benchmark-results from exact-head CI",
+    "benchmarkArtifact": "initial v2 pre-registration from local identical-protocol baseline revalidation; final exact-head CI artifacts revalidate both baseline and candidate",
     "ciRunId": "53070922167",
     "localDevice": "genaitest emulator, Android API 35, x86_64, Linux host",
-    "localMeasurementDateUtc": "2027-01-01T02:14:00Z",
+    "localMeasurementDateUtc": "2027-01-01T16:00:00Z",
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
-    "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813"
+    "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+    "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
+    "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
+    "measurementOverlaySha256": "70c20c939fb3cf6692cbc30788f0dbab140997a3bc76905b0f87002c47399bdb",
+    "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
+    "preRegistrationNote": "These v2 thresholds are intentionally provisional bootstrap registrations. They must be reconciled to the first controlled CI baseline/candidate artifact pair; final acceptance may use only exact-head CI evidence."
   },
   "startup": {
     "baseline": {
-      "coldStartTotalMsMedian": 3136,
-      "coldStartTotalMsWorst": 3457,
+      "coldStartTotalMsMedian": 3452,
+      "coldStartTotalMsRuns": [
+        3448,
+        3532,
+        3452,
+        3470,
+        3302
+      ],
+      "coldStartTotalMsWorst": 3532,
       "debugApkBytes": 80798806,
-      "debugApkSha256": "032c14f26d8773742ea3f0d5372a4db846d64265a6eea4e6985262a7226dbbca",
-      "postLaunchTotalPssKib": 135780
+      "debugApkSha256": "245f2c2fbdb797efcf6b84271ac5e1209a94171aa65c5ec3ed00a42c92303c8a",
+      "postLaunchTotalPssKib": 135421
     },
-    "method": "five force-stop cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
+    "method": "one post-install priming launch, then five force-stop process-cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
     "thresholds": {
-      "coldStartTotalMsMedianMax": 3449,
-      "coldStartTotalMsWorstMax": 4148,
+      "coldStartTotalMsMedianMax": 3797,
+      "coldStartTotalMsWorstMax": 4238,
       "debugApkBytesMax": 88878686,
-      "postLaunchTotalPssKibMax": 149358
+      "postLaunchTotalPssKibMax": 148963
     }
   },
   "workflows": [
     {
       "baseline": {
         "backupBytes": 6834,
-        "durationMs": 1201,
-        "peakManagedHeapIncreaseBytes": 1232944,
-        "peakRssIncreaseBytes": 1044480
+        "durationMs": 579,
+        "peakManagedHeapIncreaseBytes": 2433024,
+        "peakManagedLiveHeapIncreaseBytes": 139264,
+        "peakNativeHeapIncreaseBytes": 347808,
+        "peakRssIncreaseBytes": 3686400,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": -36864
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1001,
       "scenario": "streaming-export-1001",
       "thresholds": {
-        "durationMsMax": 1321,
-        "peakManagedHeapIncreaseBytesMax": 1356238,
-        "peakRssIncreaseBytesMax": 1148928
+        "durationMsMax": 636,
+        "peakManagedHeapIncreaseBytesMax": 2676326,
+        "peakManagedLiveHeapIncreaseBytesMax": 153190,
+        "peakNativeHeapIncreaseBytesMax": 382588,
+        "peakRssIncreaseBytesMax": 4055040,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 1442,
-        "peakManagedHeapIncreaseBytesMax": 1479533,
-        "peakRssIncreaseBytesMax": 1253376
+        "durationMsMax": 694,
+        "peakManagedHeapIncreaseBytesMax": 2919628,
+        "peakManagedLiveHeapIncreaseBytesMax": 167116,
+        "peakNativeHeapIncreaseBytesMax": 417369,
+        "peakRssIncreaseBytesMax": 4423680,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
       }
     },
     {
       "baseline": {
         "backupBytes": 56640,
-        "durationMs": 738,
-        "peakManagedHeapIncreaseBytes": 1978416,
-        "peakRssIncreaseBytes": 3047424
+        "durationMs": 649,
+        "peakManagedHeapIncreaseBytes": 2900000,
+        "peakManagedLiveHeapIncreaseBytes": 389152,
+        "peakNativeHeapIncreaseBytes": 348128,
+        "peakRssIncreaseBytes": 4190208,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 144,
+        "rssRetainedBytes": 16384
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 10000,
       "scenario": "streaming-export-10000",
       "thresholds": {
-        "durationMsMax": 811,
-        "peakManagedHeapIncreaseBytesMax": 2176257,
-        "peakRssIncreaseBytesMax": 3352166
+        "durationMsMax": 713,
+        "peakManagedHeapIncreaseBytesMax": 3190000,
+        "peakManagedLiveHeapIncreaseBytesMax": 428067,
+        "peakNativeHeapIncreaseBytesMax": 382940,
+        "peakRssIncreaseBytesMax": 4609228,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 886,
-        "peakManagedHeapIncreaseBytesMax": 2374100,
-        "peakRssIncreaseBytesMax": 3656909
+        "durationMsMax": 778,
+        "peakManagedHeapIncreaseBytesMax": 3480000,
+        "peakManagedLiveHeapIncreaseBytesMax": 466982,
+        "peakNativeHeapIncreaseBytesMax": 417753,
+        "peakRssIncreaseBytesMax": 5028249,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
       }
     },
     {
       "baseline": {
         "backupBytes": 551438,
-        "durationMs": 1443,
-        "peakManagedHeapIncreaseBytes": 4083760,
-        "peakRssIncreaseBytes": 3698688
+        "durationMs": 1414,
+        "peakManagedHeapIncreaseBytes": 4186144,
+        "peakManagedLiveHeapIncreaseBytes": 966688,
+        "peakNativeHeapIncreaseBytes": 356432,
+        "peakRssIncreaseBytes": 4526080,
+        "managedHeapRetainedBytes": 4096,
+        "nativeHeapRetainedBytes": 272,
+        "rssRetainedBytes": -102400
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 100001,
       "scenario": "streaming-export-100001",
       "thresholds": {
-        "durationMsMax": 1587,
-        "peakManagedHeapIncreaseBytesMax": 4492136,
-        "peakRssIncreaseBytesMax": 4068556
+        "durationMsMax": 1555,
+        "peakManagedHeapIncreaseBytesMax": 4604758,
+        "peakManagedLiveHeapIncreaseBytesMax": 1063356,
+        "peakNativeHeapIncreaseBytesMax": 392075,
+        "peakRssIncreaseBytesMax": 4978688,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
       },
       "worstThresholds": {
-        "durationMsMax": 1732,
-        "peakManagedHeapIncreaseBytesMax": 4900512,
-        "peakRssIncreaseBytesMax": 4438426
+        "durationMsMax": 1696,
+        "peakManagedHeapIncreaseBytesMax": 5023372,
+        "peakManagedLiveHeapIncreaseBytesMax": 1160025,
+        "peakNativeHeapIncreaseBytesMax": 427718,
+        "peakRssIncreaseBytesMax": 5431296,
+        "managedHeapRetainedBytesMax": 2097152,
+        "nativeHeapRetainedBytesMax": 3145728,
+        "rssRetainedBytesMax": 10485760
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "worst-repetition thresholds implement the registered variance bound; metrics with near-zero or signed retention use absolute streaming hard bounds instead of ratio expansion"
       }
     },
     {
       "baseline": {
-        "backupBytes": 34583,
-        "exportMs": 625,
-        "restoreMs": 1193
+        "backupBytes": 34579,
+        "exportMs": 681,
+        "restoreMs": 1305
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1000,
       "scenario": "backup-restore-1k-records",
       "thresholds": {
-        "exportMsMax": 687,
-        "restoreMsMax": 1312
+        "exportMsMax": 749,
+        "restoreMsMax": 1435
+      },
+      "worstThresholds": {
+        "exportMsMax": 817,
+        "restoreMsMax": 1566
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
       }
     },
     {
       "baseline": {
-        "backupBytes": 579201,
-        "exportMs": 1431,
-        "restoreMs": 2473
+        "backupBytes": 579195,
+        "exportMs": 1599,
+        "restoreMs": 3662
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 100001,
       "scenario": "backup-restore-100k-records",
       "thresholds": {
-        "exportMsMax": 1574,
-        "restoreMsMax": 2720
+        "exportMsMax": 1758,
+        "restoreMsMax": 4028
+      },
+      "worstThresholds": {
+        "exportMsMax": 1918,
+        "restoreMsMax": 4394
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
       }
     },
     {
       "baseline": {
-        "backupBytes": 84398,
-        "exportMs": 706,
-        "restoreMs": 1292
+        "backupBytes": 84393,
+        "exportMs": 673,
+        "restoreMs": 1388
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 10000,
       "scenario": "backup-restore-10k-records",
       "thresholds": {
-        "exportMsMax": 776,
-        "restoreMsMax": 1421
+        "exportMsMax": 740,
+        "restoreMsMax": 1526
+      },
+      "worstThresholds": {
+        "exportMsMax": 807,
+        "restoreMsMax": 1665
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
       }
     },
     {
       "baseline": {
-        "backupBytes": 34543,
-        "exportMs": 616,
-        "restoreMs": 1174
+        "backupBytes": 34535,
+        "exportMs": 610,
+        "restoreMs": 1177
       },
       "environment": "standard",
-      "evidenceRevision": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
+      "evidenceRevision": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
       "rowCount": 1000,
       "scenario": "backup-restore-interrupted-restoration-retry",
       "thresholds": {
-        "exportMsMax": 677,
-        "restoreMsMax": 1291
+        "exportMsMax": 671,
+        "restoreMsMax": 1294
+      },
+      "worstThresholds": {
+        "exportMsMax": 732,
+        "restoreMsMax": 1412
+      },
+      "varianceThresholds": {
+        "maximumWorstToMedianRatioPercent": 120,
+        "note": "three full export/restore repetitions are mandatory; worst-repetition thresholds implement the registered variance bound"
       }
     }
   ]

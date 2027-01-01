@@ -55,6 +55,10 @@ def validate_contract(measurement: dict, baseline: dict, expected_revision: str 
     for key in ("device", "hardware", "api", "abi", "measuredAtUtc"):
         if not isinstance(measurement.get(key), str) or not measurement.get(key):
             errors.append(f"missing measurement metadata {key}")
+    if measurement.get("api") != "35":
+        errors.append(f"API metadata {measurement.get('api')!r} does not match controlled API 35 environment")
+    if "x86_64" not in str(measurement.get("abi") or ""):
+        errors.append(f"ABI metadata {measurement.get('abi')!r} does not match controlled x86_64 environment")
     return errors
 
 

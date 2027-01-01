@@ -106,12 +106,15 @@ void main() {
       core.OperationLifecycleStateDto.cancelled,
     );
 
+    // A 1 ms timeout inside a 100 ms scheduled workload proves elapsed monotonic
+    // deadline enforcement even when the first asynchronous step is delayed beyond
+    // the planned start instant; planned tick counts alone would incorrectly pass.
     core.beginOperation(operationId: 'timeout-probe');
     try {
       await core.cooperativeProbe(
         operationId: 'timeout-probe',
         durationMs: 100,
-        timeoutMs: 20,
+        timeoutMs: 1,
       );
       fail('operation must enforce its timeout');
     } on core.BridgeError catch (error) {
@@ -157,8 +160,54 @@ void main() {
     ]);
     expect(concurrent.map((result) => result.cancelled), [false, false]);
 
+    core.beginOperation(operationId: 'same-id-execution-race');
+    final raceOutcomes = await Future.wait([
+      core
+          .cooperativeProbe(
+            operationId: 'same-id-execution-race',
+            durationMs: 30,
+            timeoutMs: 1000,
+          )
+          .then((_) => 'completed')
+          .catchError((Object error) => error is core.BridgeError
+              ? error.code.name
+              : 'unexpected'),
+      core
+          .cooperativeProbe(
+            operationId: 'same-id-execution-race',
+            durationMs: 30,
+            timeoutMs: 1000,
+          )
+          .then((_) => 'completed')
+          .catchError((Object error) => error is core.BridgeError
+              ? error.code.name
+              : 'unexpected'),
+    ]);
+    expect(raceOutcomes.where((outcome) => outcome == 'completed').length, 1);
+    expect(raceOutcomes.where((outcome) => outcome == 'conflict').length, 1);
+    expect(
+      core.operationLifecycleStatus(operationId: 'same-id-execution-race').state,
+      core.OperationLifecycleStateDto.completed,
+    );
+
+    core.beginOperation(operationId: 'malformed-start-probe');
+    try {
+      await core.cooperativeProbe(
+        operationId: 'malformed-start-probe',
+        durationMs: 0,
+        timeoutMs: 1000,
+      );
+      fail('malformed execution arguments must be rejected');
+    } on core.BridgeError catch (error) {
+      expect(error.code, core.BridgeErrorCode.invalidInput);
+    }
+    expect(
+      core.operationLifecycleStatus(operationId: 'malformed-start-probe').state,
+      core.OperationLifecycleStateDto.cancelled,
+    );
+
     for (var index = 0; index < 32; index++) {
-      core.beginOperation(operationId: 'capacity-$index');
+      core.beginOperation(operationId: 'abandoned-capacity-$index');
     }
     try {
       core.beginOperation(operationId: 'capacity-overflow');
@@ -167,10 +216,10 @@ void main() {
       expect(error.code, core.BridgeErrorCode.resourceExhausted);
       expect(error.retryable, isTrue);
     }
-    for (var index = 0; index < 32; index++) {
-      expect(core.cancelOperation(operationId: 'capacity-$index'), isTrue);
-    }
-
+    expect(core.expireAbandonedOperations(maxReservedAgeMs: 0), greaterThanOrEqualTo(32));
+    final recovered = core.beginOperation(operationId: 'capacity-recovered');
+    expect(recovered.state, core.OperationLifecycleStateDto.running);
+    expect(core.expireAbandonedOperations(maxReservedAgeMs: 0), greaterThanOrEqualTo(1));
     expect(core.cleanupFinishedOperations(), greaterThanOrEqualTo(5));
     expect(
       core.operationLifecycleStatus(operationId: 'completion-ordering').state,
@@ -200,6 +249,30 @@ void main() {
       expect(error.code, core.BridgeErrorCode.cancelled);
     }
   });
+
+  test('FRB contains direct asynchronous panic fault injection', () async {
+    var panicContained = false;
+    try {
+      await core.panicProbe();
+    } on core.BridgeError catch (error) {
+      panicContained = true;
+      expect(error.code, core.BridgeErrorCode.panicContained);
+      expect(error.retryable, isFalse);
+    }
+    expect(panicContained, isTrue, reason: 'panic must be translated across the FFI boundary');
+    expect(core.coreVersion(), '0.1.0');
+    final validation = core.validateProjectSpec(
+      request: const core.ProjectSpecRequest(
+        schemaVersion: 1,
+        projectId: 'after-panic',
+        displayName: 'After panic',
+        templateId: 'blank',
+      ),
+    );
+    expect(validation.accepted, isTrue);
+  }, skip: defaultTargetPlatform == TargetPlatform.linux
+      ? 'Linux Flutter test harness terminates during native Rust panic unwinding; the runtime-verified boundary proof executes on Android and the limitation is explicit'
+      : null);
 
   test('FRB binding overhead is observable without blocking validation', () async {
     final syncWatch = Stopwatch()..start();

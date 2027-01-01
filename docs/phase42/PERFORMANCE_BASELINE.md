@@ -11,7 +11,22 @@ Machine-readable baseline and pre-registered thresholds: `performance/baseline-a
 - Memory: `dumpsys meminfo` total PSS after launch.
 - Package: byte size and SHA-256 of the exact APK.
 - Streaming backup memory: one unmeasured initialization export, then exactly five complete measured exports per required row count. The initialization run matches the accepted full-suite measurement context, where backup and cryptography paths had already executed before memory scenarios. Aggregate evidence is the median repetition; every individual repetition is also published and worst-repetition gates are enforced. Export duration is timed without memory-sampler overhead. Managed heap is sampled after completed collections so allocation garbage is not represented as live workload memory; native heap, total RSS and post-GC retention remain mandatory corroborating evidence.
-- Full backup/restore workflow baselines: exact-head Phase 4.1 CI artifacts at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. These end-to-end workflow rows remain single complete functional runs in Phase 4.2A; the repetition expansion applied to startup and streaming memory does not claim to make them repeated measurements.
+- Full backup/restore workflow baselines: the accepted Phase 4.1 production baseline at merge SHA `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` is re-measured with the same three-complete-cycle v2 protocol before the candidate executes. A committed measurement-only instrumentation overlay is applied to a disposable worktree of the accepted baseline; the production baseline code is otherwise unchanged. Baseline and candidate artifacts are independently validated after download and compared machine-readably in both standard and constrained emulator environments.
+
+
+## Accepted-baseline revalidation protocol
+
+The accepted Phase 4.1 baseline is not compared from stale v1 artifacts. CI performs this ordered protocol on each emulator environment:
+
+1. fetch the exact accepted merge commit `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` into a disposable worktree;
+2. verify the SHA-256 of `tools/benchmarking/phase41-measurement-v2-backport.patch` before use;
+3. apply that patch only to the disposable baseline worktree. It changes benchmark instrumentation and memory sampling, not production backup behavior;
+4. execute the required streaming-memory, negative-control and full backup/restore repetition matrix using the baseline SHA as evidence revision;
+5. clear instrumentation output state, execute the candidate at the exact reviewed head on the same emulator job and controlled configuration;
+6. independently validate both published artifact sets after download, including exact revisions, schema, environment metadata, repetitions, finite values, GC/sample accounting and CSV/JSON equivalence;
+7. emit `phase41-baseline-candidate-comparison` artifacts with per-metric baseline/candidate deltas and ratios.
+
+The overlay digest is pinned in `tools/revalidate_phase41_baseline.sh`; a mismatch is a hard failure. Standard and constrained artifacts are validated under their own RAM/environment contracts. Constrained numerical thresholds must be explicitly registered before constrained comparison is treated as successful; absence of those thresholds is a failure, not an implicit pass.
 
 ## CI enforcement
 
@@ -61,7 +76,7 @@ Threshold changes require recorded justification and explicit founder approval b
 
 ## Versioned evidence schema
 
-Startup evidence uses `pocketforge.android.performance/v1` with schema version 2. Workflow evidence uses the CSV/JSON schema enforced by `tools/validate_downloaded_artifact.py`, including exact revision, environment, device metadata, repetition fields and validation status. Schema additions must be additive or given a new schema version; consumers must reject unsupported or malformed versions rather than guessing.
+Startup evidence uses `pocketforge.android.performance/v2` with schema version 2. Workflow evidence uses the CSV/JSON schema enforced by `tools/validate_downloaded_artifact.py`, including exact revision, environment, device metadata, repetition fields and validation status. Schema additions must be additive or given a new schema version; consumers must reject unsupported or malformed versions rather than guessing.
 
 ## Interpretation rule
 
@@ -72,4 +87,4 @@ Startup timing and RSS on an emulator are host-, emulator-state- and memory-pres
 3. a timing failure requires investigation, not silent threshold adjustment;
 4. physical-device acceptance remains a later requirement and is not claimed here.
 
-The pre-registered median thresholds were not weakened in the corrective pass. Worst-repetition limits are additional, not replacements. When repeated evidence exposed fixed transient-memory churn in the platform PBKDF2 provider, the corrective change replaced that implementation with Bouncy Castle's allocation-stable PKCS5S2 implementation rather than loosening limits; independently generated ASCII and Unicode backup-container fixtures verify compatibility. If CI exposes a systematic environment mismatch, the required correction is to match the registered environment, improve the implementation or document the blocker honestly, not to loosen the acceptance limits. Full backup/restore workflow duration repetition expansion remains a residual measurement limitation and is not represented as complete.
+The established guardrail ratios are preserved: no more than 10% median regression or 20% worst-repetition regression unless a stricter metric-specific limit applies, and the hard streaming memory/retention budgets were not loosened. Absolute v1 timing/occupancy numbers are not falsely carried forward as if they measured the same v2 signal. Instead, the accepted baseline is re-measured under the identical v2 protocol and the same guardrail ratios are applied to that revalidated baseline. This is a measurement correction, not permission for implementation regression. Worst-repetition limits are additional, not replacements. When repeated evidence exposed fixed transient-memory churn in the platform PBKDF2 provider, the corrective change replaced that implementation with Bouncy Castle's allocation-stable PKCS5S2 implementation rather than loosening limits; independently generated ASCII and Unicode backup-container fixtures verify compatibility. If CI exposes a systematic environment mismatch, the required correction is to match the registered environment, improve the implementation or document the blocker honestly, not to loosen the acceptance limits. The original single-run Phase 4.1 artifacts are retained as historical provenance only; v2 acceptance uses the revalidated identical-protocol baseline rather than treating those older values as directly comparable.

@@ -61,7 +61,7 @@ Legend: **Verified** means executed evidence exists for the implemented probe; *
 | Platform | FRB runtime proof | Pigeon proof | Containment / security evidence |
 |---|---|---|---|
 | Android emulator API 35 | verified | verified | production release DEX verified on Linux host; no Android sandbox claim |
-| Linux desktop | verified | not applicable | S0 bubblewrap containment and network isolation verified where supported |
+| Linux desktop | verified; direct panic-injection proof explicitly skipped in the Linux test harness | not applicable | S0 bubblewrap containment, stripped environment, bounded output and network isolation verified where supported; Linux panic-unwind harness limitation is explicit |
 | Windows | runtime smoke required in CI | not applicable | no containment claim |
 | Web | browser smoke of validation proof | not applicable | COOP/COEP local smoke only; no durable browser storage or deployment claim |
 
@@ -78,5 +78,5 @@ Legend: **Verified** means executed evidence exists for the implemented probe; *
 | Timeout enforcement | verified through bounded probe | expiration verified through monotonic registry clock |
 | Bounded terminal retention and cleanup | verified | verified |
 | UI responsiveness during asynchronous execution | verified | not applicable |
-| Panic containment | verified for registry poisoning in Rust unit test | not applicable |
+| Panic containment | verified through real Android Flutter/FRB asynchronous panic injection and Rust unit-level typed `PanicContained` proof; explicitly skipped on Linux because the Linux Flutter test harness terminates during native Rust panic unwinding | not applicable |
 | Sync/async binding overhead | measured and reported diagnostically | not measured as a separate acceptance metric |

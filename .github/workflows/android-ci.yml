@@ -130,8 +130,17 @@ jobs:
           python3 tools/check_documentation_consistency.py
           python3 tools/test_documentation_consistency_negative.py
           python3 tools/test_offline_network_isolation.py
+          python3 tools/test_s0_containment_controls.py
+          python3 tools/check_fail_closed_ci_gates.py
+          python3 tools/test_fail_closed_ci_gates_negative.py
+          python3 tools/test_mandatory_gate_negative.py
           python3 tools/test_performance_regression.py
           python3 tools/test_workflow_performance_regression.py
+          python3 tools/test_downloaded_artifact_negative.py
+          python3 tools/test_dependency_provenance.py
+          python3 tools/test_backup_kdf_hardening.py
+          python3 tools/test_phase41_baseline_artifact_negative.py
+          python3 tools/test_compare_phase41_candidate_benchmarks.py
       - name: Verify assembled release security boundaries
         run: |
           UNSIGNED_RELEASE_VERIFICATION=true ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --no-daemon
@@ -152,26 +161,13 @@ jobs:
         run: python3 tools/verify_reproducible_builds.py --include-android-debug
       - name: Verify S0 disposable containment
         run: |
-          set +e
           python3 tools/s0_containment.py 2>&1 | tee s0-containment.log
-          code=${PIPESTATUS[0]}
-          set -e
-          if [ "$code" -eq 77 ]; then
-            echo "S0 containment unsupported; explicit skip, no containment claim" | tee -a s0-containment.log
-            exit 0
-          fi
-          exit "$code"
+          test "${PIPESTATUS[0]}" -eq 0
+          python3 tools/check_mandatory_containment_gate.py build/s0-containment.json
       - name: Offline network-isolation probe
         run: |
-          set +e
           tools/offline_network_isolation_test.sh | tee offline-network-isolation.log
-          code=${PIPESTATUS[0]}
-          set -e
-          if [ "$code" -eq 77 ]; then
-            echo "network namespace unsupported; explicit skip, no offline claim" | tee -a offline-network-isolation.log
-            exit 0
-          fi
-          exit "$code"
+          python3 tools/check_mandatory_offline_gate.py offline-network-isolation.log
       - uses: actions/upload-artifact@v4
         with:
           name: architecture-foundation-evidence
@@ -255,7 +251,7 @@ jobs:
 
   flutter-android-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -291,7 +287,19 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -skin 480x800 -cores 4
           disable-animations: true
           script: |
-            set -e; ./gradlew :app:assembleDebug --no-daemon; python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json; python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"; cd apps/studio_flutter && flutter pub get; cd android && ./gradlew :app:testDebugUnitTest --no-daemon; cd .. && flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
+            set -e
+            # Measure accepted-baseline startup and candidate startup back-to-back on
+            # the same emulator instance. Baseline production code is not patched.
+            bash tools/revalidate_phase41_startup.sh
+            ./gradlew :app:assembleDebug --no-daemon
+            python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json
+            python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"
+            cd apps/studio_flutter
+            flutter pub get
+            cd android
+            ./gradlew :app:testDebugUnitTest --no-daemon
+            cd ..
+            flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -299,6 +307,7 @@ jobs:
           path: |
             apps/studio_flutter/flutter-android-integration.log
             build/phase42-performance-current.json
+            build/phase41-baseline-performance.json
           if-no-files-found: error
 
   windows-build:
@@ -343,7 +352,7 @@ jobs:
 
   encrypted-storage:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # pull_request workflows otherwise use an ephemeral merge commit as GITHUB_SHA.
       # Evidence must be bound to the exact reviewed PR head.
@@ -374,6 +383,10 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
+            # Revalidate the accepted Phase 4.1 production baseline first on this
+            # exact emulator, using only the committed measurement instrumentation
+            # overlay. The candidate suite then runs in the same controlled job.
+            bash tools/revalidate_phase41_baseline.sh standard
             adb logcat -G 4M 2>/dev/null || true
             adb logcat -c 2>/dev/null || true
             bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" benchmark-results.csv standard 10
@@ -388,6 +401,10 @@ jobs:
             benchmark-results-memory.csv
             benchmark-results-memory.json
             benchmark-collection-diagnostics/
+            phase41-baseline-standard-benchmark-results.csv
+            phase41-baseline-standard-benchmark-results.json
+            phase41-baseline-standard-benchmark-results-memory.csv
+            phase41-baseline-standard-benchmark-results-memory.json
       - name: Download and independently validate published benchmark artifact
         if: always()
         uses: actions/download-artifact@v4
@@ -404,6 +421,8 @@ jobs:
             (cd tools/devtools && npm ci --ignore-scripts && npm run build)
             node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact "$HEAD_SHA"
             python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact/benchmark-results.csv downloaded-benchmark-artifact/benchmark-results-memory.csv --expected-revision "$HEAD_SHA" --environment standard
+            python3 tools/validate_phase41_baseline_artifact.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results-memory.csv downloaded-benchmark-artifact/benchmark-results.csv downloaded-benchmark-artifact/benchmark-results-memory.csv build/phase41-candidate-comparison-standard.json
           else
             echo "benchmark artifact missing after download — publication failure"
             exit 1
@@ -447,6 +466,10 @@ jobs:
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
             adb shell dumpsys meminfo | head -5 || true
+            # Baseline and constrained candidate execute back-to-back on the same
+            # constrained emulator instance before either artifact is interpreted.
+            bash tools/revalidate_phase41_baseline.sh constrained
+            adb logcat -c 2>/dev/null || true
             bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering -Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
@@ -458,6 +481,10 @@ jobs:
             benchmark-results-constrained.json
             benchmark-results-constrained-memory.csv
             benchmark-results-constrained-memory.json
+            phase41-baseline-constrained-benchmark-results.csv
+            phase41-baseline-constrained-benchmark-results.json
+            phase41-baseline-constrained-benchmark-results-memory.csv
+            phase41-baseline-constrained-benchmark-results-memory.json
       - name: Download and independently validate constrained benchmark artifact
         if: always()
         uses: actions/download-artifact@v4
@@ -471,7 +498,19 @@ jobs:
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv "$HEAD_SHA"
             (cd tools/devtools && npm ci --ignore-scripts && npm run build)
             node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact-constrained "$HEAD_SHA"
+            python3 tools/validate_phase41_baseline_artifact.py downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained-memory.csv --expected-revision "$HEAD_SHA" --environment constrained
+            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results-memory.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained-memory.csv build/phase41-candidate-comparison-constrained.json
           else
             echo "constrained benchmark artifact missing after download — publication failure"
             exit 1
           fi
+      - name: Upload baseline and candidate comparison evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase41-baseline-candidate-comparison
+          path: |
+            build/phase41-candidate-comparison-standard.json
+            build/phase41-candidate-comparison-constrained.json
+          if-no-files-found: warn

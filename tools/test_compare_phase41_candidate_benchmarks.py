@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Regression controls for baseline/candidate comparison generation."""
+import csv
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import test_downloaded_artifact_negative as full
+import test_phase41_baseline_artifact_negative as baseline_fixtures
+
+SCRIPT = ROOT / "tools/compare_phase41_candidate_benchmarks.py"
+
+
+def invoke(bb, bm, cb, cm, out):
+    return subprocess.run(
+        ["python3", str(SCRIPT), str(bb), str(bm), str(cb), str(cm), str(out)],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+
+
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td)
+    bb, bm = baseline_fixtures.write_artifact(root)
+    cb, cm = full.write_artifact(root)
+    out = root / "comparison.json"
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode != 0 or not out.exists():
+        raise AssertionError(f"valid comparison rejected: {result.stderr}")
+    print("accepted valid: baseline/candidate comparison")
+    rows = list(csv.DictReader(cm.open()))
+    rows[0]["api"] = "34"
+    full.rewrite_memory(cm, rows)
+    result = invoke(bb, bm, cb, cm, out)
+    if result.returncode == 0:
+        raise AssertionError("mixed baseline/candidate environment metadata accepted")
+    print("rejected: mixed baseline/candidate environment metadata")
+print("baseline/candidate comparison controls passed")

@@ -13,7 +13,7 @@ REVISION = "a" * 40
 def valid_measurement():
     return {
         "schemaVersion": 2,
-        "measurementSchema": "pocketforge.android.performance/v1",
+        "measurementSchema": "pocketforge.android.performance/v2",
         "revision": REVISION,
         "measuredAtUtc": "2027-01-01T00:00:00Z",
         "device": "sdk_gphone64_x86_64",
@@ -67,6 +67,8 @@ def main():
     missing_metric = valid_measurement(); del missing_metric["startup"]["postLaunchTotalPssKib"]; cases.append(("missing metric", missing_metric))
     mismatched_median = valid_measurement(); mismatched_median["startup"]["coldStartTotalMsMedian"] = 2; cases.append(("mismatched median", mismatched_median))
     mismatched_worst = valid_measurement(); mismatched_worst["startup"]["coldStartTotalMsWorst"] = 3; cases.append(("mismatched worst", mismatched_worst))
+    wrong_api = valid_measurement(); wrong_api["api"] = "34"; cases.append(("inconsistent API metadata", wrong_api))
+    wrong_abi = valid_measurement(); wrong_abi["abi"] = "arm64-v8a"; cases.append(("inconsistent ABI metadata", wrong_abi))
 
     for name, measurement in cases:
         run_case(measurement, False)

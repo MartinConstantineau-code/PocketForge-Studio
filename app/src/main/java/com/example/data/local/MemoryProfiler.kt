@@ -28,9 +28,16 @@ object MemoryProfiler {
         val baselineNativeHeapBytes: Long = 0L,
         val peakNativeHeapBytes: Long = 0L,
         val postNativeHeapBytes: Long = 0L,
-        val postRssBytes: Long = 0L
+        val postRssBytes: Long = 0L,
+        val peakLiveHeapBytes: Long = baselineHeapBytes,
+        val occupancySampleCount: Int = 0,
+        val nativeRssSampleCount: Int = 0,
+        val gcSamplesRequested: Int = 0,
+        val gcSamplesConfirmed: Int = 0,
+        val postGcConfirmed: Boolean = false
     ) {
         val heapIncreaseBytes: Long get() = peakHeapBytes - baselineHeapBytes
+        val liveHeapIncreaseBytes: Long get() = peakLiveHeapBytes - baselineHeapBytes
         val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
         val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
         val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
@@ -108,11 +115,13 @@ object MemoryProfiler {
         return false
     }
 
-    private fun settleGc() {
+    private fun settleGc(): Boolean {
+        var confirmed = false
         repeat(2) {
-            requestGcAndWait()
+            confirmed = requestGcAndWait() || confirmed
             Thread.sleep(25)
         }
+        return confirmed
     }
 
     /**
@@ -139,34 +148,63 @@ object MemoryProfiler {
         val baselineNativeHeap = nativeHeapBytes()
         val baselineRss = rssBytes()
         val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
+        val peakLiveHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
         val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(baselineNativeHeap)
         val peakRss = java.util.concurrent.atomic.AtomicLong(baselineRss)
+        val occupancySamples = java.util.concurrent.atomic.AtomicInteger(0)
+        val nativeRssSamples = java.util.concurrent.atomic.AtomicInteger(0)
+        val gcRequested = java.util.concurrent.atomic.AtomicInteger(0)
+        val gcConfirmed = java.util.concurrent.atomic.AtomicInteger(0)
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
-        val sampler = Thread {
-            var nextGcAt = System.currentTimeMillis() + 100
+
+        // Managed occupancy is sampled continuously and independently of garbage collection.
+        // This is the conservative peak-working-set signal required for regression detection.
+        val occupancySampler = Thread {
             while (running.get()) {
-                var sampleManagedHeap = !periodicManagedGc
-                if (periodicManagedGc && System.currentTimeMillis() >= nextGcAt) {
-                    // Managed occupancy only answers the live-memory question immediately
-                    // after a completed collection. Wait for the runtime GC counter rather
-                    // than treating not-yet-collected garbage as workload memory. Objects
-                    // still live at a later collection are retained there, so post-GC
-                    // samples remain conservative for genuinely resident workload data.
-                    requestGcAndWait()
-                    sampleManagedHeap = true
-                    nextGcAt = System.currentTimeMillis() + 100
-                }
-                if (sampleManagedHeap) {
-                    peakHeap.updateAndGet { maxOf(it, heapBytes()) }
-                }
-                peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
-                peakRss.updateAndGet { maxOf(it, rssBytes()) }
+                peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                occupancySamples.incrementAndGet()
                 Thread.sleep(10)
             }
         }
-        sampler.isDaemon = true
+        occupancySampler.isDaemon = true
+
+        // Native heap and RSS must never wait on managed-GC completion. They are sampled
+        // continuously because a GC wait can otherwise hide their true transient peaks.
+        val nativeRssSampler = Thread {
+            while (running.get()) {
+                peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
+                peakRss.updateAndGet { maxOf(it, rssBytes()) }
+                nativeRssSamples.incrementAndGet()
+                Thread.sleep(10)
+            }
+        }
+        nativeRssSampler.isDaemon = true
+
+        // Managed-live memory is a separate, explicitly labelled signal. A sample counts
+        // only when the runtime GC counter proves that a collection completed; merely
+        // requesting System.gc() is not evidence. Confirmation and sample counts are
+        // recorded so validators can reject unsupported or unproven live-memory evidence.
+        val gcSampler = if (periodicManagedGc) Thread {
+            var nextGcAt = System.currentTimeMillis() + 100
+            while (running.get()) {
+                val now = System.currentTimeMillis()
+                if (now >= nextGcAt) {
+                    gcRequested.incrementAndGet()
+                    if (requestGcAndWait()) {
+                        gcConfirmed.incrementAndGet()
+                        peakLiveHeap.updateAndGet { maxOf(it, heapBytes()) }
+                    }
+                    nextGcAt = System.currentTimeMillis() + 100
+                }
+                Thread.sleep(5)
+            }
+        } else null
+        gcSampler?.isDaemon = true
+
         val start = System.currentTimeMillis()
-        sampler.start()
+        occupancySampler.start()
+        nativeRssSampler.start()
+        gcSampler?.start()
         val result: T
         val duration: Long
         try {
@@ -174,9 +212,11 @@ object MemoryProfiler {
             duration = System.currentTimeMillis() - start
         } finally {
             running.set(false)
-            sampler.join(300)
+            occupancySampler.join(300)
+            nativeRssSampler.join(300)
+            gcSampler?.join(300)
         }
-        settleGc()
+        val postGcConfirmed = settleGc()
         return result to Measurement(
             baselineHeapBytes = baselineHeap,
             peakHeapBytes = peakHeap.get(),
@@ -187,7 +227,13 @@ object MemoryProfiler {
             baselineNativeHeapBytes = baselineNativeHeap,
             peakNativeHeapBytes = peakNativeHeap.get(),
             postNativeHeapBytes = nativeHeapBytes(),
-            postRssBytes = rssBytes()
+            postRssBytes = rssBytes(),
+            peakLiveHeapBytes = peakLiveHeap.get(),
+            occupancySampleCount = occupancySamples.get(),
+            nativeRssSampleCount = nativeRssSamples.get(),
+            gcSamplesRequested = gcRequested.get(),
+            gcSamplesConfirmed = gcConfirmed.get(),
+            postGcConfirmed = postGcConfirmed
         )
     }
 }

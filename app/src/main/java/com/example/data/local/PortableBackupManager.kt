@@ -106,13 +106,17 @@ class PortableBackupManager(private val context: Context) {
         val generator = org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator(
             org.bouncycastle.crypto.digests.SHA256Digest()
         )
-        generator.init(passwordBytes, salt, 120_000)
-        val keyParameter = generator.generateDerivedParameters(256) as org.bouncycastle.crypto.params.KeyParameter
+        var keyParameter: org.bouncycastle.crypto.params.KeyParameter? = null
         try {
-            return SecretKeySpec(keyParameter.key, "AES")
+            generator.init(passwordBytes, salt, 120_000)
+            keyParameter = generator.generateDerivedParameters(256) as org.bouncycastle.crypto.params.KeyParameter
+            return SecretKeySpec(keyParameter!!.key, "AES")
         } finally {
+            // Both temporary byte arrays must be cleared even when initialization or
+            // derivation throws. SecretKeySpec copies the key bytes it retains, so these
+            // wipes cover the transient derivation buffers under production control.
             java.util.Arrays.fill(passwordBytes, 0)
-            java.util.Arrays.fill(keyParameter.key, 0)
+            keyParameter?.key?.let { java.util.Arrays.fill(it, 0) }
         }
     }
 

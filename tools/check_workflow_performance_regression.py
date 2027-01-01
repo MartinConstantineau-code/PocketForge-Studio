@@ -18,19 +18,28 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def finite(value: str) -> bool:
+def finite(value: str, allow_negative: bool = False) -> bool:
     try:
         number = float(value)
     except (TypeError, ValueError):
         return False
-    return math.isfinite(number) and number >= 0
+    return math.isfinite(number) and (allow_negative or number >= 0)
+
+
+def retention_metric(metric: str) -> bool:
+    return metric.endswith("RetainedBytes")
 
 
 REQUIRED_MEMORY_REPETITIONS = 5
 MEMORY_REPETITION_FIELDS = {
     "durationMs": "duration_ms",
     "peakManagedHeapIncreaseBytes": "peak_managed_heap_increase_bytes",
+    "peakManagedLiveHeapIncreaseBytes": "peak_managed_live_heap_increase_bytes",
+    "peakNativeHeapIncreaseBytes": "peak_native_heap_increase_bytes",
     "peakRssIncreaseBytes": "peak_rss_increase_bytes",
+    "managedHeapRetainedBytes": "managed_heap_retained_bytes",
+    "nativeHeapRetainedBytes": "native_heap_retained_bytes",
+    "rssRetainedBytes": "rss_retained_bytes",
 }
 
 
@@ -81,11 +90,10 @@ def main() -> int:
             validate_common(row, args.expected_revision, args.environment, scenario, errors)
             measurements[scenario] = {
                 "backupBytes": row.get("backup_bytes"),
-                "durationMs": row.get("duration_ms"),
-                "peakManagedHeapIncreaseBytes": row.get("peak_managed_heap_increase_bytes"),
-                "peakRssIncreaseBytes": row.get("peak_rss_increase_bytes"),
                 "sourceRow": row,
             }
+            for metric, field in MEMORY_REPETITION_FIELDS.items():
+                measurements[scenario][metric] = row.get(field)
         else:
             short = scenario.removeprefix("backup-restore-")
             row = next((item for item in benchmark if item.get("scenario") == short), None)
@@ -97,6 +105,7 @@ def main() -> int:
                 "backupBytes": row.get("backup_bytes"),
                 "exportMs": row.get("export_ms"),
                 "restoreMs": row.get("restore_ms"),
+                "sourceRow": row,
             }
 
     for expected in BASELINE["workflows"]:
@@ -104,13 +113,53 @@ def main() -> int:
         measured = measurements.get(scenario)
         if measured is None:
             continue
-        for key, limit in expected["thresholds"].items():
+        if args.environment == "constrained":
+            thresholds = expected.get("constrainedThresholds")
+            if not isinstance(thresholds, dict) or not thresholds:
+                errors.append(f"{scenario} missing pre-registered constrained-environment thresholds")
+                continue
+        else:
+            thresholds = expected["thresholds"]
+        for key, limit in thresholds.items():
             metric = key.removesuffix("Max")
             value = measured.get(metric)
-            if not finite(value):
+            if not finite(value, allow_negative=retention_metric(metric)):
                 errors.append(f"{scenario}.{metric} missing, malformed or nonfinite: {value!r}")
                 continue
             comparison = float(value)
+            if scenario.startswith("backup-restore-"):
+                row = measured.get("sourceRow", {})
+                repetition_field = {"exportMs": "export_ms", "restoreMs": "restore_ms"}.get(metric)
+                if repetition_field is not None:
+                    runs = []
+                    malformed_run = False
+                    for repetition in range(1, 4):
+                        run_value = row.get(f"{repetition_field}_run_{repetition}")
+                        if not finite(run_value):
+                            errors.append(f"{scenario}.{metric} run {repetition} missing, malformed or nonfinite: {run_value!r}")
+                            malformed_run = True
+                            break
+                        runs.append(float(run_value))
+                    if malformed_run:
+                        continue
+                    repetition_median = median(runs)
+                    if repetition_median != comparison:
+                        errors.append(
+                            f"{scenario}.{metric} aggregate mismatch: {comparison} != median repetition {repetition_median}"
+                        )
+                        continue
+                    worst = max(runs)
+                    worst_limit = (expected.get("constrainedWorstThresholds", {}) if args.environment == "constrained" else expected.get("worstThresholds", {})).get(key)
+                    if worst_limit is None:
+                        errors.append(f"{scenario}.{metric} missing pre-registered worst-repetition threshold")
+                    elif worst > worst_limit:
+                        errors.append(f"{scenario}.{metric} worst repetition: {worst} > pre-registered worst threshold {worst_limit}")
+                    variance = (expected.get("constrainedVarianceThresholds", {}) if args.environment == "constrained" else expected.get("varianceThresholds", {}))
+                    ratio_limit = variance.get("maximumWorstToMedianRatioPercent")
+                    if ratio_limit is not None and comparison > 0 and worst > comparison * float(ratio_limit) / 100.0:
+                        errors.append(
+                            f"{scenario}.{metric} repetition variance: worst {worst} exceeds registered {ratio_limit}% of median {comparison}"
+                        )
             if scenario.startswith("streaming-export-"):
                 row = measured.get("sourceRow", {})
                 if row.get("repetitions") != str(REQUIRED_MEMORY_REPETITIONS):
@@ -127,7 +176,7 @@ def main() -> int:
                 malformed_run = False
                 for repetition in range(1, REQUIRED_MEMORY_REPETITIONS + 1):
                     run_value = row.get(f"{repetition_field}_run_{repetition}")
-                    if not finite(run_value):
+                    if not finite(run_value, allow_negative=retention_metric(metric)):
                         errors.append(f"{scenario}.{metric} run {repetition} missing, malformed or nonfinite: {run_value!r}")
                         malformed_run = True
                         break
@@ -141,11 +190,19 @@ def main() -> int:
                     )
                     continue
                 worst = max(runs)
-                worst_limit = expected.get("worstThresholds", {}).get(key)
+                worst_limit = (expected.get("constrainedWorstThresholds", {}) if args.environment == "constrained" else expected.get("worstThresholds", {})).get(key)
                 if worst_limit is None:
                     errors.append(f"{scenario}.{metric} missing pre-registered worst-repetition threshold")
                 elif worst > worst_limit:
                     errors.append(f"{scenario}.{metric} worst repetition: {worst} > pre-registered worst threshold {worst_limit}")
+                variance = (expected.get("constrainedVarianceThresholds", {}) if args.environment == "constrained" else expected.get("varianceThresholds", {}))
+                ratio_limit = variance.get("maximumWorstToMedianRatioPercent")
+                if ratio_limit is not None and comparison > 0 and not retention_metric(metric):
+                    if worst > comparison * float(ratio_limit) / 100.0:
+                        errors.append(
+                            f"{scenario}.{metric} repetition variance: worst {worst} exceeds "
+                            f"registered {ratio_limit}% of median {comparison}"
+                        )
             if comparison > limit:
                 errors.append(f"{scenario}.{metric} median: {comparison} > pre-registered threshold {limit}")
 

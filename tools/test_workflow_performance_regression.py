@@ -18,22 +18,33 @@ def write_csv(path, fieldnames, rows):
 
 
 def fixture():
-    common = {"revision": REV, "device": "emu", "api": "35", "abi": "x86_64", "heap_limit_mb": "256", "environment": "standard"}
+    common = {"revision": REV, "device": "Android SDK built for x86_64", "api": "35", "abi": "x86_64", "heap_limit_mb": "192", "environment": "standard"}
+    metrics = (
+        "duration_ms",
+        "peak_managed_heap_increase_bytes",
+        "peak_managed_live_heap_increase_bytes",
+        "peak_native_heap_increase_bytes",
+        "peak_rss_increase_bytes",
+        "managed_heap_retained_bytes",
+        "native_heap_retained_bytes",
+        "rss_retained_bytes",
+    )
     repetition_fields = [
         f"{metric}_run_{repetition}"
-        for metric in ("duration_ms", "peak_managed_heap_increase_bytes", "peak_rss_increase_bytes")
+        for metric in metrics
         for repetition in range(1, 6)
     ]
-    memory_fields = ["scenario","row_count","backup_bytes","duration_ms","peak_managed_heap_increase_bytes","peak_rss_increase_bytes","revision","device","api","abi","heap_limit_mb","environment","repetitions"] + repetition_fields
+    memory_fields = ["scenario","row_count","backup_bytes"] + list(metrics) + ["revision","device","api","abi","heap_limit_mb","environment","repetitions"] + repetition_fields
     memory = []
     for count in ("1001", "10000", "100001"):
-        row = {"scenario":"streaming-export","row_count":count,"backup_bytes":"1","duration_ms":"1","peak_managed_heap_increase_bytes":"1","peak_rss_increase_bytes":"1","repetitions":"5",**common}
+        row = {"scenario":"streaming-export","row_count":count,"backup_bytes":"1","repetitions":"5",**common}
+        row.update({metric: "1" for metric in metrics})
         row.update({field: "1" for field in repetition_fields})
         memory.append(row)
-    bench_fields = ["scenario","export_ms","restore_ms","backup_bytes","revision","device","api","abi","heap_limit_mb","environment"]
+    bench_fields = ["scenario","export_ms","export_ms_run_1","export_ms_run_2","export_ms_run_3","restore_ms","restore_ms_run_1","restore_ms_run_2","restore_ms_run_3","backup_bytes","revision","device","api","abi","heap_limit_mb","environment"]
     bench = []
     for scenario in ("1k-records", "10k-records", "100k-records", "interrupted-restoration-retry"):
-        bench.append({"scenario":scenario,"export_ms":"1","restore_ms":"1","backup_bytes":"1",**common})
+        bench.append({"scenario":scenario,"export_ms":"1","export_ms_run_1":"1","export_ms_run_2":"1","export_ms_run_3":"1","restore_ms":"1","restore_ms_run_1":"1","restore_ms_run_2":"1","restore_ms_run_3":"1","backup_bytes":"1",**common})
     return memory_fields, memory, bench_fields, bench
 
 

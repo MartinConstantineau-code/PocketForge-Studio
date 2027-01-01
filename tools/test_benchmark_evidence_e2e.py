@@ -7,16 +7,17 @@ import sys
 import tempfile
 import unittest
 
-HDR = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
+HDR = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
 SCENARIOS = ["1k-records", "10k-records", "100k-records", "100mb-workspace",
              "many-small-files", "ten-project-recovery", "binary-workspace-content",
              "legacy-import", "interrupted-restoration-retry", "insufficient-storage-pressure"]
-REV = "abc123def456"
+REV = "c" * 40
 
 
 def row(sc, revision=REV, extra=""):
-    return (f"{sc},1000,2000,1000,5000,6000,1000,597,1000,2000,1000,5000,6000,1000,938,"
-            f"12345,1000,{revision},emu64,35,arm64-v8a,512,standard,pass,pass,{extra}")
+    return (f"{sc},1000,2000,1000,5000,6000,1000,597,597,597,597,1000,2000,1000,5000,6000,1000,938,938,938,938,"
+            f"12345,1000,{revision},Android SDK built for x86_64,35,x86_64,192,standard,pass,pass,{extra}")
+
 
 
 def csv_text(rows, header=HDR):
@@ -195,7 +196,7 @@ class TestValidatorEndToEnd(unittest.TestCase):
 
     def test_missing_revision_fails(self):
         with tempfile.TemporaryDirectory() as d:
-            rows = [row(sc).replace(",abc123def456,", ",,") for sc in SCENARIOS]
+            rows = [row(sc).replace(",cccccccccccccccccccccccccccccccccccccccc,", ",,") for sc in SCENARIOS]
             p = write(d, csv_text(rows))
             r = validate(p)
             self.assertNotEqual(r.returncode, 0)

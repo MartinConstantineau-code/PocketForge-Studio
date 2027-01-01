@@ -83,6 +83,85 @@ class PortableBackupTest {
         }
     }
 
+
+    private fun decryptWithHistoricalPbkdf2(passphrase: CharArray, container: ByteArray): ByteArray {
+        require(String(container.copyOfRange(0, 5), Charsets.US_ASCII) == "PFBK1")
+        var pos = 5
+        val saltLen = container[pos].toInt() and 0xFF; pos++
+        val salt = container.copyOfRange(pos, pos + saltLen); pos += saltLen
+        val nonceLen = container[pos].toInt() and 0xFF; pos++
+        val nonce = container.copyOfRange(pos, pos + nonceLen); pos += nonceLen
+        val ciphertext = container.copyOfRange(pos, container.size)
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val key = factory.generateSecret(javax.crypto.spec.PBEKeySpec(passphrase, salt, 120_000, 256))
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key.encoded, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+        return cipher.doFinal(ciphertext)
+    }
+
+    private fun encryptWithHistoricalPbkdf2(passphrase: CharArray, plaintext: ByteArray): ByteArray {
+        val salt = ByteArray(16) { it.toByte() }
+        val nonce = ByteArray(12) { it.toByte() }
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val key = factory.generateSecret(javax.crypto.spec.PBEKeySpec(passphrase, salt, 120_000, 256))
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key.encoded, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+        val ciphertext = cipher.doFinal(plaintext)
+        return "PFBK1".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(salt.size.toByte()) + salt +
+            byteArrayOf(nonce.size.toByte()) + nonce + ciphertext
+    }
+
+    @Test
+    fun `new streaming exports remain decryptable through the historical PBKDF2 algorithm`() {
+        val m = manager()
+        val passphrases = listOf(
+            "ascii-pass",
+            "päss🔐",
+            "",
+            "   ",
+            "line\nbreak",
+            "long-" + "x".repeat(512)
+        )
+        passphrases.forEachIndexed { index, passphrase ->
+            val chars = passphrase.toCharArray()
+            val out = java.io.ByteArrayOutputStream()
+            m.buildBackupStreaming(chars, sampleEntries(), out)
+            val container = out.toByteArray()
+            assertTrue("streaming export $index must be a PFBK1 container", container.size > 64)
+
+            // Forward compatibility proof: an independent implementation of the original
+            // PBKDF2-HmacSHA256/AES-GCM path can decrypt a container emitted by the current
+            // allocation-stable implementation. This is a real streaming archive, not a
+            // raw cipher-only substitute.
+            val plaintextZip = decryptWithHistoricalPbkdf2(chars, container)
+            assertEquals('P'.code.toByte(), plaintextZip[0])
+            assertEquals('K'.code.toByte(), plaintextZip[1])
+
+            // Backward compatibility proof: a real streaming archive encrypted by the
+            // independent historical PBKDF2 implementation is accepted by current production.
+            val historicalContainer = encryptWithHistoricalPbkdf2(chars, plaintextZip)
+            val reparsed = m.parseBackupStreaming(chars, java.io.ByteArrayInputStream(historicalContainer))
+            assertEquals(2, reparsed.entries.size)
+            assertTrue(reparsed.checksumErrors.isEmpty())
+
+            val parsed = m.parseBackupStreaming(chars, java.io.ByteArrayInputStream(container))
+            assertEquals(2, parsed.entries.size)
+            assertTrue(parsed.checksumErrors.isEmpty())
+            assertEquals("user notes", parsed.entries[1].workspaceFileContent("notes.md"))
+
+            val wrong = "definitely-wrong-$index".toCharArray()
+            assertThrows(javax.crypto.AEADBadTagException::class.java) {
+                m.parseBackupStreaming(wrong, java.io.ByteArrayInputStream(container))
+            }
+            val corrupted = container.copyOf()
+            corrupted[corrupted.size - 1] = (corrupted[corrupted.size - 1] + 1).toByte()
+            assertThrows(javax.crypto.AEADBadTagException::class.java) {
+                m.parseBackupStreaming(chars, java.io.ByteArrayInputStream(corrupted))
+            }
+        }
+    }
+
     @Test
     fun `wrong passphrase fails loudly, never partial data`() {
         val m = manager()

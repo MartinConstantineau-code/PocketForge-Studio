@@ -51,11 +51,88 @@ def validate_csv_json_equivalence(path, rows, failures, label):
 
 
 MEMORY_REPETITION_COUNT = 5
-MEMORY_REPETITION_METRICS = ("duration_ms", "peak_managed_heap_increase_bytes", "peak_rss_increase_bytes")
+MEMORY_REPETITION_METRICS = (
+    "duration_ms",
+    "peak_managed_heap_increase_bytes",
+    "peak_managed_live_heap_increase_bytes",
+    "peak_native_heap_increase_bytes",
+    "peak_rss_increase_bytes",
+    "managed_heap_retained_bytes",
+    "native_heap_retained_bytes",
+    "rss_retained_bytes",
+)
+EXPECTED_DEVICE = "Android SDK built for x86_64"
+
 
 
 def median(values):
     return sorted(values)[len(values) // 2]
+
+
+def finite_number(value, allow_negative=False):
+    try:
+        import math
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and (allow_negative or number >= 0)
+
+
+def validate_environment_metadata(rows, failures, label, expected_environment):
+    tuples = set()
+    for row in rows:
+        name = f"{label} row {row.get('scenario')!r}/{row.get('row_count', '')!r}"
+        if row.get("environment") != expected_environment:
+            failures.append(f"{name} environment mismatch: {row.get('environment')!r} != {expected_environment!r}")
+            continue
+        if row.get("device") != EXPECTED_DEVICE:
+            failures.append(f"{name} manipulated or unexpected device metadata: {row.get('device')!r}")
+            continue
+        if row.get("api") != "35":
+            failures.append(f"{name} manipulated or unexpected API metadata: {row.get('api')!r}")
+            continue
+        if "x86_64" not in (row.get("abi") or ""):
+            failures.append(f"{name} manipulated or unexpected ABI metadata: {row.get('abi')!r}")
+            continue
+        if not finite_number(row.get("heap_limit_mb")) or not 128 <= float(row.get("heap_limit_mb", "0")) <= 512:
+            failures.append(f"{name} implausible heap limit metadata: {row.get('heap_limit_mb')!r}")
+            continue
+        if label == "memory":
+            if not finite_number(row.get("ram_total_mb")):
+                failures.append(f"{name} missing or malformed RAM metadata")
+                continue
+            ram = float(row.get("ram_total_mb", "0"))
+            if expected_environment == "constrained":
+                if not 1400 <= ram <= 1700:
+                    failures.append(f"{name} RAM metadata outside controlled constrained range: {ram}")
+                    continue
+            elif not 1800 <= ram <= 4096:
+                failures.append(f"{name} RAM metadata outside controlled standard range: {ram}")
+                continue
+            if row.get("measurement_protocol") != "pocketforge-memory/v2":
+                failures.append(f"{name} unsupported measurement protocol {row.get('measurement_protocol')!r}")
+                continue
+            if row.get("warmup_methodology") != "prime-export-uninstrumented-duration-gc-measured-memory":
+                failures.append(f"{name} unsupported warmup methodology")
+                continue
+            if row.get("post_gc_confirmed") != "true":
+                failures.append(f"{name} lacks confirmed post-GC evidence")
+                continue
+            try:
+                requested = int(float(row.get("gc_samples_requested", "-1")))
+                confirmed = int(float(row.get("gc_samples_confirmed", "-1")))
+                occupancy = int(float(row.get("occupancy_sample_count", "0")))
+                native_rss = int(float(row.get("native_rss_sample_count", "0")))
+            except ValueError:
+                failures.append(f"{name} malformed sample accounting")
+                continue
+            if requested <= 0 or confirmed <= 0 or confirmed > requested or occupancy <= 0 or native_rss <= 0:
+                failures.append(f"{name} lacks valid independent sample/GC accounting")
+                continue
+        tuples.add(tuple(row.get(k, "") for k in ("revision", "device", "api", "abi", "heap_limit_mb", "environment")))
+    if len(tuples) > 1:
+        failures.append(f"mixed environment/driver metadata inside downloaded {label} artifact")
+    return tuples
 
 
 def validate_memory_repetition_schema(rows, failures):
@@ -67,15 +144,16 @@ def validate_memory_repetition_schema(rows, failures):
         for metric in MEMORY_REPETITION_METRICS:
             try:
                 runs = [float(row[f"{metric}_run_{i}"]) for i in range(1, MEMORY_REPETITION_COUNT + 1)]
-                if any(not (value >= 0 and value == value and value != float("inf")) for value in runs):
-                    raise ValueError("nonfinite or negative repetition")
+                allow_negative = metric.endswith("retained_bytes")
+                if any(not ((allow_negative or value >= 0) and value == value and value != float("inf")) for value in runs):
+                    raise ValueError("nonfinite or invalid-sign repetition")
                 if float(row[metric]) != median(runs):
                     failures.append(f"memory row {label} aggregate {metric} does not equal its repetition median")
             except Exception:
                 failures.append(f"memory row {label} has missing, malformed or nonfinite {metric} repetitions")
 
 
-def validate_memory(path, revision, failures):
+def validate_memory(path, revision, failures, expected_environment):
     if not os.path.isfile(path):
         failures.append("downloaded memory artifact missing")
         return
@@ -97,6 +175,7 @@ def validate_memory(path, revision, failures):
                 failures.append(f"memory row {r.get('scenario')!r}/{r.get('row_count')!r} missing mandatory field {field}")
                 break
     validate_memory_repetition_schema(rows, failures)
+    memory_metadata = validate_environment_metadata(rows, failures, "memory", expected_environment)
     control = next((r for r in rows if r.get("scenario") == "buffering-negative-control" and r.get("row_count") == "100001"), None)
     if control:
         try:
@@ -120,6 +199,11 @@ def validate_memory(path, revision, failures):
             try:
                 if float(r[field]) >= budget:
                     failures.append(f"downloaded streaming memory row {r.get('row_count')} violates {field} budget")
+                for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+                    if float(r[f"{field}_run_{repetition}"]) >= budget:
+                        failures.append(
+                            f"downloaded streaming memory row {r.get('row_count')} repetition {repetition} violates hard {field} budget"
+                        )
             except Exception:
                 failures.append(f"downloaded streaming memory row {r.get('row_count')} has unparsable {field}")
     small = next((r for r in rows if r.get("scenario") == "streaming-export" and r.get("row_count") == "1001"), None)
@@ -135,12 +219,14 @@ def validate_memory(path, revision, failures):
         except Exception:
             failures.append("downloaded memory scaling fields are unparsable")
     validate_csv_json_equivalence(path, rows, failures, "memory")
+    return memory_metadata
 
 
 def main():
     path = sys.argv[1]
     revision = sys.argv[2] if len(sys.argv) > 2 else None
     memory_path = sys.argv[3] if len(sys.argv) > 3 else path.rsplit(".csv", 1)[0] + "-memory.csv"
+    expected_environment = "constrained" if "constrained" in os.path.basename(path) else "standard"
     failures = []
     with open(path) as f:
         rows = list(csv.DictReader(f))
@@ -162,7 +248,14 @@ def main():
                 failures.append(f"row {r.get('scenario')!r} missing mandatory identity field {field}")
                 break
     validate_csv_json_equivalence(path, rows, failures, "benchmark")
-    validate_memory(memory_path, revision, failures)
+    benchmark_metadata = validate_environment_metadata(rows, failures, "benchmark", expected_environment)
+    memory_metadata = validate_memory(memory_path, revision, failures, expected_environment) or set()
+    overlapping_keys = ("revision", "device", "api", "abi", "heap_limit_mb", "environment")
+    if benchmark_metadata and memory_metadata:
+        b = next(iter(benchmark_metadata))
+        m = next(iter(memory_metadata))
+        if b != m:
+            failures.append("benchmark/memory driver environment metadata divergence")
     if failures:
         print("DOWNLOADED-ARTIFACT VALIDATION FAILURE:", file=sys.stderr)
         for x in failures:

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Round-7 F-05: permanent collector regression tests using representative
 production log fixtures. Run in CI preflight before any emulator job."""
+import csv
+import io
 import os
 import sys
 import tempfile
@@ -10,13 +12,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collect_benchmark_evidence as C
 
 HDR = C.EXPECTED_HEADER
-REV = "abc123def456"
+REV = "c" * 40
 
 
-def row(scenario, revision=REV, device="sdk_gphone64_arm64", abi="arm64-v8a",
+def row(scenario, revision=REV, device="Android SDK built for x86_64", abi="x86_64",
         extra="", export_ms="597", restore_ms="938"):
-    return (f"{scenario},1000,2000,1000,5000,6000,1000,{export_ms},1000,2000,1000,5000,6000,1000,{restore_ms},"
-            f"12345,1000,{revision},{device},35,{abi},512,standard,pass,pass,{extra}")
+    return (f"{scenario},1000,2000,1000,5000,6000,1000,{export_ms},{export_ms},{export_ms},{export_ms},1000,2000,1000,5000,6000,1000,{restore_ms},{restore_ms},{restore_ms},{restore_ms},"
+            f"12345,1000,{revision},{device},35,{abi},192,standard,pass,pass,{extra}")
 
 
 def logcat_line(record, marker=C.MARKER_ROW):
@@ -152,18 +154,54 @@ class TestParseLogcat(unittest.TestCase):
 
 
 def mem_row(scenario, rows, peak_increase, revision=REV):
-    # Managed baseline 1,000,000 and peak baseline+increase; native/RSS values small
-    # but logically consistent. Uncompressed estimate 70 bytes/row as in the benchmark.
     estimate = int(rows) * 70
     baseline = 1000000
     peak = baseline + int(peak_increase)
-    duration_runs = ",".join(["100"] * 5)
-    heap_runs = ",".join([str(peak_increase)] * 5)
-    rss_runs = ",".join(["1000000"] * 5)
-    return (f"{scenario},{rows},12345,{estimate},{baseline},{peak},{peak_increase},{baseline},0,"
-            f"2000000,2100000,100000,2000000,0,"
-            f"200000000,201000000,1000000,200000000,0,100,"
-            f"{revision},emu64,35,x86_64,512,standard,5,{duration_runs},{heap_runs},{rss_runs}")
+    rec = {
+        "scenario": scenario,
+        "row_count": rows,
+        "backup_bytes": "12345",
+        "uncompressed_estimate_bytes": str(estimate),
+        "baseline_managed_heap_bytes": str(baseline),
+        "peak_managed_heap_bytes": str(peak),
+        "peak_managed_heap_increase_bytes": str(peak_increase),
+        "post_managed_heap_bytes": str(baseline),
+        "managed_heap_retained_bytes": "0",
+        "peak_managed_live_heap_bytes": str(baseline + int(peak_increase) // 2),
+        "peak_managed_live_heap_increase_bytes": str(int(peak_increase) // 2),
+        "baseline_native_heap_bytes": "2000000",
+        "peak_native_heap_bytes": "2100000",
+        "peak_native_heap_increase_bytes": "100000",
+        "post_native_heap_bytes": "2000000",
+        "native_heap_retained_bytes": "0",
+        "baseline_rss_bytes": "200000000",
+        "peak_rss_bytes": "201000000",
+        "peak_rss_increase_bytes": "1000000",
+        "post_rss_bytes": "200000000",
+        "rss_retained_bytes": "0",
+        "duration_ms": "100",
+        "revision": revision,
+        "device": "Android SDK built for x86_64",
+        "api": "35",
+        "abi": "x86_64",
+        "heap_limit_mb": "192",
+        "ram_total_mb": "2048",
+        "environment": "standard",
+        "repetitions": "5",
+        "occupancy_sample_count": "10",
+        "native_rss_sample_count": "10",
+        "gc_samples_requested": "2",
+        "gc_samples_confirmed": "2",
+        "post_gc_confirmed": "true",
+        "measurement_protocol": "pocketforge-memory/v2",
+        "warmup_methodology": "prime-export-uninstrumented-duration-gc-measured-memory",
+    }
+    for metric in C.MEMORY_REPETITION_METRICS:
+        for repetition in range(1, 6):
+            rec[f"{metric}_run_{repetition}"] = rec[metric]
+    out = io.StringIO()
+    csv.writer(out).writerow([rec[name] for name in C.EXPECTED_MEMORY_HEADER.split(",")])
+    return out.getvalue().strip("\r\n")
 
 
 def complete_memory_rows():
