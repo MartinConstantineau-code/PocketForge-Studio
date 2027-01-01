@@ -275,7 +275,7 @@ def validate_memory_repetition_schema(rows, failures):
             failures.append(f"memory row {label} has malformed live/occupancy aggregate evidence")
 
 
-def validate_memory(path, revision, failures, expected_environment):
+def validate_memory(path, revision, failures, expected_environment, enforce_streaming_budgets=True):
     if not os.path.isfile(path):
         failures.append("downloaded memory artifact missing")
         return
@@ -314,23 +314,24 @@ def validate_memory(path, revision, failures, expected_environment):
         "native_heap_retained_bytes": 3 * 1024 * 1024,
         "rss_retained_bytes": 10 * 1024 * 1024,
     }
-    for r in rows:
-        if r.get("scenario") != "streaming-export":
-            continue
-        for field, budget in budgets.items():
-            try:
-                if float(r[field]) >= budget:
-                    failures.append(f"downloaded streaming memory row {r.get('row_count')} violates {field} budget")
-                for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
-                    if float(r[f"{field}_run_{repetition}"]) >= budget:
-                        failures.append(
-                            f"downloaded streaming memory row {r.get('row_count')} repetition {repetition} violates hard {field} budget"
-                        )
-            except Exception:
-                failures.append(f"downloaded streaming memory row {r.get('row_count')} has unparsable {field}")
+    if enforce_streaming_budgets:
+        for r in rows:
+            if r.get("scenario") != "streaming-export":
+                continue
+            for field, budget in budgets.items():
+                try:
+                    if float(r[field]) >= budget:
+                        failures.append(f"downloaded streaming memory row {r.get('row_count')} violates {field} budget")
+                    for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+                        if float(r[f"{field}_run_{repetition}"]) >= budget:
+                            failures.append(
+                                f"downloaded streaming memory row {r.get('row_count')} repetition {repetition} violates hard {field} budget"
+                            )
+                except Exception:
+                    failures.append(f"downloaded streaming memory row {r.get('row_count')} has unparsable {field}")
     small = next((r for r in rows if r.get("scenario") == "streaming-export" and r.get("row_count") == "1001"), None)
     large = next((r for r in rows if r.get("scenario") == "streaming-export" and r.get("row_count") == "100001"), None)
-    if small and large:
+    if enforce_streaming_budgets and small and large:
         try:
             native_limit = 2.0 * float(small["peak_native_heap_increase_bytes"]) + 1024 * 1024
             rss_limit = 2.0 * float(small["peak_rss_increase_bytes"]) + 4 * 1024 * 1024

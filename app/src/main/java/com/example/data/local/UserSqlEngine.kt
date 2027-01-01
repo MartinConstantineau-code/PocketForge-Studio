@@ -1206,6 +1206,80 @@ class UserSqlEngine(
                     json.endArray()
                     var rowCount = 0L
                     json.name("rows").beginArray()
+                    val numberBuffer = CharArray(20)
+                    var firstRow = true
+
+                    fun writeLongDirect(value: Long) {
+                        if (value == 0L) {
+                            writer.write('0'.code)
+                            return
+                        }
+                        val negative = value < 0
+                        var remaining = value
+                        var position = numberBuffer.size
+                        do {
+                            val digit = (remaining % 10).toInt()
+                            numberBuffer[--position] = ('0'.code + if (digit < 0) -digit else digit).toChar()
+                            remaining /= 10
+                        } while (remaining != 0L)
+                        if (negative) writer.write('-'.code)
+                        writer.write(numberBuffer, position, numberBuffer.size - position)
+                    }
+
+                    fun writeJsonStringDirect(value: String) {
+                        writer.write('"'.code)
+                        var segmentStart = 0
+                        for (index in value.indices) {
+                            val c = value[index]
+                            val escaped = when (c) {
+                                '\u0008' -> "\\b"
+                                '\u0009' -> "\\t"
+                                '\u000a' -> "\\n"
+                                '\u000c' -> "\\f"
+                                '\u000d' -> "\\r"
+                                '"' -> "\\\""
+                                '\\' -> "\\\\"
+                                else -> null
+                            }
+                            if (escaped != null) {
+                                if (segmentStart < index) writer.write(value, segmentStart, index - segmentStart)
+                                writer.write(escaped)
+                                segmentStart = index + 1
+                            } else if (c < '\u0020' || c == '\u2028' || c == '\u2029') {
+                                if (segmentStart < index) writer.write(value, segmentStart, index - segmentStart)
+                                writer.write("\\u")
+                                val hex = "0123456789abcdef"
+                                writer.write(hex[(c.code shr 12) and 0xf].code)
+                                writer.write(hex[(c.code shr 8) and 0xf].code)
+                                writer.write(hex[(c.code shr 4) and 0xf].code)
+                                writer.write(hex[c.code and 0xf].code)
+                                segmentStart = index + 1
+                            }
+                        }
+                        if (segmentStart < value.length) writer.write(value, segmentStart, value.length - segmentStart)
+                        writer.write('"'.code)
+                    }
+
+                    fun writeRowDirect(cursor: android.database.Cursor, columnOffset: Int) {
+                        if (!firstRow) writer.write(','.code)
+                        firstRow = false
+                        writer.write('['.code)
+                        for (i in columnOffset until cursor.columnCount) {
+                            if (i > columnOffset) writer.write(','.code)
+                            when (cursor.getType(i)) {
+                                android.database.Cursor.FIELD_TYPE_NULL -> writer.write("null")
+                                android.database.Cursor.FIELD_TYPE_INTEGER -> writeLongDirect(cursor.getLong(i))
+                                android.database.Cursor.FIELD_TYPE_FLOAT -> writer.write(cursor.getDouble(i).toString())
+                                android.database.Cursor.FIELD_TYPE_BLOB -> {
+                                    writer.write("{\"${'$'}blob\":\"")
+                                    writer.write(android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP))
+                                    writer.write("\"}")
+                                }
+                                else -> writeJsonStringDirect(cursor.getString(i))
+                            }
+                        }
+                        writer.write(']'.code)
+                    }
                     try {
                         val quoted = "\"" + table.replace("\"", "\"\"") + "\""
                         // Rowid-keyset pagination keeps only one bounded batch in the SQLCipher
@@ -1219,26 +1293,6 @@ class UserSqlEngine(
                                 columns.none { it.equals(alias, ignoreCase = true) }
                             }
                         } else null
-
-                        fun writeRow(cursor: android.database.Cursor, columnOffset: Int) {
-                            json.beginArray()
-                            for (i in columnOffset until cursor.columnCount) {
-                                when (cursor.getType(i)) {
-                                    android.database.Cursor.FIELD_TYPE_NULL -> json.nullValue()
-                                    android.database.Cursor.FIELD_TYPE_INTEGER -> json.value(cursor.getLong(i))
-                                    android.database.Cursor.FIELD_TYPE_FLOAT -> json.value(cursor.getDouble(i))
-                                    android.database.Cursor.FIELD_TYPE_BLOB -> {
-                                        json.beginObject()
-                                        json.name("$"+"blob").value(
-                                            android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP)
-                                        )
-                                        json.endObject()
-                                    }
-                                    else -> json.value(cursor.getString(i))
-                                }
-                            }
-                            json.endArray()
-                        }
 
                         if (rowidAlias != null) {
                             val quotedAlias = "\"" + rowidAlias + "\""
@@ -1255,7 +1309,7 @@ class UserSqlEngine(
                                         rowCount++
                                         lastRowid = cursor.getLong(0)
                                         UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
-                                        writeRow(cursor, 1)
+                                        writeRowDirect(cursor, 1)
                                         if (rowCount % 500 == 0L) writer.flush()
                                     }
                                 }
@@ -1266,7 +1320,7 @@ class UserSqlEngine(
                                 while (cursor.moveToNext()) {
                                     rowCount++
                                     UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
-                                    writeRow(cursor, 0)
+                                    writeRowDirect(cursor, 0)
                                     if (rowCount % 500 == 0L) writer.flush()
                                 }
                             }

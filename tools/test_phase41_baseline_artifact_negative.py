@@ -78,6 +78,16 @@ def rewrite_bench(csv_path, rows):
     json_path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
+def rewrite_memory(csv_path, rows):
+    with csv_path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=collector.EXPECTED_MEMORY_HEADER.split(","))
+        writer.writeheader(); writer.writerows(rows)
+    json_path = csv_path.with_suffix(".json")
+    payload = json.loads(json_path.read_text())
+    payload["measurements"] = rows
+    json_path.write_text(json.dumps(payload, indent=2) + "\n")
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
         bench, memory = write_artifact(Path(td))
@@ -90,6 +100,16 @@ def main():
         rows[0]["export_ms"] = "11"
         rewrite_bench(bench, rows)
         expect(bench, memory, False, "aggregate export median mismatch")
+        # A historical baseline may truthfully expose a pre-existing hard-budget
+        # violation. That performance fact must remain visible in comparison evidence,
+        # not stop candidate measurement; strict budget enforcement remains mandatory
+        # for candidate artifacts and is covered by downloaded-artifact negative tests.
+        bench, memory = write_artifact(Path(td))
+        memory_rows = list(csv.DictReader(memory.open()))
+        victim = next(row for row in memory_rows if row["scenario"] == "streaming-export" and row["row_count"] == "100001")
+        victim["peak_managed_heap_increase_bytes_run_1"] = str(6 * 1024 * 1024)
+        rewrite_memory(memory, memory_rows)
+        expect(bench, memory, True, "baseline hard-budget violation remains visible reference evidence")
     with tempfile.TemporaryDirectory() as td:
         bench, memory = write_artifact(Path(td), "constrained")
         expect(bench, memory, True, "constrained baseline artifact")

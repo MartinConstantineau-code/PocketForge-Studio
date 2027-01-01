@@ -76,7 +76,14 @@ def main() -> int:
                 pass
     common.validate_csv_json_equivalence(path, rows, failures, "benchmark")
     benchmark_metadata = common.validate_environment_metadata(rows, failures, "benchmark", expected_environment)
-    memory_metadata = common.validate_memory(memory_path, revision, failures, expected_environment) or set()
+    # The historical baseline is reference evidence, not a candidate acceptance gate.
+    # Structural integrity, exact provenance, repetitions and environmental consistency are
+    # mandatory here; hard streaming budgets remain enforced against candidate artifacts
+    # and instrumented runs. This distinction lets CI measure a genuine baseline defect
+    # and prove a candidate correction instead of stopping before candidate evidence exists.
+    memory_metadata = common.validate_memory(
+        memory_path, revision, failures, expected_environment, enforce_streaming_budgets=False
+    ) or set()
     if benchmark_metadata and memory_metadata and next(iter(benchmark_metadata)) != next(iter(memory_metadata)):
         failures.append("baseline benchmark/memory driver environment metadata divergence")
     common.validate_driver_environment(driver_path, revision, expected_environment, rows, memory_path, failures)

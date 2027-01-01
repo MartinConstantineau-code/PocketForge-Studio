@@ -168,7 +168,7 @@ def validate_memory_repetitions(rec, errors):
         pass
 
 
-def validate_memory_rows(header, rows, expected_revision=None, expected_environment="standard"):
+def validate_memory_rows(header, rows, expected_revision=None, expected_environment="standard", enforce_streaming_bounds=True):
     """Validate dedicated during-export memory measurements.
 
     The memory artifact is independently mandatory: post-GC retention alone cannot
@@ -304,7 +304,7 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
 
     for row_count in ("1001", "10000", "100001"):
         streaming = by_key.get(("streaming-export", row_count))
-        if streaming is None:
+        if streaming is None or not enforce_streaming_bounds:
             continue
         checks = (
             ("peak_managed_heap_increase_bytes", memory_peak_budget, "managed-peak"),
@@ -330,7 +330,7 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
 
     small = by_key.get(("streaming-export", "1001"))
     large = by_key.get(("streaming-export", "100001"))
-    if small is not None and large is not None:
+    if enforce_streaming_bounds and small is not None and large is not None:
         # Scaling guard: fixed startup/page-cache costs may dominate the smallest
         # fixture, but native/RSS peak growth across a 100x row-count increase must
         # remain tightly bounded. Managed heap is reported but not used as the primary
@@ -567,6 +567,7 @@ def preserve_diagnostics(logcat_text, note):
 def main():
     out_csv = sys.argv[1] if len(sys.argv) > 1 else "benchmark-results.csv"
     environment = sys.argv[2] if len(sys.argv) > 2 else "standard"
+    reference_baseline = len(sys.argv) > 3 and sys.argv[3] == "--reference-baseline"
     expected_revision = os.environ.get("EXPECTED_REVISION") or None
     out_json = out_csv.rsplit(".csv", 1)[0] + ".json"
 
@@ -641,7 +642,10 @@ def main():
                 mem_rows = [ln for ln in lines[1:] if ln.strip()]
                 mem_channel = "file"
             os.remove(out_csv + ".memory.raw")
-    mem_valid, mem_errors = validate_memory_rows(mem_header, mem_rows, expected_revision, environment)
+    mem_valid, mem_errors = validate_memory_rows(
+        mem_header, mem_rows, expected_revision, environment,
+        enforce_streaming_bounds=not reference_baseline
+    )
     mem_base = out_csv.rsplit(".csv", 1)[0] + "-memory"
     # Failure evidence is still evidence: publish every structurally parseable memory
     # row before returning failure. Suppressing a failed measurement would make CI
