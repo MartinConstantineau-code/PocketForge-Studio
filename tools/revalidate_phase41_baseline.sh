@@ -2,7 +2,7 @@
 # Re-measure the accepted Phase 4.1 production baseline with the corrective
 # measurement-only v2 instrumentation overlay. The overlay is applied to a
 # disposable worktree; the reviewed candidate checkout is never rewritten.
-set -u
+set -euo pipefail
 
 ENVIRONMENT="${1:-standard}"
 if [ "$ENVIRONMENT" != "standard" ] && [ "$ENVIRONMENT" != "constrained" ]; then
@@ -13,11 +13,10 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASELINE_SHA="4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
 PATCH_FILE="$ROOT/tools/benchmarking/phase41-measurement-v2-backport.patch"
-PATCH_SHA256="d88e9bc42cddc5dbc2841ece746a9440d37f516148dcae64902bd26ad02f8dc7"
+PATCH_SHA256="2a391ef687c225edc0366a042a38a013ca18fd43058d29700d930e7bc01aa82a"
 WORKTREE="${RUNNER_TEMP:-/tmp}/pocketforge-phase41-baseline-measurement"
 OUT_CSV="$ROOT/phase41-baseline-${ENVIRONMENT}-benchmark-results.csv"
 
-set -e
 actual_patch_hash="$(sha256sum "$PATCH_FILE" | awk '{print $1}')"
 if [ "$actual_patch_hash" != "$PATCH_SHA256" ]; then
   echo "baseline measurement overlay digest mismatch: $actual_patch_hash" >&2
@@ -39,7 +38,7 @@ git apply "$PATCH_FILE"
 # reversing it must restore a clean accepted-baseline worktree.
 git apply --reverse --check "$PATCH_FILE"
 
-FILTER="com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering"
+FILTER="$(bash "$ROOT/tools/performance_matrix_filter.sh")"
 adb logcat -G 4M 2>/dev/null || true
 adb logcat -c 2>/dev/null || true
 set +e

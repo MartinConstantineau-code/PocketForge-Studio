@@ -3,6 +3,7 @@
 import csv
 import json
 import subprocess
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -99,6 +100,16 @@ def write_artifact(root, environment="standard"):
     return bench_base.with_suffix(".csv"), memory_base.with_suffix(".csv")
 
 
+def rewrite_benchmark(csv_path, rows):
+    with csv_path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=collector.EXPECTED_HEADER.split(","))
+        writer.writeheader(); writer.writerows(rows)
+    json_path = csv_path.with_suffix(".json")
+    payload = json.loads(json_path.read_text())
+    payload["measurements"] = rows
+    json_path.write_text(json.dumps(payload, indent=2) + "\n")
+
+
 def validate(csv_path, memory_path):
     return subprocess.run(
         ["python3", str(SCRIPT), str(csv_path), REV, str(memory_path)],
@@ -190,6 +201,28 @@ def main():
         driver["heapLimitMb"] = 256
         driver_path.write_text(json.dumps(driver, indent=2) + "\n")
         expect(bench, memory, False, "host driver/in-process heap divergence")
+
+        benchmark_rows = list(csv.DictReader(bench.open()))
+        benchmark_rows[0]["export_ms_run_2"] = "unavailable"
+        rewrite_benchmark(bench, benchmark_rows)
+        expect(bench, memory, False, "successful workflow row missing repetition evidence")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        bench, memory = write_artifact(root, "standard")
+        comparison = root / "benchmark-results-comparison.csv"
+        comparison_memory = root / "benchmark-results-comparison-memory.csv"
+        for source, target in (
+            (bench, comparison),
+            (bench.with_suffix(".json"), comparison.with_suffix(".json")),
+            (memory, comparison_memory),
+            (memory.with_suffix(".json"), comparison_memory.with_suffix(".json")),
+        ):
+            shutil.copyfile(source, target)
+        shutil.copyfile(root / "benchmark-driver-environment.json", root / "benchmark-comparison-driver-environment.json")
+        expect(comparison, comparison_memory, True, "controlled comparison artifact with dedicated host driver metadata")
+        (root / "benchmark-comparison-driver-environment.json").unlink()
+        expect(comparison, comparison_memory, False, "controlled comparison artifact missing dedicated host driver metadata")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

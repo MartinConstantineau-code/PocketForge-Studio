@@ -77,6 +77,24 @@ def finite_number(value, allow_negative=False):
     return math.isfinite(number) and (allow_negative or number >= 0)
 
 
+def validate_benchmark_repetition_schema(rows, failures):
+    for row in rows:
+        if row.get("actual_outcome") != "pass":
+            continue
+        for metric in ("export_ms", "restore_ms"):
+            try:
+                runs = [float(row[f"{metric}_run_{index}"]) for index in range(1, 4)]
+                if any(not math.isfinite(value) or value < 0 for value in runs):
+                    raise ValueError("nonfinite or negative repetition")
+                if float(row[metric]) != median(runs):
+                    raise ValueError("aggregate is not repetition median")
+            except Exception:
+                failures.append(
+                    f"benchmark row {row.get('scenario')!r} lacks genuine finite three-repetition {metric} evidence"
+                )
+                break
+
+
 def validate_environment_metadata(rows, failures, label, expected_environment):
     tuples = set()
     for row in rows:
@@ -301,7 +319,13 @@ def main():
     revision = sys.argv[2] if len(sys.argv) > 2 else None
     memory_path = sys.argv[3] if len(sys.argv) > 3 else path.rsplit(".csv", 1)[0] + "-memory.csv"
     expected_environment = "constrained" if "constrained" in os.path.basename(path) else "standard"
-    default_driver_name = "benchmark-constrained-driver-environment.json" if expected_environment == "constrained" else "benchmark-driver-environment.json"
+    csv_stem = os.path.basename(path).rsplit(".csv", 1)[0]
+    if csv_stem == "benchmark-results-comparison":
+        default_driver_name = "benchmark-comparison-driver-environment.json"
+    elif expected_environment == "constrained":
+        default_driver_name = "benchmark-constrained-driver-environment.json"
+    else:
+        default_driver_name = "benchmark-driver-environment.json"
     driver_path = sys.argv[4] if len(sys.argv) > 4 else os.path.join(os.path.dirname(path), default_driver_name)
     failures = []
     with open(path) as f:
@@ -323,6 +347,7 @@ def main():
             if not r.get(field):
                 failures.append(f"row {r.get('scenario')!r} missing mandatory identity field {field}")
                 break
+    validate_benchmark_repetition_schema(rows, failures)
     validate_csv_json_equivalence(path, rows, failures, "benchmark")
     benchmark_metadata = validate_environment_metadata(rows, failures, "benchmark", expected_environment)
     memory_metadata = validate_memory(memory_path, revision, failures, expected_environment) or set()

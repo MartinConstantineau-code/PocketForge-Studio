@@ -143,6 +143,8 @@ jobs:
           python3 tools/test_compare_phase41_candidate_benchmarks.py
           python3 tools/test_compare_phase41_startup.py
           python3 tools/test_measurement_overlay_integrity.py
+          python3 tools/test_performance_matrix_consistency.py
+          python3 tools/test_register_controlled_performance_thresholds.py
       - name: Verify assembled release security boundaries
         run: |
           UNSIGNED_RELEASE_VERIFICATION=true ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --no-daemon
@@ -389,13 +391,7 @@ jobs:
           ram-size: 2048M
           disable-animations: true
           script: |
-            # Revalidate the accepted Phase 4.1 production baseline first on this
-            # exact emulator, using only the committed measurement instrumentation
-            # overlay. The candidate suite then runs in the same controlled job.
-            bash tools/revalidate_phase41_baseline.sh standard
-            adb logcat -G 4M 2>/dev/null || true
-            adb logcat -c 2>/dev/null || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" benchmark-results.csv standard 10
+            bash tools/run_standard_encrypted_storage_ci.sh
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -406,8 +402,13 @@ jobs:
             benchmark-results.json
             benchmark-results-memory.csv
             benchmark-results-memory.json
+            benchmark-results-comparison.csv
+            benchmark-results-comparison.json
+            benchmark-results-comparison-memory.csv
+            benchmark-results-comparison-memory.json
             benchmark-collection-diagnostics/
             benchmark-driver-environment.json
+            benchmark-comparison-driver-environment.json
             phase41-baseline-standard-driver-environment.json
             phase41-baseline-standard-benchmark-results.csv
             phase41-baseline-standard-benchmark-results.json
@@ -429,8 +430,9 @@ jobs:
             (cd tools/devtools && npm ci --ignore-scripts && npm run build)
             node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact "$HEAD_SHA"
             python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact/benchmark-results.csv downloaded-benchmark-artifact/benchmark-results-memory.csv --expected-revision "$HEAD_SHA" --environment standard
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results-comparison.csv "$HEAD_SHA"
             python3 tools/validate_phase41_baseline_artifact.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
-            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results-memory.csv downloaded-benchmark-artifact/benchmark-results.csv downloaded-benchmark-artifact/benchmark-results-memory.csv build/phase41-candidate-comparison-standard.json
+            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results-memory.csv downloaded-benchmark-artifact/benchmark-results-comparison.csv downloaded-benchmark-artifact/benchmark-results-comparison-memory.csv build/phase41-candidate-comparison-standard.json
           else
             echo "benchmark artifact missing after download — publication failure"
             exit 1
@@ -473,12 +475,7 @@ jobs:
           # benchmark assertions are the same production streaming workflow — an RSS
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
-            adb shell dumpsys meminfo | head -5 || true
-            # Baseline and constrained candidate execute back-to-back on the same
-            # constrained emulator instance before either artifact is interpreted.
-            bash tools/revalidate_phase41_baseline.sh constrained
-            adb logcat -c 2>/dev/null || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering -Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
+            bash tools/run_constrained_performance_ci.sh
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()

@@ -14,7 +14,7 @@ import test_downloaded_artifact_negative as fixtures
 
 SCRIPT = ROOT / "tools/validate_phase41_baseline_artifact.py"
 REV = "4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
-SCENARIOS = ["1k-records", "10k-records", "100k-records", "interrupted-restoration-retry"]
+SCENARIOS = fixtures.BENCH_SCENARIOS
 
 
 def write_artifact(root, environment="standard"):
@@ -83,11 +83,10 @@ def main():
         bench, memory = write_artifact(Path(td))
         expect(bench, memory, True, "standard baseline artifact")
         rows = list(csv.DictReader(bench.open()))
-        extra = dict(rows[0]); extra["scenario"] = "legacy-import"
+        extra = dict(rows[0]); extra["scenario"] = "substituted-row"
         rewrite_bench(bench, rows + [extra])
         expect(bench, memory, False, "unexpected substituted workflow row")
         rows = list(csv.DictReader(bench.open()))
-        rows = rows[:4]
         rows[0]["export_ms"] = "11"
         rewrite_bench(bench, rows)
         expect(bench, memory, False, "aggregate export median mismatch")

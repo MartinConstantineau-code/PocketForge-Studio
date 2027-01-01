@@ -91,6 +91,14 @@ else:
             # measurement — a numeric zero is never acceptable as a stand-in.
             if v != "unavailable" and not re.fullmatch(r"\d+(\.\d+)?", v):
                 errors.append(f"row {i} ({sc or '?'}): column {c} is neither numeric nor explicitly unavailable: {v!r}")
+        if (r.get("actual_outcome") or "").strip() == "pass":
+            for metric in ("export_ms", "restore_ms"):
+                try:
+                    runs = [float((r.get(f"{metric}_run_{index}") or "")) for index in (1, 2, 3)]
+                    if sorted(runs)[1] != float((r.get(metric) or "nan")):
+                        errors.append(f"row {i} ({sc}): {metric} aggregate is not the median of its three repetitions")
+                except (ValueError, TypeError):
+                    errors.append(f"row {i} ({sc}): missing or malformed three-repetition {metric} evidence")
         # Measurement ranges: negative durations or absurd memory values are contradictory.
         for c in ["export_ms", "restore_ms"]:
             try:

@@ -270,6 +270,8 @@ class TestRound10NegativeSuite(unittest.TestCase):
         r1 = row("1k-records")
         parts = r1.split(",")
         parts[7] = str(int(parts[7]) + 500)  # conflicting export_ms for same scenario
+        for index in (8, 9, 10):
+            parts[index] = str(int(parts[index]) + 500)  # keep the substituted row internally consistent
         valid, errors = self.validate_rows([r1, ",".join(parts)])
         self.assertTrue(any("conflicting" in e for e in errors), errors)
 

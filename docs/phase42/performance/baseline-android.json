@@ -56,7 +56,7 @@
     "reviewedHeadSha": "bf8aa6d1cd6ddc17466de78648e2178bdca62813",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "d88e9bc42cddc5dbc2841ece746a9440d37f516148dcae64902bd26ad02f8dc7",
+    "measurementOverlaySha256": "2a391ef687c225edc0366a042a38a013ca18fd43058d29700d930e7bc01aa82a",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "preRegistrationNote": "These v2 thresholds are intentionally provisional bootstrap registrations. They must be reconciled to the first controlled CI baseline/candidate artifact pair; final acceptance may use only exact-head CI evidence."
   },

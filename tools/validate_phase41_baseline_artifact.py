@@ -11,7 +11,13 @@ BASELINE_REQUIRED = [
     "1k-records",
     "10k-records",
     "100k-records",
+    "100mb-workspace",
+    "many-small-files",
+    "ten-project-recovery",
+    "binary-workspace-content",
+    "legacy-import",
     "interrupted-restoration-retry",
+    "insufficient-storage-pressure",
 ]
 RUN_FIELDS = tuple(
     f"{metric}_run_{index}"

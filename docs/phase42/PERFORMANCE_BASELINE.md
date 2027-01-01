@@ -10,8 +10,8 @@ Machine-readable baseline and pre-registered thresholds: `performance/baseline-a
 - Startup: install, perform one unrecorded priming launch, force-stop, then record only genuine `TotalTime` process-cold starts with `adb shell am start -W`; median and worst across exactly five repetitions. `WaitTime` is never substituted when API 35 reports `LaunchState UNKNOWN`.
 - Memory: `dumpsys meminfo` total PSS after launch.
 - Package: byte size and SHA-256 of the exact APK.
-- Streaming backup memory: one unmeasured initialization export, then exactly five complete measured exports per required row count. The initialization run matches the accepted full-suite measurement context, where backup and cryptography paths had already executed before memory scenarios. Aggregate evidence is the median repetition; every individual repetition is also published and worst-repetition gates are enforced. Export duration is timed without memory-sampler overhead. Managed occupancy is sampled continuously and independently of GC waits; a separately labelled managed-live sample is recorded only when a requested garbage collection is confirmed to have completed. Native heap and total RSS are sampled independently; post-GC retention remains mandatory corroborating evidence.
-- Full backup/restore workflow baselines: the accepted Phase 4.1 production baseline at merge SHA `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` is re-measured with the same three-complete-cycle v2 protocol before the candidate executes. A committed measurement-only instrumentation overlay is applied to a disposable worktree of the accepted baseline; the production baseline code is otherwise unchanged. Baseline and candidate artifacts are independently validated after download and compared machine-readably in both standard and constrained emulator environments.
+- Streaming backup memory: one unmeasured initialization export, then exactly five complete measured exports per required row count. The initialization run is part of the canonical measurement matrix and matches the accepted-baseline measurement context. Aggregate evidence is the median repetition; every individual repetition is also published and worst-repetition gates are enforced. Export duration is timed without memory-sampler overhead. Managed occupancy is sampled continuously and independently of GC waits; a separately labelled managed-live sample is recorded only when a requested garbage collection is confirmed to have completed. Native heap and total RSS are sampled independently; post-GC retention remains mandatory corroborating evidence.
+- Full backup/restore workflow baselines: the accepted Phase 4.1 production baseline at merge SHA `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` is re-measured with the same three-complete-cycle v2 protocol before the candidate executes. Every successful workflow row must contain three finite export and restore repetition timings whose aggregate values are exactly the repetition medians. A committed measurement-only instrumentation overlay is applied to a disposable worktree of the accepted baseline; the production baseline code is otherwise unchanged. Baseline and candidate artifacts are independently validated after download and compared machine-readably in both standard and constrained emulator environments.
 
 
 ## Accepted-baseline revalidation protocol
@@ -21,12 +21,12 @@ The accepted Phase 4.1 baseline is not compared from stale v1 artifacts. CI perf
 1. fetch the exact accepted merge commit `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` into a disposable worktree;
 2. verify the SHA-256 of `tools/benchmarking/phase41-measurement-v2-backport.patch` before use;
 3. apply that patch only to the disposable baseline worktree. It changes benchmark instrumentation and memory sampling, not production backup behavior;
-4. execute the required streaming-memory, negative-control and full backup/restore repetition matrix using the baseline SHA as evidence revision;
-5. clear instrumentation output state, execute the candidate at the exact reviewed head on the same emulator job and controlled configuration;
-6. independently validate both published artifact sets after download, including exact revisions, schema, environment metadata, repetitions, finite values, majority-confirmed GC/sample accounting, CSV/JSON equivalence and host-adb environment metadata recorded independently of the application process;
+4. execute the canonical controlled measurement matrix pinned in `tools/performance_matrix_filter.sh`: all ten full backup/restore workflow benchmarks, all three required streaming-memory sizes, the deliberately buffering negative control and the short transient-allocation negative control, using the baseline SHA as evidence revision;
+5. clear instrumentation output state, then execute the candidate at the exact reviewed head with the same canonical matrix, in the same order, on the same emulator job and controlled configuration. In the standard job this comparison matrix runs immediately after baseline and before the long full regression suite so unrelated tests cannot change the measurement context. The full regression suite still runs afterward and remains mandatory Phase 4.1 preservation evidence;
+6. independently validate both published artifact sets after download, including exact revisions, schema, environment metadata, repetitions, finite values, majority-confirmed GC/sample accounting, CSV/JSON equivalence and host-adb environment metadata recorded independently of the application process. The full-suite candidate artifact and the controlled comparison artifact have separate host-driver metadata files;
 7. emit revision-bound `phase41-baseline-candidate-comparison` artifacts with per-metric backup/memory deltas and ratios, plus a same-job startup comparison artifact.
 
-The overlay digest is pinned in `tools/revalidate_phase41_baseline.sh`; a mismatch is a hard failure. Standard and constrained artifacts are validated under their own RAM/environment contracts. Constrained numerical thresholds must be explicitly registered before constrained comparison is treated as successful; absence of those thresholds is a failure, not an implicit pass.
+The overlay digest is pinned in `tools/revalidate_phase41_baseline.sh`; a mismatch is a hard failure. `tools/test_performance_matrix_consistency.py` rejects divergence from the canonical matrix or use of full-suite evidence as the comparison input. Standard and constrained artifacts are validated under their own RAM/environment contracts. Constrained numerical thresholds must be explicitly registered before constrained comparison is treated as successful; absence of those thresholds is a failure, not an implicit pass.
 
 ## CI enforcement
 
@@ -41,11 +41,12 @@ The encrypted-storage job validates downloaded workflow benchmark artifacts with
 
 ```bash
 python3 tools/check_workflow_performance_regression.py \
-  benchmark-results.csv benchmark-results-memory.csv \
+  downloaded-benchmark-artifact/benchmark-results.csv \
+  downloaded-benchmark-artifact/benchmark-results-memory.csv \
   --expected-revision "$HEAD_SHA" --environment standard
 ```
 
-The validators reject stale, missing, malformed, mismatched, nonfinite or nonnumeric evidence. They validate the exact 40-character reviewed head SHA, measurement schema version, controlled device/API/ABI/RAM/heap metadata, build configuration, required repetition count, APK digest, monotonic median/worst relationships and agreement with independently host-recorded driver metadata. Streaming-memory regression evidence must contain exactly five repetitions for every duration, peak and retention metric; the aggregate fields must equal the repetition medians. The pre-registered median thresholds remain enforced, and additional worst-repetition thresholds are enforced without weakening those medians. The initial v2 registrations are explicitly bootstrap registrations and must be reconciled to controlled same-job baseline evidence before final acceptance rather than silently treated as v1-equivalent values. Negative-control tests prove stale evidence, malformed evidence, threshold regressions, missing repetitions, aggregate/repetition mismatches, worst-repetition regressions and nonfinite values are rejected.
+The validators reject stale, missing, malformed, mismatched, nonfinite or nonnumeric evidence. Successful workflow rows without all three genuine repetition timings, or whose aggregate timing is not the repetition median, are rejected before publication and again after download. They validate the exact 40-character reviewed head SHA, measurement schema version, controlled device/API/ABI/RAM/heap metadata, build configuration, required repetition count, APK digest, monotonic median/worst relationships and agreement with independently host-recorded driver metadata. Streaming-memory regression evidence must contain exactly five repetitions for every duration, peak and retention metric; the aggregate fields must equal the repetition medians. The pre-registered median thresholds remain enforced, and additional worst-repetition thresholds are enforced without weakening those medians. The initial v2 registrations are explicitly bootstrap registrations and must be reconciled to controlled same-job baseline evidence before final acceptance rather than silently treated as v1-equivalent values. Negative-control tests prove stale evidence, malformed evidence, threshold regressions, missing repetitions, aggregate/repetition mismatches, worst-repetition regressions and nonfinite values are rejected.
 
 
 ## Registration procedure for new capabilities and hosts
@@ -61,6 +62,8 @@ Before a candidate implementation is compared, the owning milestone must registe
 
 Threshold changes require recorded justification and explicit founder approval before comparison. Correctness, security, privacy and data-integrity failures cannot be traded away.
 
+For the corrective 4.2A baseline itself, `tools/register_controlled_performance_thresholds.py` is the only registration mechanism. It accepts accepted-baseline artifacts only, validates their exact baseline revision and controlled environment metadata, registers all three streaming-memory rows and all ten workflow scenarios for both standard and constrained environments, and explicitly rejects candidate revisions or uncontrolled startup evidence. Candidate measurements are never inputs. Its positive and negative controls are `tools/test_register_controlled_performance_thresholds.py`.
+
 ## Mandatory-versus-optional performance gate matrix
 
 | Gate | 4.2A classification | Evidence rule |
@@ -68,7 +71,7 @@ Threshold changes require recorded justification and explicit founder approval b
 | exact revision/device/build/schema validation | mandatory now | stale, malformed, missing or mismatched evidence fails CI |
 | accepted Android startup/package/PSS baseline | mandatory now | measured in controlled emulator CI on every exact head |
 | accepted streaming backup memory/duration baseline | mandatory now | five repetitions, median consistency, median and worst thresholds in standard controlled environment |
-| existing backup/restore workflow baseline | mandatory now | exact-head standard workflow evidence passes registered thresholds |
+| existing backup/restore workflow baseline | mandatory now | exact-head workflow evidence passes registered thresholds in standard and constrained environments after baseline-only registration |
 | buffering negative control | mandatory now | must remain detectably outside streaming memory behavior |
 | Android physical-constrained/reference devices | mandatory before user-ready mobile claims, deferred after 4.2A | emulator evidence is never relabeled physical-device evidence |
 | new host/capability budgets | mandatory before the candidate comparison in that later milestone | registered using the procedure above; not retroactively tuned |

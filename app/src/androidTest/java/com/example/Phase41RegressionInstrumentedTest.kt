@@ -970,6 +970,10 @@ class Phase41EndToEndInstrumentedTest {
                 "${evidence.rowCount} rows repetition ${index + 1}: confirmed post-GC live heap cannot exceed occupancy peak",
                 repetition.peakLiveHeapBytes <= repetition.peakHeapBytes
             )
+            assertTrue(
+                "${evidence.rowCount} rows repetition ${index + 1}: confirmed post-GC live heap increase cannot exceed occupancy increase",
+                repetition.liveHeapIncreaseBytes <= repetition.heapIncreaseBytes
+            )
         }
         assertTrue(
             "${evidence.rowCount} rows: DURING-export managed occupancy median increase " +
@@ -977,11 +981,14 @@ class Phase41EndToEndInstrumentedTest {
                 "(~${estimated / 1024} KiB uncompressed estimate; backup ${evidence.backupBytes / 1024} KiB)",
             managedOccupancyIncrease < managedPeakBudget
         )
+        val managedLiveMinusOccupancyMedian = medianLong(
+            evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes - it.heapIncreaseBytes }
+        )
         assertTrue(
             "${evidence.rowCount} rows: confirmed-post-GC managed live-memory median increase " +
                 "${managedLiveIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
-                "and must not exceed occupancy evidence",
-            managedLiveIncrease < managedPeakBudget && managedLiveIncrease <= managedOccupancyIncrease
+                "and per-repetition live-minus-occupancy evidence must not be positive",
+            managedLiveIncrease < managedPeakBudget && managedLiveMinusOccupancyMedian <= 0
         )
         assertTrue(
             "${evidence.rowCount} rows: DURING-export native heap median peak increase " +

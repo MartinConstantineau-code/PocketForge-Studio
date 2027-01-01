@@ -384,6 +384,23 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                         errors.append(f"invalid numerical field {optfield} in {rec.get('scenario')!r}: {v!r}")
                         numeric_failed = True
                         break
+        if not numeric_failed and rec.get("actual_outcome") == "pass":
+            repetition_failed = False
+            for metric in ("export_ms", "restore_ms"):
+                try:
+                    runs = [float(rec[f"{metric}_run_{index}"]) for index in range(1, 4)]
+                    if any(not math.isfinite(value) or value < 0 for value in runs):
+                        raise ValueError("nonfinite or negative repetition")
+                    if float(rec[metric]) != sorted(runs)[1]:
+                        raise ValueError("aggregate is not repetition median")
+                except (ValueError, KeyError):
+                    errors.append(
+                        f"successful benchmark row {rec.get('scenario')!r} lacks genuine finite three-repetition {metric} evidence"
+                    )
+                    repetition_failed = True
+                    break
+            if repetition_failed:
+                numeric_failed = True
         if numeric_failed:
             continue
         # Round-10 P1-04/P1-07: structural and logical-relationship validation.
