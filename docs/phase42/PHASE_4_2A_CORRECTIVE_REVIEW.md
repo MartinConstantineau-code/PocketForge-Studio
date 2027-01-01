@@ -1,0 +1,122 @@
+# Phase 4.2A corrective review report
+
+This document maps the independent review findings to concrete implementation and verification. It does not declare Phase 4.2A accepted. The exact final reviewed commit SHA and CI run links must be recorded in the pull-request evidence after the final commit because a commit cannot contain its own hash.
+
+## Finding 1 — S0 containment
+
+**Implemented**
+
+- `tools/s0_containment.py` now executes disposable workloads under Linux bubblewrap with all namespaces unshared, no network namespace access, parent-death termination, a fresh process namespace, a disposable writable workspace and read-only runtime mounts.
+- `prlimit` enforces CPU seconds, virtual-memory size and output-file size.
+- Positive and negative checks cover workspace writes, host-file invisibility, read-only system writes, outbound network denial, memory denial, file-size denial, CPU termination, timeout termination and cleanup.
+- Results distinguish `verified`, `failed` and `skipped`; unsupported hosts exit 77 and produce no containment claim.
+
+**Evidence**
+
+- Local result: all eight checks verified.
+- CI: `architecture-foundations` installs bubblewrap, runs the harness and uploads `build/s0-containment.json` plus logs.
+
+**Residual limitation**
+
+- Process-count/fork-bomb containment is not claimed because low per-user `RLIMIT_NPROC` values break namespace creation on shared CI hosts.
+- Android application sandboxing remains deferred.
+
+## Finding 2 — Rust cancellation lifecycle
+
+**Implemented**
+
+- `apps/studio_flutter/rust/src/operation_registry.rs` introduces a process-local bounded registry with monotonic sequence numbers, at most 32 active operations and at most 64 retained terminal records.
+- `begin_operation`, `cancel_operation`, `operation_lifecycle_status` and `cleanup_finished_operations` are explicit synchronous lifecycle operations.
+- `cooperative_probe` uses nonblocking `futures_timer::Delay` instead of thread-blocking sleeps, enforces a 30-second argument bound and records cancellation, completion and timeout transitions under one registry lock.
+- Pre-start cancellation is represented as a tombstone; duplicate active/retained IDs are conflicts; cancellation of an operation whose execution never started becomes terminal instead of leaking active capacity.
+- Registry mutex poisoning is recovered and unit-tested.
+
+**Evidence**
+
+- Rust unit test passed after combining registry tests into one deterministic process-global test body.
+- Linux integration: 7/7 tests passed.
+- Android API 35 emulator integration: 7/7 tests passed.
+- Integration coverage includes malformed IDs, duplicate IDs, pre-cancellation, repeated cancellation, completion-then-cancellation, timeout, concurrent operations, active-capacity exhaustion, cleanup, UI responsiveness and sync/async overhead diagnostics.
+
+## Finding 3 — Performance and evidence validation
+
+**Implemented**
+
+- `tools/measure_android_baseline.py` emits schema version 2 evidence with exact revision, device class, hardware, build configuration and repetition count.
+- `tools/check_performance_regression.py` validates exact expected SHA, schema, device class, build configuration, required repetitions, metadata, finite numeric values, repetition-list length, APK digest and median/worst consistency before applying pre-registered thresholds.
+- `tools/check_workflow_performance_regression.py` validates downloaded standard-environment workflow artifacts against pre-registered backup/export/restore thresholds.
+- Negative-control tests prove stale revisions, malformed rows, missing rows, threshold regressions, nonfinite values and environment mismatches are rejected.
+- CI now measures startup performance in `flutter-android-smoke` and validates workflow artifacts in `encrypted-storage`.
+- The emulator CI configuration is aligned to the registered 480x800, 240 dpi, 512 MiB, 4-core measurement environment.
+
+**Evidence**
+
+- Positive and negative strict-validation tests passed locally.
+- Workflow comparator negative controls passed locally.
+- Pre-registered thresholds were not changed.
+
+**Residual limitation**
+
+- Startup timing remains host/emulator-state sensitive; environment variance is documented and physical-device evidence remains deferred.
+
+## Finding 4 — release WebView security
+
+**Implemented**
+
+- `testCheckpointHit` was removed entirely from the production `OfflineAppJsBridge` class.
+- Phase 4.1 process-death coverage is preserved by an instrumentation-only anonymous subclass inside `ProcessDeathTest.kt`.
+- `tools/verify_release_js_interface.py` inspects DEX bytecode inside the assembled release APK, requires production bridge methods and fails if `testCheckpointHit` is present.
+- The release `MutationTestCheckpoints` shim remains behaviorally inert as a second layer.
+
+**Evidence**
+
+- Local unsigned release APK verification passed: production bridge methods present, `testCheckpointHit` absent.
+- `compileDebugAndroidTestKotlin` passed after the instrumentation subclass change.
+- CI runs the release APK assembly and both release-hook verifiers in `architecture-foundations`.
+
+## Finding 5 — Android operation lifecycle
+
+**Implemented**
+
+- `AndroidOperationRegistry.kt` supports begin, completion, cancellation, monotonic expiration, bounded active operations, bounded terminal retention, cleanup and shutdown.
+- Activity/engine teardown shuts down the registry and unregisters the Pigeon API.
+- Unknown cancellation creates a bounded `CANCELLED_BEFORE_START` tombstone; duplicate IDs conflict; terminal operations cannot complete or cancel again as active work.
+
+**Evidence**
+
+- JVM unit tests passed for completion/cleanup, duplicate IDs, pre/repeated cancellation, monotonic expiration, bounded retention, shutdown, malformed IDs, concurrent duplicate starts, repeated operations and registry recreation.
+- Android emulator integration passed 7/7 including typed Pigeon capability errors and cancellation.
+
+## Finding 6 — Binding and architecture verification
+
+**Implemented**
+
+- FRB/Pigeon integration coverage now includes callback/state ordering, malformed inputs, typed errors, concurrent operations, cancellation propagation, timeout/expiration, UI responsiveness, panic/poison containment and sync/async overhead diagnostics.
+- CI regenerates FRB and Pigeon bindings using pinned Flutter/FRB versions and fails on any unexpected generated diff.
+- `tools/check_architecture.py` now requires the S0 harness, Android lifecycle registry, generated lifecycle bindings, Flutter Android lockfile and absence of production `testCheckpointHit`.
+- `tools/test_check_architecture_negative.py` proves mutated forbidden dependencies, production hook reintroduction, missing lifecycle bindings and missing containment artifacts are rejected.
+
+**Evidence**
+
+- Positive architecture check passed locally.
+- Negative architecture controls passed locally.
+- Flutter analyze passed locally.
+- Android and Linux integration tests passed locally.
+
+## Finding 7 — comprehensive validation and preservation
+
+**Implemented/preserved**
+
+- No production persistence migration, Rust authority cutover, Compose replacement, destructive schema change or mandatory cloud dependency was introduced.
+- Existing Kotlin/SQLCipher production authority, recovery behavior, encrypted-storage tests, localization and backward compatibility are preserved.
+- SBOM generation now includes the Flutter Android lockfile and the new Rust `futures-timer` dependency; local generation produced 656 components.
+- TypeScript evidence validation now recognizes explicit `evidenceRevision` keys in addition to existing revision fields.
+
+**Residual gaps**
+
+- Cross-machine reproducibility, physical-device validation, license/vulnerability compliance and Android generated-app containment remain deferred/open.
+- Full exact-head CI remains the authoritative final evidence.
+
+## Readiness statement
+
+Implementation is ready for independent review only after the final commit is pushed and all required exact-head CI jobs are linked. This document intentionally distinguishes implemented and locally runtime-verified work from partially verified, unsupported and deferred requirements.

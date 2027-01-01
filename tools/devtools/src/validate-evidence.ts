@@ -26,7 +26,7 @@ for (const path of evidenceFiles) {
   const text = readFileSync(path, 'utf8');
   const revisions = new Set<string>();
   const malformed: string[] = [];
-  const revisionKeys = new Set(['revision', 'headsha', 'head_sha', 'commitsha', 'commit_sha']);
+  const revisionKeys = new Set(['revision', 'headsha', 'head_sha', 'commitsha', 'commit_sha', 'evidencerevision', 'evidence_revision']);
   const record = (value: unknown) => {
     if (typeof value !== 'string') return;
     if (/^[0-9a-f]{40}$/.test(value)) revisions.add(value);

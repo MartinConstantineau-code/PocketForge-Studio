@@ -1,6 +1,7 @@
 """Measure reproducible Android startup, memory and package-size evidence on a connected device."""
 from pathlib import Path
 import argparse
+import datetime as dt
 import hashlib
 import json
 import re
@@ -10,6 +11,7 @@ import time
 
 PACKAGE = "com.aistudio.forgelocal.vqxkzn"
 ACTIVITY = "com.example.MainActivity"
+MEASUREMENT_SCHEMA = "pocketforge.android.performance/v1"
 
 
 def adb(*args: str) -> str:
@@ -29,8 +31,16 @@ def main() -> int:
     parser.add_argument("apk", type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--build-configuration", default="debug", choices=["debug", "release"])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+
+    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+        raise SystemExit("measurement revision must be an exact lowercase 40-character commit SHA")
+    if args.runs <= 0:
+        raise SystemExit("measurement repetitions must be positive")
+    if not args.apk.is_file():
+        raise SystemExit(f"APK missing: {args.apk}")
 
     subprocess.run(["adb", "install", "-r", str(args.apk)], check=True, stdout=subprocess.DEVNULL)
     times = []
@@ -47,12 +57,26 @@ def main() -> int:
     pss = re.search(r"TOTAL PSS:\s*(\d+)", meminfo)
     if not pss:
         raise RuntimeError("TOTAL PSS missing from dumpsys meminfo")
+    model = adb("shell", "getprop", "ro.product.model").strip()
+    hardware = adb("shell", "getprop", "ro.product.hardware").strip() or adb("shell", "getprop", "ro.hardware").strip() or "unknown"
+    api = adb("shell", "getprop", "ro.build.version.sdk").strip()
+    abi = adb("shell", "getprop", "ro.product.cpu.abi").strip()
+    emulator_hint = any(token in model.lower() for token in ("sdk", "emulator", "gphone")) or any(
+        token in hardware.lower() for token in ("goldfish", "ranchu")
+    )
+    device_kind = "android-emulator" if emulator_hint else "android-physical"
     result = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "measurementSchema": MEASUREMENT_SCHEMA,
         "revision": args.revision,
-        "device": adb("shell", "getprop", "ro.product.model").strip(),
-        "api": adb("shell", "getprop", "ro.build.version.sdk").strip(),
-        "abi": adb("shell", "getprop", "ro.product.cpu.abi").strip(),
+        "measuredAtUtc": dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z"),
+        "device": model,
+        "deviceClass": f"{device_kind}-api{api}-{abi}",
+        "hardware": hardware,
+        "api": api,
+        "abi": abi,
+        "buildConfiguration": args.build_configuration,
+        "repetitions": args.runs,
         "startup": {
             "coldStartTotalMsMedian": int(statistics.median(times)),
             "coldStartTotalMsWorst": max(times),
@@ -65,7 +89,7 @@ def main() -> int:
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(f"wrote Android startup baseline measurement to {args.output}")
+    print(f"wrote Android startup measurement to {args.output}")
     return 0
 
 

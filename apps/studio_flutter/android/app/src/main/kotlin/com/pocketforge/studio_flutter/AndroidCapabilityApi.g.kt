@@ -190,6 +190,23 @@ class FlutterError (
   val details: Any? = null
 ) : RuntimeException()
 
+enum class NativeOperationState(val raw: Int) {
+  MISSING(0),
+  RUNNING(1),
+  COMPLETED(2),
+  CANCELLED(3),
+  EXPIRED(4),
+  CANCELLED_BEFORE_START(5);
+
+  companion object {
+    private val pigeonValues = values()
+
+    fun ofRaw(raw: Int): NativeOperationState? {
+      return pigeonValues.getOrNull(raw)
+    }
+  }
+}
+
 /** Generated class from Pigeon that represents data sent in messages. */
 data class PlatformCapability (
   val platform: String,
@@ -250,23 +267,29 @@ data class PlatformCapability (
 /** Generated class from Pigeon that represents data sent in messages. */
 data class OperationStatus (
   val operationId: String,
+  val state: NativeOperationState,
   val active: Boolean,
-  val cancelled: Boolean
+  val cancelled: Boolean,
+  val retained: Boolean
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): OperationStatus {
       val operationId = pigeonVar_list[0] as String
-      val active = pigeonVar_list[1] as Boolean
-      val cancelled = pigeonVar_list[2] as Boolean
-      return OperationStatus(operationId, active, cancelled)
+      val state = pigeonVar_list[1] as NativeOperationState
+      val active = pigeonVar_list[2] as Boolean
+      val cancelled = pigeonVar_list[3] as Boolean
+      val retained = pigeonVar_list[4] as Boolean
+      return OperationStatus(operationId, state, active, cancelled, retained)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       operationId,
+      state,
       active,
       cancelled,
+      retained,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -277,29 +300,36 @@ data class OperationStatus (
       return true
     }
     val other = other as OperationStatus
-    return AndroidCapabilityApiPigeonUtils.deepEquals(this.operationId, other.operationId) && AndroidCapabilityApiPigeonUtils.deepEquals(this.active, other.active) && AndroidCapabilityApiPigeonUtils.deepEquals(this.cancelled, other.cancelled)
+    return AndroidCapabilityApiPigeonUtils.deepEquals(this.operationId, other.operationId) && AndroidCapabilityApiPigeonUtils.deepEquals(this.state, other.state) && AndroidCapabilityApiPigeonUtils.deepEquals(this.active, other.active) && AndroidCapabilityApiPigeonUtils.deepEquals(this.cancelled, other.cancelled) && AndroidCapabilityApiPigeonUtils.deepEquals(this.retained, other.retained)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + AndroidCapabilityApiPigeonUtils.deepHash(this.operationId)
+    result = 31 * result + AndroidCapabilityApiPigeonUtils.deepHash(this.state)
     result = 31 * result + AndroidCapabilityApiPigeonUtils.deepHash(this.active)
     result = 31 * result + AndroidCapabilityApiPigeonUtils.deepHash(this.cancelled)
+    result = 31 * result + AndroidCapabilityApiPigeonUtils.deepHash(this.retained)
     return result
   }
   override fun toString(): String {
-    return "OperationStatus(operationId=$operationId, active=$active, cancelled=$cancelled)"
+    return "OperationStatus(operationId=$operationId, state=$state, active=$active, cancelled=$cancelled, retained=$retained)"
   }
 }
 private open class AndroidCapabilityApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
       129.toByte() -> {
+        (readValue(buffer) as Long?)?.let {
+          NativeOperationState.ofRaw(it.toInt())
+        }
+      }
+      130.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           PlatformCapability.fromList(it)
         }
       }
-      130.toByte() -> {
+      131.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           OperationStatus.fromList(it)
         }
@@ -309,12 +339,16 @@ private open class AndroidCapabilityApiPigeonCodec : StandardMessageCodec() {
   }
   override fun writeValue(stream: ByteArrayOutputStream, value: Any?)   {
     when (value) {
-      is PlatformCapability -> {
+      is NativeOperationState -> {
         stream.write(129)
+        writeValue(stream, value.raw.toLong())
+      }
+      is PlatformCapability -> {
+        stream.write(130)
         writeValue(stream, value.toList())
       }
       is OperationStatus -> {
-        stream.write(130)
+        stream.write(131)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -325,9 +359,17 @@ private open class AndroidCapabilityApiPigeonCodec : StandardMessageCodec() {
 /** Generated interface from Pigeon that represents a handler of messages from Flutter. */
 interface AndroidCapabilityApi {
   fun getPlatformCapability(): PlatformCapability
+  /** Starts a unique bounded operation lifecycle. Duplicate retained or active IDs conflict. */
   fun beginCancellableOperation(operationId: String): String
+  /** Marks a running operation completed. Returns false when completion lost the lifecycle race. */
+  fun completeOperation(operationId: String): Boolean
+  /** Cancels an operation. Unknown IDs become cancelled-before-start tombstones. */
   fun cancelOperation(operationId: String): Boolean
   fun operationStatus(operationId: String): OperationStatus
+  /** Removes terminal operation records. Active operations are never removed by cleanup. */
+  fun cleanupFinishedOperations(): Long
+  /** Expires running operations whose bounded lifetime elapsed and returns the count. */
+  fun expireStaleOperations(): Long
   /** Throws a typed PlatformException when a capability is not supported. */
   fun requireCapability(capability: String)
 
@@ -373,6 +415,23 @@ interface AndroidCapabilityApi {
         }
       }
       run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.completeOperation$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.completeOperation(operationIdArg))
+            } catch (exception: Throwable) {
+              AndroidCapabilityApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.cancelOperation$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
@@ -397,6 +456,36 @@ interface AndroidCapabilityApi {
             val operationIdArg = args[0] as String
             val wrapped: List<Any?> = try {
               listOf(api.operationStatus(operationIdArg))
+            } catch (exception: Throwable) {
+              AndroidCapabilityApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.cleanupFinishedOperations$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.cleanupFinishedOperations())
+            } catch (exception: Throwable) {
+              AndroidCapabilityApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.expireStaleOperations$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.expireStaleOperations())
             } catch (exception: Throwable) {
               AndroidCapabilityApiPigeonUtils.wrapError(exception)
             }

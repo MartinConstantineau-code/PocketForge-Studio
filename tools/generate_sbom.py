@@ -28,20 +28,25 @@ def component(ecosystem: str, name: str, version: str, source: str) -> dict:
 
 def gradle_components() -> list[dict]:
     result = []
-    lock = ROOT / "app/gradle.lockfile"
-    if not lock.exists():
-        return result
-    for line in lock.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+    lockfiles = [
+        ROOT / "app/gradle.lockfile",
+        ROOT / "apps/studio_flutter/android/app/gradle.lockfile",
+    ]
+    for lock in lockfiles:
+        if not lock.exists():
             continue
-        coordinate = line.split("=", 1)[0]
-        parts = coordinate.split(":")
-        if len(parts) >= 3:
-            group, artifact, version = parts[0], parts[1], parts[2]
-            item = component("maven", f"{group}:{artifact}", version, "app/gradle.lockfile")
-            item["properties"].append({"name": "pocketforge:hash-status", "value": "unavailable-in-gradle-lockfile"})
-            result.append(item)
+        source = lock.relative_to(ROOT).as_posix()
+        for line in lock.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            coordinate = line.split("=", 1)[0]
+            parts = coordinate.split(":")
+            if len(parts) >= 3:
+                group, artifact, version = parts[0], parts[1], parts[2]
+                item = component("maven", f"{group}:{artifact}", version, source)
+                item["properties"].append({"name": "pocketforge:hash-status", "value": "unavailable-in-gradle-lockfile"})
+                result.append(item)
     return result
 
 

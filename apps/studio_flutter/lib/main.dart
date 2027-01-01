@@ -79,8 +79,9 @@ class _FoundationProbeScreenState extends State<FoundationProbeScreen> {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       final host = AndroidCapabilityApi();
       final capability = await host.getPlatformCapability();
-      await host.beginCancellableOperation('ui-proof');
-      final cancelled = await host.cancelOperation('ui-proof');
+      final operationId = 'ui-proof-${DateTime.now().microsecondsSinceEpoch}';
+      await host.beginCancellableOperation(operationId);
+      final cancelled = await host.cancelOperation(operationId);
       var unsupportedPropagated = false;
       try {
         await host.requireCapability('native_compilation');
@@ -125,13 +126,21 @@ class _FoundationProbeScreenState extends State<FoundationProbeScreen> {
   }
 }
 
-class FoundationProofView extends StatelessWidget {
+class FoundationProofView extends StatefulWidget {
   const FoundationProofView({super.key, required this.proof});
 
   final FoundationProof proof;
 
   @override
+  State<FoundationProofView> createState() => _FoundationProofViewState();
+}
+
+class _FoundationProofViewState extends State<FoundationProofView> {
+  int _counter = 0;
+
+  @override
   Widget build(BuildContext context) {
+    final proof = widget.proof;
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
@@ -144,6 +153,11 @@ class FoundationProofView extends StatelessWidget {
         Text('Validated project id: ${proof.normalizedProjectId}'),
         Text('Scheduler decision: ${proof.schedulerDecision}'),
         Text('Pigeon host bridge: ${proof.hostSummary}'),
+        const SizedBox(height: 16),
+        TextButton(
+          onPressed: () => setState(() => _counter++),
+          child: Text('Increment counter: $_counter'),
+        ),
         const SizedBox(height: 16),
         const Text(
           'This shell is experimental. The production Android application remains unchanged.',

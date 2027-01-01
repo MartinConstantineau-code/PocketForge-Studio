@@ -2,16 +2,10 @@ package com.pocketforge.studio_flutter
 
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import java.util.concurrent.ConcurrentHashMap
 
-private data class NativeOperation(
-    var active: Boolean,
-    var cancelled: Boolean,
-)
-
-private class AndroidCapabilityApiImpl : AndroidCapabilityApi {
-    private val operations = ConcurrentHashMap<String, NativeOperation>()
-
+private class AndroidCapabilityApiImpl(
+    private val registry: AndroidOperationRegistry = AndroidOperationRegistry(),
+) : AndroidCapabilityApi {
     override fun getPlatformCapability(): PlatformCapability =
         PlatformCapability(
             platform = "android",
@@ -24,30 +18,17 @@ private class AndroidCapabilityApiImpl : AndroidCapabilityApi {
                     "arbitrary process execution are platform-limited and remain experimental.",
         )
 
-    override fun beginCancellableOperation(operationId: String): String {
-        val previous = operations.putIfAbsent(operationId, NativeOperation(active = true, cancelled = false))
-        if (previous?.active == true) {
-            throw FlutterError("operation_conflict", "Operation is already active.", operationId)
-        }
-        operations[operationId] = NativeOperation(active = true, cancelled = false)
-        return operationId
-    }
+    override fun beginCancellableOperation(operationId: String): String = registry.begin(operationId)
 
-    override fun cancelOperation(operationId: String): Boolean {
-        val operation = operations[operationId] ?: return false
-        operation.cancelled = true
-        operation.active = false
-        return true
-    }
+    override fun completeOperation(operationId: String): Boolean = registry.complete(operationId)
 
-    override fun operationStatus(operationId: String): OperationStatus {
-        val operation = operations[operationId] ?: NativeOperation(active = false, cancelled = false)
-        return OperationStatus(
-            operationId = operationId,
-            active = operation.active,
-            cancelled = operation.cancelled,
-        )
-    }
+    override fun cancelOperation(operationId: String): Boolean = registry.cancel(operationId)
+
+    override fun operationStatus(operationId: String): OperationStatus = registry.status(operationId)
+
+    override fun cleanupFinishedOperations(): Long = registry.cleanupFinished()
+
+    override fun expireStaleOperations(): Long = registry.expireStale()
 
     override fun requireCapability(capability: String) {
         when (capability) {
@@ -59,14 +40,27 @@ private class AndroidCapabilityApiImpl : AndroidCapabilityApi {
             )
         }
     }
+
+    fun shutdown() = registry.shutdown()
 }
 
 class MainActivity : FlutterActivity() {
+    private var capabilityApi: AndroidCapabilityApiImpl? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val api = AndroidCapabilityApiImpl()
+        capabilityApi = api
         AndroidCapabilityApi.setUp(
             flutterEngine.dartExecutor.binaryMessenger,
-            AndroidCapabilityApiImpl(),
+            api,
         )
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        capabilityApi?.shutdown()
+        AndroidCapabilityApi.setUp(flutterEngine.dartExecutor.binaryMessenger, null)
+        capabilityApi = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

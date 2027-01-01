@@ -57,6 +57,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OperationLifecycleSnapshot dco_decode_operation_lifecycle_snapshot(
+    dynamic raw,
+  );
+
+  @protected
+  OperationLifecycleStateDto dco_decode_operation_lifecycle_state_dto(
+    dynamic raw,
+  );
+
+  @protected
   OperationProbeResult dco_decode_operation_probe_result(dynamic raw);
 
   @protected
@@ -129,6 +139,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ValidationDiagnosticDto> sse_decode_list_validation_diagnostic_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OperationLifecycleSnapshot sse_decode_operation_lifecycle_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OperationLifecycleStateDto sse_decode_operation_lifecycle_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -228,6 +248,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_validation_diagnostic_dto(
     List<ValidationDiagnosticDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_operation_lifecycle_snapshot(
+    OperationLifecycleSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_operation_lifecycle_state_dto(
+    OperationLifecycleStateDto self,
     SseSerializer serializer,
   );
 

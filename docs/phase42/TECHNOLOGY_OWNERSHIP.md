@@ -25,4 +25,4 @@
 6. Production persistence remains the Phase 4.1 Kotlin/SQLCipher implementation.
 7. The experimental Flutter shell is not the production application and must not be represented as a replacement.
 8. Architecture checks fail if Go appears without a written justification.
-9. Production WebView mutation hooks are active only in debug builds; release builds compile an inert shim.
+9. The production WebView bridge exposes no test-only checkpoint method. Process-death instrumentation adds that method only in Android test bytecode; the release `MutationTestCheckpoints` shim remains behaviorally inert as a fail-safe.

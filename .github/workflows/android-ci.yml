@@ -116,18 +116,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Install S0 containment dependency
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
-      - name: Check source, architecture and release-hook boundaries
+      - name: Check source, architecture and negative boundary controls
         run: |
           python3 tools/check_source.py
           python3 tools/check_architecture.py
-      - name: Verify compiled release test hook is inert
+          python3 tools/test_check_architecture_negative.py
+          python3 tools/test_performance_regression.py
+          python3 tools/test_workflow_performance_regression.py
+      - name: Verify assembled release security boundaries
         run: |
-          ./gradlew :app:compileReleaseKotlin --no-daemon
+          UNSIGNED_RELEASE_VERIFICATION=true ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --no-daemon
           python3 tools/verify_release_hook_inert.py
+          python3 tools/verify_release_js_interface.py
       - name: Test Rust domain core
         run: cargo test --manifest-path core/pocketforge_core/Cargo.toml --locked
       - name: Compile Flutter Rust bridge crate
@@ -141,6 +147,17 @@ jobs:
         run: python3 tools/generate_sbom.py
       - name: Verify deterministic foundation builds
         run: python3 tools/verify_reproducible_builds.py --include-android-debug
+      - name: Verify S0 disposable containment
+        run: |
+          set +e
+          python3 tools/s0_containment.py 2>&1 | tee s0-containment.log
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -eq 77 ]; then
+            echo "S0 containment unsupported; explicit skip, no containment claim" | tee -a s0-containment.log
+            exit 0
+          fi
+          exit "$code"
       - name: Offline network-isolation probe
         run: |
           set +e
@@ -157,6 +174,8 @@ jobs:
           name: architecture-foundation-evidence
           path: |
             build/sbom/pocketforge-sbom.json
+            build/s0-containment.json
+            s0-containment.log
             offline-network-isolation.log
           if-no-files-found: error
 
@@ -181,15 +200,26 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
+          rustup component add rustfmt --toolchain 1.100.0
           rustup toolchain install nightly-2026-12-31 --profile minimal
           rustup target add wasm32-unknown-unknown --toolchain nightly-2026-12-31
           rustup component add rust-src --toolchain nightly-2026-12-31
           ln -sfn "$HOME/.rustup/toolchains/nightly-2026-12-31-x86_64-unknown-linux-gnu" "$HOME/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu"
           cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
-      - name: Flutter analyze and unit test
+      - name: Regenerate pinned bindings and reject unexpected differences
         working-directory: apps/studio_flutter
         run: |
           flutter pub get
+          flutter_rust_bridge_codegen generate
+          flutter pub run pigeon --input pigeons/android_capability_api.dart
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- \
+            apps/studio_flutter/lib/src/rust \
+            apps/studio_flutter/rust/src/frb_generated.rs \
+            apps/studio_flutter/lib/src/platform/android_capability_api.g.dart \
+            apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidCapabilityApi.g.kt
+      - name: Flutter analyze and unit test
+        working-directory: apps/studio_flutter
+        run: |
           flutter analyze
           flutter test
       - name: Build Linux shell and run real FRB integration tests
@@ -223,6 +253,8 @@ jobs:
   flutter-android-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -240,6 +272,8 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
+          rustup component add rustfmt --toolchain 1.100.0
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android --toolchain 1.100.0
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -250,15 +284,18 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
+          ram-size: 512M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -skin 480x800 -cores 4
           disable-animations: true
           script: |
-            cd apps/studio_flutter
-            flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
+            set -e; ./gradlew :app:assembleDebug --no-daemon; python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json; python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"; cd apps/studio_flutter/android && ./gradlew :app:testDebugUnitTest --no-daemon; cd .. && flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: flutter-android-smoke-evidence
-          path: apps/studio_flutter/flutter-android-integration.log
+          path: |
+            apps/studio_flutter/flutter-android-integration.log
+            build/phase42-performance-current.json
           if-no-files-found: error
 
   windows-build:
@@ -363,6 +400,7 @@ jobs:
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results.csv "$HEAD_SHA"
             (cd tools/devtools && npm ci --ignore-scripts && npm run build)
             node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact "$HEAD_SHA"
+            python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact/benchmark-results.csv downloaded-benchmark-artifact/benchmark-results-memory.csv --expected-revision "$HEAD_SHA" --environment standard
           else
             echo "benchmark artifact missing after download — publication failure"
             exit 1

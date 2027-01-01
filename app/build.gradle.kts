@@ -37,12 +37,19 @@ android {
     }
   }
 
+  val unsignedReleaseVerification = providers
+        .environmentVariable("UNSIGNED_RELEASE_VERIFICATION")
+        .map { it == "true" }
+        .getOrElse(false)
+
   buildTypes {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      // CI security verification can assemble the release bytecode unsigned only when explicitly
+      // requested. Normal release builds still require the real upload signing configuration.
+      signingConfig = if (unsignedReleaseVerification) null else signingConfigs.getByName("release")
     }
   }
   compileOptions {

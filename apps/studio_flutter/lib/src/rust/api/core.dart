@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `cancellation_registry`, `cancelled`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `cancelled`, `lifecycle_state_dto`, `validate_operation_id`, `validate_probe_arguments`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 String coreVersion() => RustLib.instance.api.crateApiCoreCoreVersion();
 
@@ -30,15 +30,37 @@ AdmissionDecisionDto admitWorkload({
   budget: budget,
 );
 
+/// Starts a uniquely identified operation lifecycle. Pre-start cancellation is honored;
+/// duplicate active or retained identifiers are conflicts rather than silent reuse.
+OperationLifecycleSnapshot beginOperation({required String operationId}) =>
+    RustLib.instance.api.crateApiCoreBeginOperation(operationId: operationId);
+
 bool cancelOperation({required String operationId}) =>
     RustLib.instance.api.crateApiCoreCancelOperation(operationId: operationId);
 
+OperationLifecycleSnapshot operationLifecycleStatus({
+  required String operationId,
+}) => RustLib.instance.api.crateApiCoreOperationLifecycleStatus(
+  operationId: operationId,
+);
+
+/// Removes terminal operation records while leaving active operations untouched.
+int cleanupFinishedOperations() =>
+    RustLib.instance.api.crateApiCoreCleanupFinishedOperations();
+
+/// Bounded asynchronous proof of cooperative cancellation and timeout propagation.
+///
+/// This is deliberately a probe, not production work scheduling. Every operation id is
+/// unique while retained, pre-start cancellation is honored, duplicate starts conflict,
+/// and completion/cancellation transitions are serialized under one registry lock.
 Future<OperationProbeResult> cooperativeProbe({
   required String operationId,
   required int durationMs,
+  required int timeoutMs,
 }) => RustLib.instance.api.crateApiCoreCooperativeProbe(
   operationId: operationId,
   durationMs: durationMs,
+  timeoutMs: timeoutMs,
 );
 
 class AdmissionDecisionDto {
@@ -94,7 +116,49 @@ enum BridgeErrorCode {
   unsupportedSchemaVersion,
   resourceExhausted,
   cancelled,
+  deadlineExceeded,
   conflict,
+}
+
+class OperationLifecycleSnapshot {
+  final String operationId;
+  final OperationLifecycleStateDto state;
+  final int completedSteps;
+  final bool retained;
+
+  const OperationLifecycleSnapshot({
+    required this.operationId,
+    required this.state,
+    required this.completedSteps,
+    required this.retained,
+  });
+
+  @override
+  int get hashCode =>
+      operationId.hashCode ^
+      state.hashCode ^
+      completedSteps.hashCode ^
+      retained.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OperationLifecycleSnapshot &&
+          runtimeType == other.runtimeType &&
+          operationId == other.operationId &&
+          state == other.state &&
+          completedSteps == other.completedSteps &&
+          retained == other.retained;
+}
+
+enum OperationLifecycleStateDto {
+  missing,
+  running,
+  cancelRequested,
+  completed,
+  cancelled,
+  timedOut,
+  cancelledBeforeStart,
 }
 
 class OperationProbeResult {

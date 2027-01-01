@@ -77,7 +77,7 @@ class ProcessDeathTest {
         loseAckAfterCommit: Boolean
     ): com.example.ui.components.OfflineAppJsBridge {
         val ackLoss = java.util.concurrent.atomic.AtomicBoolean(loseAckAfterCommit)
-        return com.example.ui.components.OfflineAppJsBridge(
+        return object : com.example.ui.components.OfflineAppJsBridge(
             projectId = pid,
             onListRecords = { table -> engine.queryTableRecordsJsonSync(table) },
             onAddRecord = { table, title, tag, status -> engine.insertAppRecordSync(table, title, tag, status) },
@@ -106,7 +106,12 @@ class ProcessDeathTest {
             onListPendingOps = { engine.listPendingOpsJson() },
             onFinalizePendingOp = { opId -> engine.finalizePendingOp(opId) },
             onOpOutcome = { opId -> engine.opOutcomeJson(opId) }
-        )
+        ) {
+            @android.webkit.JavascriptInterface
+            fun testCheckpointHit(checkpoint: String) {
+                com.example.data.local.MutationTestCheckpoints.hit(checkpoint)
+            }
+        }
     }
 
     @Test

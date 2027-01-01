@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Compare CI benchmark workflow artifacts with pre-registered Phase 4.2A thresholds."""
+from pathlib import Path
+import argparse
+import csv
+import json
+import math
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = json.loads((ROOT / "docs/phase42/performance/baseline-android.json").read_text())
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def fail(message: str) -> None:
+    print(f"workflow performance regression check failed: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def finite(value: str) -> bool:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number >= 0
+
+
+def rows(path: Path) -> list[dict]:
+    if not path.exists():
+        fail(f"missing benchmark artifact: {path}")
+    with path.open(newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def validate_common(row: dict, revision: str, environment: str, label: str, errors: list[str]) -> None:
+    if row.get("revision") != revision:
+        errors.append(f"{label} revision mismatch: {row.get('revision')!r} != {revision}")
+    if row.get("environment") != environment:
+        errors.append(f"{label} environment mismatch: {row.get('environment')!r} != {environment}")
+    if not row.get("device") or not row.get("abi") or row.get("abi") == "unknown":
+        errors.append(f"{label} missing device/ABI metadata")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("benchmark_csv", type=Path)
+    parser.add_argument("memory_csv", type=Path)
+    parser.add_argument("--expected-revision", required=True)
+    parser.add_argument("--environment", default="standard")
+    args = parser.parse_args()
+    if not HEX40.fullmatch(args.expected_revision):
+        fail("expected revision must be an exact lowercase 40-character commit SHA")
+
+    benchmark = rows(args.benchmark_csv)
+    memory = rows(args.memory_csv)
+    errors = []
+    measurements = {}
+
+    for expected in BASELINE["workflows"]:
+        scenario = expected["scenario"]
+        if scenario.startswith("streaming-export-"):
+            count = scenario.removeprefix("streaming-export-")
+            row = next((item for item in memory if item.get("scenario") == "streaming-export" and item.get("row_count") == count), None)
+            if row is None:
+                errors.append(f"missing memory workflow row {scenario}")
+                continue
+            validate_common(row, args.expected_revision, args.environment, scenario, errors)
+            measurements[scenario] = {
+                "backupBytes": row.get("backup_bytes"),
+                "durationMs": row.get("duration_ms"),
+                "peakManagedHeapIncreaseBytes": row.get("peak_managed_heap_increase_bytes"),
+                "peakRssIncreaseBytes": row.get("peak_rss_increase_bytes"),
+            }
+        else:
+            short = scenario.removeprefix("backup-restore-")
+            row = next((item for item in benchmark if item.get("scenario") == short), None)
+            if row is None:
+                errors.append(f"missing benchmark workflow row {scenario}")
+                continue
+            validate_common(row, args.expected_revision, args.environment, scenario, errors)
+            measurements[scenario] = {
+                "backupBytes": row.get("backup_bytes"),
+                "exportMs": row.get("export_ms"),
+                "restoreMs": row.get("restore_ms"),
+            }
+
+    for expected in BASELINE["workflows"]:
+        scenario = expected["scenario"]
+        measured = measurements.get(scenario)
+        if measured is None:
+            continue
+        for key, limit in expected["thresholds"].items():
+            metric = key.removesuffix("Max")
+            value = measured.get(metric)
+            if not finite(value):
+                errors.append(f"{scenario}.{metric} missing, malformed or nonfinite: {value!r}")
+            elif float(value) > limit:
+                errors.append(f"{scenario}.{metric}: {float(value)} > pre-registered threshold {limit}")
+
+    if errors:
+        for error in errors:
+            print(f"- {error}", file=sys.stderr)
+        return 1
+    print(f"workflow performance artifacts satisfy pre-registered thresholds at revision {args.expected_revision}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

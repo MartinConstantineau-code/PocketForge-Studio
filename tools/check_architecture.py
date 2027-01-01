@@ -8,7 +8,7 @@ import hashlib
 import re
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
 FAILURES: list[str] = []
 
 
@@ -99,6 +99,31 @@ if debug_hook.exists():
     if "while (true)" not in debug_text or "writeText" not in debug_text:
         fail("debug mutation hook no longer preserves the Phase 4.1 process-death harness")
 
+# Security and lifecycle foundation artifacts introduced in 4.2A must remain present.
+for required_foundation in [
+    "tools/s0_containment.py",
+    "apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidOperationRegistry.kt",
+]:
+    require(required_foundation)
+
+main_bridge = require("app/src/main/java/com/example/ui/components/OfflineAppRuntimeWebView.kt")
+if main_bridge.exists() and "testCheckpointHit" in main_bridge.read_text():
+    fail("production WebView bridge must not expose testCheckpointHit")
+
+pigeon_generated = ROOT / "apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidCapabilityApi.g.kt"
+if pigeon_generated.exists():
+    generated_text = pigeon_generated.read_text()
+    for required_method in ["completeOperation", "cleanupFinishedOperations", "expireStaleOperations"]:
+        if required_method not in generated_text:
+            fail(f"generated Pigeon bindings missing lifecycle method {required_method}")
+
+frb_api = ROOT / "apps/studio_flutter/lib/src/rust/api/core.dart"
+if frb_api.exists():
+    frb_text = frb_api.read_text()
+    for required_method in ["beginOperation", "operationLifecycleStatus", "cleanupFinishedOperations"]:
+        if required_method not in frb_text:
+            fail(f"generated FRB bindings missing lifecycle method {required_method}")
+
 # Lockfiles are mandatory for every introduced dependency ecosystem.
 for lockfile in [
     "core/pocketforge_core/Cargo.lock",
@@ -107,6 +132,7 @@ for lockfile in [
     "tools/devtools/package-lock.json",
     "app/gradle.lockfile",
     "settings-gradle.lockfile",
+    "apps/studio_flutter/android/app/gradle.lockfile",
 ]:
     require(lockfile)
 

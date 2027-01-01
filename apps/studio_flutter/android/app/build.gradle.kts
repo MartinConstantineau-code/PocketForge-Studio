@@ -1,3 +1,12 @@
+// Flutter engine artifacts are filtered per target ABI by the Flutter tool, which is
+// incompatible with locking every runtime configuration. Lock deterministic JVM unit-test
+// classpaths instead; Flutter/engine provenance is pinned by the Flutter SDK version.
+configurations.configureEach {
+    if (name.contains("unitTest", ignoreCase = true)) {
+        resolutionStrategy.activateDependencyLocking()
+    }
+}
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -46,4 +55,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

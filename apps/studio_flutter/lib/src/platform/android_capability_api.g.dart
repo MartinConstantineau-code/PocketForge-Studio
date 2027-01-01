@@ -10,9 +10,9 @@ import 'package:flutter/services.dart';
 import 'package:meta/meta.dart' show immutable, protected, visibleForTesting;
 
 Object? _extractReplyValueOrThrow(
-  List<Object?>? replyList,
-  String channelName, {
-  required bool isNullValid,
+    List<Object?>? replyList,
+    String channelName, {
+    required bool isNullValid,
 }) {
   if (replyList == null) {
     throw PlatformException(
@@ -46,9 +46,8 @@ bool _deepEquals(Object? a, Object? b) {
   }
   if (a is List && b is List) {
     return a.length == b.length &&
-        a.indexed.every(
-          ((int, dynamic) item) => _deepEquals(item.$2, b[item.$1]),
-        );
+        a.indexed
+            .every(((int, dynamic) item) => _deepEquals(item.$2, b[item.$1]));
   }
   if (a is Map && b is Map) {
     if (a.length != b.length) {
@@ -97,6 +96,16 @@ int _deepHash(Object? value) {
   return value.hashCode;
 }
 
+
+enum NativeOperationState {
+  missing,
+  running,
+  completed,
+  cancelled,
+  expired,
+  cancelledBeforeStart;
+}
+
 class PlatformCapability {
   PlatformCapability({
     required this.platform,
@@ -131,8 +140,7 @@ class PlatformCapability {
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static PlatformCapability decode(Object result) {
     result as List<Object?>;
@@ -155,12 +163,7 @@ class PlatformCapability {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(platform, other.platform) &&
-        _deepEquals(secureKeyStore, other.secureKeyStore) &&
-        _deepEquals(scopedFilesystem, other.scopedFilesystem) &&
-        _deepEquals(backgroundExecution, other.backgroundExecution) &&
-        _deepEquals(nativeCompilation, other.nativeCompilation) &&
-        _deepEquals(limitation, other.limitation);
+    return _deepEquals(platform, other.platform) && _deepEquals(secureKeyStore, other.secureKeyStore) && _deepEquals(scopedFilesystem, other.scopedFilesystem) && _deepEquals(backgroundExecution, other.backgroundExecution) && _deepEquals(nativeCompilation, other.nativeCompilation) && _deepEquals(limitation, other.limitation);
   }
 
   @override
@@ -176,30 +179,43 @@ class PlatformCapability {
 class OperationStatus {
   OperationStatus({
     required this.operationId,
+    required this.state,
     required this.active,
     required this.cancelled,
+    required this.retained,
   });
 
   String operationId;
+
+  NativeOperationState state;
 
   bool active;
 
   bool cancelled;
 
+  bool retained;
+
   List<Object?> _toList() {
-    return <Object?>[operationId, active, cancelled];
+    return <Object?>[
+      operationId,
+      state,
+      active,
+      cancelled,
+      retained,
+    ];
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static OperationStatus decode(Object result) {
     result as List<Object?>;
     return OperationStatus(
       operationId: result[0]! as String,
-      active: result[1]! as bool,
-      cancelled: result[2]! as bool,
+      state: result[1]! as NativeOperationState,
+      active: result[2]! as bool,
+      cancelled: result[3]! as bool,
+      retained: result[4]! as bool,
     );
   }
 
@@ -212,9 +228,7 @@ class OperationStatus {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(operationId, other.operationId) &&
-        _deepEquals(active, other.active) &&
-        _deepEquals(cancelled, other.cancelled);
+    return _deepEquals(operationId, other.operationId) && _deepEquals(state, other.state) && _deepEquals(active, other.active) && _deepEquals(cancelled, other.cancelled) && _deepEquals(retained, other.retained);
   }
 
   @override
@@ -223,9 +237,10 @@ class OperationStatus {
 
   @override
   String toString() {
-    return 'OperationStatus(operationId: $operationId, active: $active, cancelled: $cancelled)';
+    return 'OperationStatus(operationId: $operationId, state: $state, active: $active, cancelled: $cancelled, retained: $retained)';
   }
 }
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -234,11 +249,14 @@ class _PigeonCodec extends StandardMessageCodec {
     if (value is int) {
       buffer.putUint8(4);
       buffer.putInt64(value);
-    } else if (value is PlatformCapability) {
+    }    else if (value is NativeOperationState) {
       buffer.putUint8(129);
-      writeValue(buffer, value.encode());
-    } else if (value is OperationStatus) {
+      writeValue(buffer, value.index);
+    }    else if (value is PlatformCapability) {
       buffer.putUint8(130);
+      writeValue(buffer, value.encode());
+    }    else if (value is OperationStatus) {
+      buffer.putUint8(131);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -249,8 +267,11 @@ class _PigeonCodec extends StandardMessageCodec {
   Object? readValueOfType(int type, ReadBuffer buffer) {
     switch (type) {
       case 129:
-        return PlatformCapability.decode(readValue(buffer)!);
+        final value = readValue(buffer) as int?;
+        return value == null ? null : NativeOperationState.values[value];
       case 130:
+        return PlatformCapability.decode(readValue(buffer)!);
+      case 131:
         return OperationStatus.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -263,21 +284,20 @@ class AndroidCapabilityApi {
   /// available for dependency injection. If it is left null, the default
   /// BinaryMessenger will be used which routes to the host platform.
   AndroidCapabilityApi({
-    BinaryMessenger? binaryMessenger,
-    String messageChannelSuffix = '',
-  }) : pigeonVar_binaryMessenger = binaryMessenger,
-       pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty
-           ? '.$messageChannelSuffix'
-           : '';
+      BinaryMessenger? binaryMessenger, 
+      String messageChannelSuffix = '', 
+      })
+      : pigeonVar_binaryMessenger = binaryMessenger,
+        pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
 
   final BinaryMessenger? pigeonVar_binaryMessenger;
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
   final String pigeonVar_messageChannelSuffix;
 
+
   Future<PlatformCapability> getPlatformCapability() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.getPlatformCapability$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.getPlatformCapability$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -286,90 +306,142 @@ class AndroidCapabilityApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as PlatformCapability;
   }
 
+  /// Starts a unique bounded operation lifecycle. Duplicate retained or active IDs conflict.
   Future<String> beginCancellableOperation(String operationId) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.beginCancellableOperation$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.beginCancellableOperation$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[operationId],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as String;
   }
 
-  Future<bool> cancelOperation(String operationId) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.cancelOperation$pigeonVar_messageChannelSuffix';
+  /// Marks a running operation completed. Returns false when completion lost the lifecycle race.
+  Future<bool> completeOperation(String operationId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.completeOperation$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[operationId],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Cancels an operation. Unknown IDs become cancelled-before-start tombstones.
+  Future<bool> cancelOperation(String operationId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.cancelOperation$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
-      isNullValid: false,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
     );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as bool;
   }
 
   Future<OperationStatus> operationStatus(String operationId) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.operationStatus$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.operationStatus$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[operationId],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as OperationStatus;
+  }
+
+  /// Removes terminal operation records. Active operations are never removed by cleanup.
+  Future<int> cleanupFinishedOperations() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.cleanupFinishedOperations$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as int;
+  }
+
+  /// Expires running operations whose bounded lifetime elapsed and returns the count.
+  Future<int> expireStaleOperations() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.expireStaleOperations$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as int;
   }
 
   /// Throws a typed PlatformException when a capability is not supported.
   Future<void> requireCapability(String capability) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.requireCapability$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.studio_flutter.AndroidCapabilityApi.requireCapability$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[capability],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[capability]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 }

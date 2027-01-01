@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1368274755;
+  int get rustContentHash => -1551180925;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -89,16 +89,27 @@ abstract class RustLibApi extends BaseApi {
     required ResourceBudgetDto budget,
   });
 
+  OperationLifecycleSnapshot crateApiCoreBeginOperation({
+    required String operationId,
+  });
+
   bool crateApiCoreCancelOperation({required String operationId});
+
+  int crateApiCoreCleanupFinishedOperations();
 
   Future<OperationProbeResult> crateApiCoreCooperativeProbe({
     required String operationId,
     required int durationMs,
+    required int timeoutMs,
   });
 
   String crateApiCoreCoreVersion();
 
   Future<void> crateApiCoreInitApp();
+
+  OperationLifecycleSnapshot crateApiCoreOperationLifecycleStatus({
+    required String operationId,
+  });
 
   ProjectValidationResponse crateApiCoreValidateProjectSpec({
     required ProjectSpecRequest request,
@@ -149,7 +160,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  bool crateApiCoreCancelOperation({required String operationId}) {
+  OperationLifecycleSnapshot crateApiCoreBeginOperation({
+    required String operationId,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
@@ -158,8 +171,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
         },
         codec: SseCodec(
+          decodeSuccessData: sse_decode_operation_lifecycle_snapshot,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiCoreBeginOperationConstMeta,
+        argValues: [operationId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCoreBeginOperationConstMeta => const TaskConstMeta(
+    debugName: "begin_operation",
+    argNames: ["operationId"],
+  );
+
+  @override
+  bool crateApiCoreCancelOperation({required String operationId}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(operationId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+        },
+        codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: null,
+          decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiCoreCancelOperationConstMeta,
         argValues: [operationId],
@@ -175,9 +213,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  int crateApiCoreCleanupFinishedOperations() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiCoreCleanupFinishedOperationsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCoreCleanupFinishedOperationsConstMeta =>
+      const TaskConstMeta(
+        debugName: "cleanup_finished_operations",
+        argNames: [],
+      );
+
+  @override
   Future<OperationProbeResult> crateApiCoreCooperativeProbe({
     required String operationId,
     required int durationMs,
+    required int timeoutMs,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -185,10 +249,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(operationId, serializer);
           sse_encode_u_32(durationMs, serializer);
+          sse_encode_u_32(timeoutMs, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 5,
             port: port_,
           );
         },
@@ -197,7 +262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiCoreCooperativeProbeConstMeta,
-        argValues: [operationId, durationMs],
+        argValues: [operationId, durationMs, timeoutMs],
         apiImpl: this,
       ),
     );
@@ -206,7 +271,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiCoreCooperativeProbeConstMeta =>
       const TaskConstMeta(
         debugName: "cooperative_probe",
-        argNames: ["operationId", "durationMs"],
+        argNames: ["operationId", "durationMs", "timeoutMs"],
       );
 
   @override
@@ -215,7 +280,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -240,7 +305,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 7,
             port: port_,
           );
         },
@@ -259,6 +324,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "init_app", argNames: []);
 
   @override
+  OperationLifecycleSnapshot crateApiCoreOperationLifecycleStatus({
+    required String operationId,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(operationId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_operation_lifecycle_snapshot,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiCoreOperationLifecycleStatusConstMeta,
+        argValues: [operationId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCoreOperationLifecycleStatusConstMeta =>
+      const TaskConstMeta(
+        debugName: "operation_lifecycle_status",
+        argNames: ["operationId"],
+      );
+
+  @override
   ProjectValidationResponse crateApiCoreValidateProjectSpec({
     required ProjectSpecRequest request,
   }) {
@@ -267,7 +360,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_project_spec_request(request, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_project_validation_response,
@@ -368,6 +461,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return (raw as List<dynamic>)
         .map(dco_decode_validation_diagnostic_dto)
         .toList();
+  }
+
+  @protected
+  OperationLifecycleSnapshot dco_decode_operation_lifecycle_snapshot(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return OperationLifecycleSnapshot(
+      operationId: dco_decode_String(arr[0]),
+      state: dco_decode_operation_lifecycle_state_dto(arr[1]),
+      completedSteps: dco_decode_u_32(arr[2]),
+      retained: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
+  OperationLifecycleStateDto dco_decode_operation_lifecycle_state_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return OperationLifecycleStateDto.values[raw as int];
   }
 
   @protected
@@ -577,6 +694,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ans_.add(sse_decode_validation_diagnostic_dto(deserializer));
     }
     return ans_;
+  }
+
+  @protected
+  OperationLifecycleSnapshot sse_decode_operation_lifecycle_snapshot(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_operationId = sse_decode_String(deserializer);
+    var var_state = sse_decode_operation_lifecycle_state_dto(deserializer);
+    var var_completedSteps = sse_decode_u_32(deserializer);
+    var var_retained = sse_decode_bool(deserializer);
+    return OperationLifecycleSnapshot(
+      operationId: var_operationId,
+      state: var_state,
+      completedSteps: var_completedSteps,
+      retained: var_retained,
+    );
+  }
+
+  @protected
+  OperationLifecycleStateDto sse_decode_operation_lifecycle_state_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return OperationLifecycleStateDto.values[inner];
   }
 
   @protected
@@ -795,6 +938,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     for (final item in self) {
       sse_encode_validation_diagnostic_dto(item, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_operation_lifecycle_snapshot(
+    OperationLifecycleSnapshot self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.operationId, serializer);
+    sse_encode_operation_lifecycle_state_dto(self.state, serializer);
+    sse_encode_u_32(self.completedSteps, serializer);
+    sse_encode_bool(self.retained, serializer);
+  }
+
+  @protected
+  void sse_encode_operation_lifecycle_state_dto(
+    OperationLifecycleStateDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

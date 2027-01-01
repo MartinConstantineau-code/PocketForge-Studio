@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1368274755;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1551180925;
 
 // Section: executor
 
@@ -87,6 +87,36 @@ fn wire__crate__api__core__admit_workload_impl(
         },
     )
 }
+fn wire__crate__api__core__begin_operation_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "begin_operation",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_operation_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::api::core::BridgeError>((move || {
+                let output_ok = crate::api::core::begin_operation(api_operation_id)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__core__cancel_operation_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -110,8 +140,37 @@ fn wire__crate__api__core__cancel_operation_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_operation_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
+            transform_result_sse::<_, crate::api::core::BridgeError>((move || {
+                let output_ok = crate::api::core::cancel_operation(api_operation_id)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__core__cleanup_finished_operations_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cleanup_finished_operations",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
             transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::api::core::cancel_operation(api_operation_id))?;
+                let output_ok = Ok::<_, ()>(crate::api::core::cleanup_finished_operations())?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -141,13 +200,17 @@ fn wire__crate__api__core__cooperative_probe_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_operation_id = <String>::sse_decode(&mut deserializer);
             let api_duration_ms = <u32>::sse_decode(&mut deserializer);
+            let api_timeout_ms = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::core::BridgeError>(
                     (move || async move {
-                        let output_ok =
-                            crate::api::core::cooperative_probe(api_operation_id, api_duration_ms)
-                                .await?;
+                        let output_ok = crate::api::core::cooperative_probe(
+                            api_operation_id,
+                            api_duration_ms,
+                            api_timeout_ms,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -216,6 +279,36 @@ fn wire__crate__api__core__init_app_impl(
                     std::result::Result::Ok(output_ok)
                 })())
             }
+        },
+    )
+}
+fn wire__crate__api__core__operation_lifecycle_status_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "operation_lifecycle_status",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_operation_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, crate::api::core::BridgeError>((move || {
+                let output_ok = crate::api::core::operation_lifecycle_status(api_operation_id)?;
+                std::result::Result::Ok(output_ok)
+            })())
         },
     )
 }
@@ -304,7 +397,8 @@ impl SseDecode for crate::api::core::BridgeErrorCode {
             1 => crate::api::core::BridgeErrorCode::UnsupportedSchemaVersion,
             2 => crate::api::core::BridgeErrorCode::ResourceExhausted,
             3 => crate::api::core::BridgeErrorCode::Cancelled,
-            4 => crate::api::core::BridgeErrorCode::Conflict,
+            4 => crate::api::core::BridgeErrorCode::DeadlineExceeded,
+            5 => crate::api::core::BridgeErrorCode::Conflict,
             _ => unreachable!("Invalid variant for BridgeErrorCode: {}", inner),
         };
     }
@@ -340,6 +434,40 @@ impl SseDecode for Vec<crate::api::core::ValidationDiagnosticDto> {
             ));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for crate::api::core::OperationLifecycleSnapshot {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_operationId = <String>::sse_decode(deserializer);
+        let mut var_state =
+            <crate::api::core::OperationLifecycleStateDto>::sse_decode(deserializer);
+        let mut var_completedSteps = <u32>::sse_decode(deserializer);
+        let mut var_retained = <bool>::sse_decode(deserializer);
+        return crate::api::core::OperationLifecycleSnapshot {
+            operation_id: var_operationId,
+            state: var_state,
+            completed_steps: var_completedSteps,
+            retained: var_retained,
+        };
+    }
+}
+
+impl SseDecode for crate::api::core::OperationLifecycleStateDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::core::OperationLifecycleStateDto::Missing,
+            1 => crate::api::core::OperationLifecycleStateDto::Running,
+            2 => crate::api::core::OperationLifecycleStateDto::CancelRequested,
+            3 => crate::api::core::OperationLifecycleStateDto::Completed,
+            4 => crate::api::core::OperationLifecycleStateDto::Cancelled,
+            5 => crate::api::core::OperationLifecycleStateDto::TimedOut,
+            6 => crate::api::core::OperationLifecycleStateDto::CancelledBeforeStart,
+            _ => unreachable!("Invalid variant for OperationLifecycleStateDto: {}", inner),
+        };
     }
 }
 
@@ -485,8 +613,8 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        3 => wire__crate__api__core__cooperative_probe_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__core__init_app_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__core__cooperative_probe_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__core__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -500,9 +628,12 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         1 => wire__crate__api__core__admit_workload_impl(ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__core__cancel_operation_impl(ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__core__core_version_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__core__validate_project_spec_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__core__begin_operation_impl(ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__core__cancel_operation_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__core__cleanup_finished_operations_impl(ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__core__core_version_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__core__operation_lifecycle_status_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__core__validate_project_spec_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -558,7 +689,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::core::BridgeErrorCode {
             Self::UnsupportedSchemaVersion => 1.into_dart(),
             Self::ResourceExhausted => 2.into_dart(),
             Self::Cancelled => 3.into_dart(),
-            Self::Conflict => 4.into_dart(),
+            Self::DeadlineExceeded => 4.into_dart(),
+            Self::Conflict => 5.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -571,6 +703,55 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::core::BridgeErrorCode>
     for crate::api::core::BridgeErrorCode
 {
     fn into_into_dart(self) -> crate::api::core::BridgeErrorCode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::core::OperationLifecycleSnapshot {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.operation_id.into_into_dart().into_dart(),
+            self.state.into_into_dart().into_dart(),
+            self.completed_steps.into_into_dart().into_dart(),
+            self.retained.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::core::OperationLifecycleSnapshot
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::core::OperationLifecycleSnapshot>
+    for crate::api::core::OperationLifecycleSnapshot
+{
+    fn into_into_dart(self) -> crate::api::core::OperationLifecycleSnapshot {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::core::OperationLifecycleStateDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Missing => 0.into_dart(),
+            Self::Running => 1.into_dart(),
+            Self::CancelRequested => 2.into_dart(),
+            Self::Completed => 3.into_dart(),
+            Self::Cancelled => 4.into_dart(),
+            Self::TimedOut => 5.into_dart(),
+            Self::CancelledBeforeStart => 6.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::core::OperationLifecycleStateDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::core::OperationLifecycleStateDto>
+    for crate::api::core::OperationLifecycleStateDto
+{
+    fn into_into_dart(self) -> crate::api::core::OperationLifecycleStateDto {
         self
     }
 }
@@ -795,7 +976,8 @@ impl SseEncode for crate::api::core::BridgeErrorCode {
                 crate::api::core::BridgeErrorCode::UnsupportedSchemaVersion => 1,
                 crate::api::core::BridgeErrorCode::ResourceExhausted => 2,
                 crate::api::core::BridgeErrorCode::Cancelled => 3,
-                crate::api::core::BridgeErrorCode::Conflict => 4,
+                crate::api::core::BridgeErrorCode::DeadlineExceeded => 4,
+                crate::api::core::BridgeErrorCode::Conflict => 5,
                 _ => {
                     unimplemented!("");
                 }
@@ -829,6 +1011,37 @@ impl SseEncode for Vec<crate::api::core::ValidationDiagnosticDto> {
         for item in self {
             <crate::api::core::ValidationDiagnosticDto>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::api::core::OperationLifecycleSnapshot {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.operation_id, serializer);
+        <crate::api::core::OperationLifecycleStateDto>::sse_encode(self.state, serializer);
+        <u32>::sse_encode(self.completed_steps, serializer);
+        <bool>::sse_encode(self.retained, serializer);
+    }
+}
+
+impl SseEncode for crate::api::core::OperationLifecycleStateDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::core::OperationLifecycleStateDto::Missing => 0,
+                crate::api::core::OperationLifecycleStateDto::Running => 1,
+                crate::api::core::OperationLifecycleStateDto::CancelRequested => 2,
+                crate::api::core::OperationLifecycleStateDto::Completed => 3,
+                crate::api::core::OperationLifecycleStateDto::Cancelled => 4,
+                crate::api::core::OperationLifecycleStateDto::TimedOut => 5,
+                crate::api::core::OperationLifecycleStateDto::CancelledBeforeStart => 6,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

@@ -8,6 +8,7 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
+futures-timer = { version = "=3.0.4", features = ["wasm-bindgen"] }
 pocketforge_domain = { package = "pocketforge-core", path = "../../../core/pocketforge_core" }
 
 [lints.rust]

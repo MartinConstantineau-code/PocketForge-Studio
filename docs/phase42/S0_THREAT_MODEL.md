@@ -23,20 +23,25 @@
 | Property | 4.2A status | Required before capability expansion |
 |---|---|---|
 | External-network isolation test | implemented for Linux namespaces where supported | Android/Linux/Windows/Web platform-specific evidence |
-| Production test-hook exclusion | implemented as debug-only active hooks plus inert release shim | binary-level release verification and physical-device validation |
-| Project filesystem isolation | design only | enforced scoped filesystem and traversal tests |
-| Resource quotas | Rust admission contract only | enforced platform quotas and cancellation measurements |
+| Production test-hook exclusion | **runtime-verified in assembled release APK DEX**: production bridge method absent; instrumentation-only subclass preserved | physical-device validation and canonical bridge schema hardening |
+| Project filesystem isolation | **runtime-verified on Linux bubblewrap for disposable research workloads** | Android filesystem mediation and physical-device evidence |
+| Resource quotas | **partially runtime-verified**: S0 enforces CPU seconds, virtual memory and output-file size on Linux | platform parity, process-count enforcement and cancellation measurements |
 | WebView bridge schema validation | existing structured bridge preserved; no expansion | canonical schema validation and hostile-message tests |
 | Agent permission mediation | not implemented | expiring scoped grants, approval, revocation, cancellation, rollback |
 | Audit privacy | not implemented | metadata-only default, encrypted opt-in diagnostics, retention/redaction tests |
 
 ## Release-hook decision
 
-`MutationTestCheckpoints` is required by validated Phase 4.1 process-death tests. Removing it entirely would weaken those tests. In 4.2A the active implementation is moved to `app/src/debug`; `app/src/release` contains an inert API-compatible no-op. The production WebView method remains only as a compatibility surface, but release behavior performs no suspension and no filesystem write. `tools/check_architecture.py` fails if release behavior reappears. This is a verifiable exclusion of behavior, not yet a claim that the JavaScript method name is absent from release bytecode.
+`MutationTestCheckpoints` is required by validated Phase 4.1 process-death instrumentation, but it is not part of the production JavaScript bridge. The production `OfflineAppJsBridge` exposes no `testCheckpointHit` method. Instrumentation subclasses the production bridge inside the Android test source set and adds the checkpoint method only there. `tools/verify_release_js_interface.py` inspects the assembled release APK DEX bytecode and fails if the test-only method or required production methods are incorrect. The release `MutationTestCheckpoints` shim remains inert as an additional fail-safe.
+
+## S0 disposable containment decision
+
+`tools/s0_containment.py` is the smallest enforceable Linux research containment harness. It uses bubblewrap with all namespaces unshared, a fresh process namespace, no network namespace access, parent-death termination, a disposable writable workspace, read-only runtime mounts and `prlimit` CPU, virtual-memory and output-file limits. It verifies positive workspace behavior and negative filesystem, network, memory, CPU, termination and cleanup behavior. Results distinguish `verified`, `failed` and `skipped`; exit 77 means unsupported and is not represented as containment evidence.
 
 ## Residual risks
 
-1. Release artifacts still expose the inert JavaScript method name because removing it requires deeper bridge restructuring.
-2. Network isolation currently proves namespace behavior on Linux, not Android application behavior.
-3. S0 has no enforced filesystem/process sandbox yet.
-4. Reproducibility infrastructure does not yet prove every artifact bit-for-bit reproducible.
+1. S0 containment is Linux-specific and is not yet an Android application sandbox.
+2. Linux process-count limits are not enforced because a per-user RLIMIT_NPROC value low enough for containment breaks namespace creation on shared CI hosts; CPU, memory and file-size limits are enforced, but fork-bomb containment remains incomplete.
+3. Bubblewrap is a containment boundary only when user namespaces are available; unsupported environments must skip explicitly, never claim verification.
+4. Network isolation currently proves namespace behavior on Linux, not Android application behavior.
+5. Reproducibility infrastructure does not yet prove every artifact bit-for-bit reproducible.

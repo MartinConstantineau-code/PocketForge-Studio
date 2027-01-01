@@ -47,7 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
  * Sandboxed JavaScript bridge exposed as `window.ForgeLocal` inside generated offline apps.
  * Executes strictly on WebView's background bridge thread with parameterized local SQLite & RAG calls.
  */
-class OfflineAppJsBridge(
+open class OfflineAppJsBridge(
     val projectId: Long,
     private val onListRecords: (tableName: String) -> String,
     private val onListRecordsV2: (tableName: String) -> String = { _ -> "{\"ok\":false,\"error\":\"unavailable\"}" },
@@ -154,15 +154,6 @@ class OfflineAppJsBridge(
     @JavascriptInterface
     fun opOutcome(opId: String): String = onOpOutcome(opId)
 
-    /**
-     * Round-7 §10 controlled test synchronization boundary. Inactive during normal
-     * operation: a single reference comparison against a disarmed checkpoint. Only
-     * externally orchestrated process-termination tests arm the checkpoint mechanism.
-     */
-    @JavascriptInterface
-    fun testCheckpointHit(checkpoint: String) {
-        com.example.data.local.MutationTestCheckpoints.hit(checkpoint)
-    }
 }
 
 /**

@@ -14,15 +14,25 @@ S0 is the lowest-capability containment tier. It exists so future generated-code
 
 ## Current Phase 4.2A implementation
 
-This milestone establishes the documentation and executable network-isolation probe only:
+`tools/s0_containment.py` implements the first disposable execution harness on Linux. It uses bubblewrap with all namespaces unshared, a fresh process namespace, no network namespace access, parent-death termination, a disposable writable workspace, read-only runtime mounts and enforced CPU, virtual-memory and output-file limits. It produces `build/s0-containment.json` with explicit positive and negative evidence.
 
-```bash
-python3 tools/offline_network_isolation_test.py baseline
-tools/offline_network_isolation_test.sh
-```
+The harness verifies:
 
-The shell probe creates a real Linux network namespace where supported and proves that external TCP connectivity is absent inside it. Exit code `77` means the host cannot create namespaces and no offline result is claimed. It does not simulate isolation.
+- workspace writes succeed inside the disposable root;
+- host canary files, `/etc/passwd` and the real home directory are not visible;
+- writes to read-only system locations are denied;
+- outbound TCP connection attempts fail inside the namespace;
+- memory over-allocation is denied;
+- CPU-bound work is terminated by the configured limit;
+- a still-running workload is terminated when the harness timeout expires;
+- temporary workspaces are removed after execution.
 
-## Not yet implemented
+Result status is explicit: `verified`, `failed` or `skipped`. Exit code `77` means the host cannot support the mandatory containment mechanism and no containment result is claimed.
 
-S0 does not yet include filesystem mediation, syscall filtering, CPU/memory cgroup enforcement, generated-process lifecycle management, agent approval checkpoints or Android sandbox execution. Those remain prerequisites for expanded agent/generated-code capabilities in later milestones.
+## Known limitation
+
+Linux process-count limits are not enforced in this milestone because a per-user `RLIMIT_NPROC` low enough to contain fork bombs breaks namespace creation on shared CI hosts. CPU, memory and output-file limits are enforced, but fork-bomb containment remains incomplete and must not be claimed.
+
+## Deferred prerequisites
+
+S0 does not yet execute arbitrary generated applications, provide Android sandbox execution, mediate project files through a production capability service, enforce syscall filtering beyond bubblewrap namespace isolation or implement agent approval checkpoints. Those remain prerequisites for expanded agent/generated-code capabilities in later milestones.

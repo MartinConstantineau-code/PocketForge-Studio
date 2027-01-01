@@ -5,9 +5,25 @@
     "startup and post-launch memory are emulator measurements, not physical-device evidence",
     "debug APK size is a development baseline; signed release size requires a keystore and separate baseline",
     "single-run workflow measurements use the 10% registered metric threshold rather than a median-of-many claim",
-    "startup timing is host/emulator-state sensitive; comparisons require matched controlled emulator conditions, and artifact identity evidence must be reported alongside timing results"
+    "startup timing is host/emulator-state sensitive; comparisons require matched controlled emulator conditions, and artifact identity evidence must be reported alongside timing results",
+    "deviceClass alone is intentionally coarse; the registered emulator configuration is required environmental context for timing comparisons"
   ],
-  "schemaVersion": 1,
+  "measurementContract": {
+    "buildConfiguration": "debug",
+    "deviceClass": "android-emulator-api35-x86_64",
+    "emulatorConfiguration": {
+      "cpuCores": 4,
+      "densityDpi": 240,
+      "note": "configuration inferred from the genaitest emulator used for the accepted baseline; CI must match it because startup timing is environment-sensitive",
+      "ram": "512M",
+      "screen": "480x800",
+      "systemImage": "google_apis"
+    },
+    "measurementSchema": "pocketforge.android.performance/v1",
+    "requiredRepetitions": 5,
+    "schemaVersion": 2
+  },
+  "schemaVersion": 2,
   "source": {
     "benchmarkArtifact": "benchmark-results from exact-head CI",
     "ciRunId": "53070922167",

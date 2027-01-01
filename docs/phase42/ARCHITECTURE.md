@@ -5,7 +5,7 @@ flowchart LR
   subgraph Production[Production Android application - unchanged authority]
     Compose[Kotlin Compose UI]
     KPersist[Kotlin SQLCipher persistence\nbackup / restore / recovery]
-    WebView[Encapsulated generated-app WebView\nrelease test hooks inert]
+    WebView[Encapsulated generated-app WebView\ntest-only bridge method absent in release]
     Compose --> KPersist
     Compose --> WebView
   end
@@ -22,7 +22,7 @@ flowchart LR
 
   subgraph Tooling[Verification and development tooling]
     TS[TypeScript evidence validator]
-    Py[Python architecture / SBOM / reproducibility tools]
+    Py[Python architecture / SBOM / performance / S0 tools]
     CI[Exact-revision CI evidence]
     TS --> CI
     Py --> CI
@@ -34,15 +34,16 @@ flowchart LR
 ## What is real in 4.2A
 
 - The Rust core contains typed project validation, schema-version rejection, resource admission decisions and unit tests.
-- The Flutter shell performs real Rust calls on Linux and Android: typed validation, typed errors, scheduler decisions and cooperative cancellation.
-- The Android host implements typed Pigeon capabilities, cancellation state and explicit unsupported-capability errors.
+- The Flutter shell performs real Rust calls on Linux and Android: typed validation, typed errors, scheduler decisions, deterministic lifecycle management, cancellation, timeout and cleanup.
+- The Android host implements typed Pigeon capabilities, bounded operation completion/cancellation/expiration/cleanup and explicit unsupported-capability errors.
 - Linux and Android runtime integration tests pass against actual generated bindings.
-- A cross-origin-isolated web smoke test renders proof produced by the Rust/WASM validation path. Broader Web support, persistence, deployment behavior and full cancellation/error matrices remain unaccepted.
+- A cross-origin-isolated web smoke test renders proof produced by the Rust/WASM validation path. Broader Web support, persistence, deployment behavior and full lifecycle/error matrices remain unaccepted.
+- The production WebView JavaScript bridge no longer exposes the test-only checkpoint method; instrumentation adds that method only in Android test bytecode and the assembled release APK DEX is verified.
 
 ## What is not real in 4.2A
 
 - Rust does not own production persistence, backup, recovery or cryptography.
 - Flutter does not replace the Compose production application.
 - The Pigeon bridge is a foundation probe, not a full Android capability platform.
-- The Windows build is a compile target, not validated platform support.
-- S0 containment is an isolation/test foundation, not permission to run expanded agent capabilities.
+- Windows shell runtime smoke is only a narrow foundation probe, not validated platform support.
+- S0 containment verifies a narrow Linux disposable-workload boundary; it is not Android generated-app sandboxing and not permission to run expanded agent capabilities.
