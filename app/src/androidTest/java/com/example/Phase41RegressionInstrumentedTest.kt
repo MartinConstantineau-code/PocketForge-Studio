@@ -1630,7 +1630,7 @@ class Phase41EndToEndInstrumentedTest {
             java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
             // Plaintext WAL-mode database with committed records.
             val plain = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
-            plain.execSQL("PRAGMA journal_mode=WAL")
+            plain.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
             plain.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
             plain.execSQL("INSERT INTO tasks VALUES ('wal-row-1', 'committed record one')")
             plain.execSQL("INSERT INTO tasks VALUES ('wal-row-2', 'committed record two')")
@@ -1689,7 +1689,7 @@ class Phase41EndToEndInstrumentedTest {
             java.io.File(dbFile.parentFile, dbName + ".migration-inventory").delete()
             // WAL-mode plaintext database with committed content.
             val writer = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile.absolutePath, null)
-            writer.execSQL("PRAGMA journal_mode=WAL")
+            writer.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
             writer.execSQL("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
             writer.execSQL("INSERT INTO tasks VALUES ('busy-row', 'busy protected content')")
             // Genuine pre-existing recovery backup that must survive the halted migration.
