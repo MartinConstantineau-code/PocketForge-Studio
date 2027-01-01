@@ -56,6 +56,33 @@ class PortableBackupTest {
         assertEquals("user notes", parsed.entries[1].workspaceFileContent("notes.md"))
     }
 
+
+    @Test
+    fun `backup encryption remains compatible with independently generated PBKDF2 containers`() {
+        val m = manager()
+        // These fixtures were generated independently with hashlib.pbkdf2_hmac('sha256')
+        // and AES-GCM using the documented PFBK1 header, fixed salt bytes 0..15 and
+        // nonce bytes 0..11. They prove the KDF/password encoding did not change when
+        // the allocation-stable implementation replaced the platform provider path.
+        val cases = listOf(
+            Triple(
+                "ascii-pass",
+                "UEZCSzEQAAECAwQFBgcICQoLDA0ODwwAAQIDBAUGBwgJCgvtANSL4vLr+Dp0SuuQKoqFQBVPPEN+UjfsMF684YhZbkab6tE4PkZJIoqcpAyYn2bFbsuSd+Dp+uhVMLzR",
+                "ascii pbkdf2 backward compatibility plaintext"
+            ),
+            Triple(
+                "päss🔐",
+                "UEZCSzEQAAECAwQFBgcICQoLDA0ODwwAAQIDBAUGBwgJCgvjex+BTRlXwsIDMKpujjhXIolgIuOX6D6Zf/1Dk9oK9TkZlRqaKteD70NWl5pvtkR46Nsxl4OZzv8EbJnrejA=",
+                "unicode pbkdf2 backward compatibility plaintext"
+            )
+        )
+        cases.forEach { (passphrase, containerBase64, expectedPlaintext) ->
+            val container = java.util.Base64.getDecoder().decode(containerBase64)
+            val decrypted = m.decrypt(passphrase.toCharArray(), container)
+            assertEquals(expectedPlaintext, String(decrypted, Charsets.UTF_8))
+        }
+    }
+
     @Test
     fun `wrong passphrase fails loudly, never partial data`() {
         val m = manager()

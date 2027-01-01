@@ -46,7 +46,8 @@ This document maps the independent review findings to concrete implementation an
 - `tools/check_performance_regression.py` validates exact expected SHA, schema, device class, build configuration, required repetitions, metadata, finite numeric values, repetition-list length, APK digest and median/worst consistency before applying pre-registered thresholds.
 - `tools/check_workflow_performance_regression.py` validates downloaded standard-environment workflow artifacts against pre-registered backup/export/restore thresholds.
 - Negative-control tests prove stale revisions, malformed rows, missing rows, threshold regressions, nonfinite values and environment mismatches are rejected.
-- Backup memory evidence now uses one unmeasured initialization export followed by exactly five complete measured exports. Duration is measured without sampler overhead; managed heap is interpreted only after completed garbage collection; median and worst repetition values are validated. The deliberately buffering negative control detected approximately 18.7 MiB managed-live and 18.0 MiB RSS increases for 100,001 rows locally.
+- Backup memory evidence now uses one unmeasured initialization export followed by exactly five complete measured exports. Duration is measured without sampler overhead; managed heap is interpreted only after completed garbage collection; median and worst repetition values are validated. The deliberately buffering negative control detected approximately 18.7 MiB managed-live and 17.6 MiB RSS increases for 100,001 rows locally.
+- CI exposed a real fixed-cost memory regression in the platform PBKDF2 provider: repeated 120,000-iteration derivations caused multi-megabyte transient RSS even for tiny exports. The root cause was corrected by using Bouncy Castle's allocation-stable PKCS5S2 implementation for the same standard PBKDF2-HMAC-SHA256 construction. Before replacement, the platform-provider and Bouncy Castle derivations were runtime-compared successfully for ASCII and Unicode passphrases; permanent independently generated fixed-container tests now preserve that compatibility. Local small-export RSS medians fell from roughly 1.9 MiB to roughly 0.2 MiB while existing median thresholds were not loosened.
 - CI now measures startup performance in `flutter-android-smoke` and validates workflow artifacts in `encrypted-storage`.
 - The emulator CI configuration is aligned to the registered 480x800, 240 dpi, 512 MiB, 4-core measurement environment.
 
@@ -58,7 +59,7 @@ This document maps the independent review findings to concrete implementation an
 
 **Residual limitation**
 
-- Startup timing remains host/emulator-state sensitive; environment variance is documented and physical-device evidence remains deferred. RSS remains a corroborating noisy high-water signal because fixed PBKDF2/stream-pipeline initialization and allocator-page behavior can dominate very small exports even when managed/native live memory is bounded.
+- Startup timing remains host/emulator-state sensitive; environment variance is documented and physical-device evidence remains deferred. RSS remains a corroborating noisy high-water signal because allocator-page behavior and unrelated runtime noise can affect small measurements even when managed/native live memory is bounded.
 
 ## Finding 4 — release WebView security
 

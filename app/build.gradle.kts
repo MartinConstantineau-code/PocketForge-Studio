@@ -99,6 +99,7 @@ dependencies {
   implementation(libs.litertlm.android)
   implementation(libs.okhttp)
   implementation(libs.sqlcipher.android)
+  implementation(libs.bcprov)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

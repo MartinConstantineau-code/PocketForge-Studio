@@ -14,9 +14,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -101,9 +99,21 @@ class PortableBackupManager(private val context: Context) {
     private val random = SecureRandom()
 
     private fun deriveKey(passphrase: CharArray, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(passphrase, salt, 120_000, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        // Bouncy Castle's allocation-stable PKCS5S2 implementation avoids the
+        // transient-memory churn of the platform PBKDF2 provider while preserving
+        // standard PBKDF2-HMAC-SHA256 UTF-8 password compatibility.
+        val passwordBytes = org.bouncycastle.crypto.PBEParametersGenerator.PKCS5PasswordToUTF8Bytes(passphrase)
+        val generator = org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator(
+            org.bouncycastle.crypto.digests.SHA256Digest()
+        )
+        generator.init(passwordBytes, salt, 120_000)
+        val keyParameter = generator.generateDerivedParameters(256) as org.bouncycastle.crypto.params.KeyParameter
+        try {
+            return SecretKeySpec(keyParameter.key, "AES")
+        } finally {
+            java.util.Arrays.fill(passwordBytes, 0)
+            java.util.Arrays.fill(keyParameter.key, 0)
+        }
     }
 
     fun encrypt(passphrase: CharArray, plaintext: ByteArray): ByteArray {

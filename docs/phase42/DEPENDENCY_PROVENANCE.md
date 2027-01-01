@@ -11,7 +11,7 @@
 | Dart/Flutter | `apps/studio_flutter/pubspec.lock` | pub.dev and Flutter SDK packages | pub SHA-256 hashes where present |
 | Node development tooling | `tools/devtools/package-lock.json` | npm registry | npm integrity hashes |
 
-`tools/check_architecture.py` fails when a required lockfile is missing or a Go dependency appears without an explicit written justification. `tools/generate_sbom.py` emits a deterministic CycloneDX-shaped inventory with ecosystem, name, version, lockfile provenance and hashes where the lockfile format exposes them. The corrective pass expanded SBOM collection to the Flutter Android lockfile, so the JUnit test dependency and the Rust `futures-timer` nonblocking-delay dependency are inventoried rather than omitted.
+`tools/check_architecture.py` fails when a required lockfile is missing or a Go dependency appears without an explicit written justification. `tools/generate_sbom.py` emits a deterministic CycloneDX-shaped inventory with ecosystem, name, version, lockfile provenance and hashes where the lockfile format exposes them. The corrective pass expanded SBOM collection to the Flutter Android lockfile, so the JUnit test dependency and the Rust `futures-timer` nonblocking-delay dependency are inventoried rather than omitted. Production backup encryption uses `org.bouncycastle:bcprov-jdk18on:1.81` for its allocation-stable, vetted PKCS5S2 PBKDF2-HMAC-SHA256 implementation; the dependency is version-locked in `app/gradle.lockfile` and included in the SBOM. The broader Bouncy Castle provider is not registered globally and does not replace Android platform cryptography.
 
 
 ## CI toolchain pins

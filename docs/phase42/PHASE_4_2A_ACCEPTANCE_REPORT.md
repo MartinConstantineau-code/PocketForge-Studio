@@ -35,7 +35,7 @@ Local corrective-pass evidence before the final push:
 - Android operation-registry JVM tests: passed, including completion/cleanup, expiration, bounded retention, shutdown, malformed IDs, concurrent duplicate starts, repeated operations and registry recreation.
 - S0 containment: all eight positive/negative checks verified locally for workspace write, filesystem denial, network denial, memory limit, file-size limit, CPU limit, timeout termination and cleanup.
 - Architecture controls: positive check passed; negative controls rejected forbidden dependencies, production hook reintroduction, missing lifecycle bindings and missing containment artifacts.
-- Performance controls: strict startup/schema validator positive and negative tests passed; workflow regression comparator negative controls passed.
+- Performance controls: strict startup/schema validator positive and negative tests passed; workflow regression comparator negative controls passed, including missing repetitions, aggregate/repetition mismatch and worst-repetition regression rejection. Local instrumented evidence verified five-repetition streaming memory rows and a deliberately buffering control that the benchmark detected. Repeated CI evidence exposed platform-PBKDF2 transient-memory churn; the root cause was corrected with Bouncy Castle's allocation-stable standard PKCS5S2 implementation, with pre-replacement runtime key comparison plus independently generated ASCII/Unicode compatibility fixtures and no threshold loosening.
 - Release security: unsigned release APK assembled for explicit verification; DEX inspection passed with production bridge methods present and `testCheckpointHit` absent.
 - SBOM generation: passed with 656 locked components after adding the Flutter Android lockfile and new Rust dependency coverage.
 - TypeScript evidence tooling: compiled successfully and recognizes explicit `evidenceRevision` keys.
@@ -55,7 +55,7 @@ Cold-start emulator baseline measured before any production-affecting 4.2A chang
 | post-launch total PSS | 135,780 KiB | 149,358 KiB |
 | debug APK size | 80,798,806 B | 88,878,686 B |
 
-Backup/restore workflow baselines are machine-registered in `docs/phase42/performance/baseline-android.json` from exact-head CI run `53070922167` at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. Thresholds were preserved without weakening.
+Backup/restore workflow baselines are machine-registered in `docs/phase42/performance/baseline-android.json` from exact-head CI run `53070922167` at reviewed SHA `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. Existing median thresholds were preserved; streaming-memory evidence now requires five repetitions, median consistency and additional worst-repetition gates rather than relaxed limits.
 
 ## Explicit limitations
 
