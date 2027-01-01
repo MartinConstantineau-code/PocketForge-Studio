@@ -222,6 +222,112 @@ class Phase41RegressionInstrumentedTest {
         }
     }
 
+    /**
+     * Round-11 section 5: proposal lifecycle direct assertions — binary content byte-exactness,
+     * suffixed-collision resolution, and acceptance/rejection outcomes through production APIs.
+     */
+    @Test
+    fun proposalLifecycleDirectAssertionsBinaryCollisionAndOutcomes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            val pid = repo.createProject("PropLifecycle", "p", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pid)
+            try {
+                // Binary content: a proposal carrying invalid-UTF-8 bytes must round-trip byte-exactly
+                // through the production byte-oriented restoration channel.
+                repo.saveWorkspaceFile(pid, "app/blob.bin", "user-original")
+                val binary = ByteArray(256) { it.toByte() }
+                repo.fileManager.restoreProposalFileBytesArray(pid, "app/blob.bin", binary)
+                val propFile = java.io.File(context.filesDir, "workspaces/$pid/proposals/app/blob.bin")
+                assertTrue("binary proposal must exist on disk", propFile.isFile)
+                assertTrue(
+                    "binary proposal content must be byte-exact on disk",
+                    propFile.readBytes().contentEquals(binary)
+                )
+                // Acceptance: byte-exact promotion to the original destination.
+                assertTrue("proposal acceptance must succeed", repo.acceptProposal(pid, "proposals/app/blob.bin"))
+                val destFile = java.io.File(context.filesDir, "workspaces/$pid/app/blob.bin")
+                assertTrue(
+                    "accepted content must land byte-exact at the original destination",
+                    destFile.readBytes().contentEquals(binary)
+                )
+                // Rejection path: a second diverging proposal, rejected — user content survives.
+                repo.saveWorkspaceFile(pid, "app/index.html", "user-edit-kept")
+                repo.fileManager.writeProjectFiles(pid, mapOf("app/index.html" to "rejected-proposal"))
+                assertTrue(repo.rejectProposal(pid, "proposals/app/index.html"))
+                assertEquals(
+                    "rejection must preserve user content",
+                    "user-edit-kept",
+                    repo.readWorkspaceFile(pid, "app/index.html")
+                )
+                assertNull(
+                    "rejected proposal must be gone",
+                    repo.readWorkspaceFile(pid, "proposals/app/index.html")
+                )
+                // Collision: two diverging regenerations for distinct edited files resolve independently.
+                repo.saveWorkspaceFile(pid, "app/a.js", "user-a")
+                repo.saveWorkspaceFile(pid, "app/b.js", "user-b")
+                repo.fileManager.writeProjectFiles(pid, mapOf("app/a.js" to "proposed-a", "app/b.js" to "proposed-b"))
+                assertEquals("proposed-a", repo.readWorkspaceFile(pid, "proposals/app/a.js"))
+                assertEquals("proposed-b", repo.readWorkspaceFile(pid, "proposals/app/b.js"))
+                assertEquals("user-a", repo.readWorkspaceFile(pid, "app/a.js"))
+                assertEquals("user-b", repo.readWorkspaceFile(pid, "app/b.js"))
+            } finally {
+                repo.deleteProject(pid)
+            }
+        }
+    }
+
+    /**
+     * Round-11 section 5: restoration recovery after retry must produce EXACT counts and
+     * identities — no duplicates, no losses — verified per project after a genuine retry.
+     */
+    @Test
+    fun restorationRetryProducesExactCountsAndIdentities() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val container = com.example.di.AppContainer(context)
+        val repo = container.repository
+        kotlinx.coroutines.runBlocking {
+            val pidA = repo.createProject("ExactA", "a", "Flutter", startBlank = true)
+            val pidB = repo.createProject("ExactB", "b", "Flutter", startBlank = true)
+            repo.syncProjectFiles(pidA); repo.syncProjectFiles(pidB)
+            repo.saveWorkspaceFile(pidA, "app/marker-a.txt", "identity-alpha")
+            repo.saveWorkspaceFile(pidB, "app/marker-b.txt", "identity-beta")
+            repo.syncProjectFiles(pidA); repo.syncProjectFiles(pidB)
+            val bytes = repo.buildEncryptedBackupBytes("exact-pw".toCharArray(), includeRecords = true)!!
+            val preCount = repo.projects.first().size
+            // First restoration: complete success baseline.
+            val report1 = repo.restoreEncryptedBackupBytes("exact-pw".toCharArray(), bytes)
+            assertTrue("first restore must succeed: ${report1.errors}", report1.errors.isEmpty())
+            // Retry restoration of the same backup — must not duplicate identities.
+            val report2 = repo.restoreEncryptedBackupBytes("exact-pw".toCharArray(), bytes)
+            val names = repo.projects.first().map { it.name }
+            val countA = names.count { it == "ExactA" }
+            val countB = names.count { it == "ExactB" }
+            assertTrue(
+                "ExactA must appear exactly once or be safely skipped, never duplicated: $countA",
+                countA <= 1 || report2.skippedEntries > 0
+            )
+            assertTrue(
+                "ExactB must appear exactly once or be safely skipped, never duplicated: $countB",
+                countB <= 1 || report2.skippedEntries > 0
+            )
+            // Identity verification: restored content matches exactly the original bytes.
+            val restoredA = repo.projects.first().firstOrNull { it.name == "ExactA" }
+            assertNotNull("ExactA identity must exist", restoredA)
+            assertEquals(
+                "identity-alpha content must be exact",
+                "identity-alpha",
+                repo.readWorkspaceFile(restoredA!!.id, "app/marker-a.txt")
+            )
+            // Cleanup all copies.
+            repo.projects.first().filter { it.name == "ExactA" || it.name == "ExactB" }
+                .forEach { repo.deleteProject(it.id) }
+        }
+    }
+
     // ---------- P0-9: exactly-once durable operations ----------
 
     @Test

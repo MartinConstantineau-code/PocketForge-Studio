@@ -85,6 +85,16 @@ class LocalWorkspaceFileManager(private val context: Context) {
         }
     }
 
+    /** Byte-oriented counterpart of atomicWrite for binary content. */
+    private fun atomicWriteBytes(target: File, bytes: ByteArray) {
+        val tmp = File(target.parentFile, target.name + ".tmp-write")
+        tmp.outputStream().use { it.write(bytes) }
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+    }
+
     /**
      * One-time migration for workspaces written by versions that kept internal temp
      * files inside the editable tree. Orphaned ".forge-*.part" artifacts are relocated
@@ -651,7 +661,9 @@ class LocalWorkspaceFileManager(private val context: Context) {
                 val targetRel = intendedTargetFor(rel) { intents[it] }
                 val target = File(getProjectDir(projectId), targetRel)
                 if (target.isFile) archive(projectId, targetRel, target.readText())
-                atomicWrite(target, proposal.readText())
+                // Byte-exact promotion: proposals may carry binary content (images, assets)
+                // that text transcoding would corrupt — the byte channel is authoritative.
+                atomicWriteBytes(target, proposal.readBytes())
                 proposal.delete()
                 clearProposalIntent(projectId, rel)
                 writeManifest(projectId, System.currentTimeMillis())
