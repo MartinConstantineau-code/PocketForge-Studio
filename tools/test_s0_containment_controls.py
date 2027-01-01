@@ -36,16 +36,25 @@ def test_output_capture_bounded():
         "stdoutTotalBytes": 0,
         "stdoutOverflow": False,
     }
-    module.read_bounded(io.BytesIO(b"x" * (256 * 1024)), state, "stdout", module.OUTPUT_LIMIT_BYTES)
+    overflow_calls = []
+    module.read_bounded(
+        io.BytesIO(b"x" * (256 * 1024)),
+        state,
+        "stdout",
+        module.OUTPUT_LIMIT_BYTES,
+        on_overflow=lambda: overflow_calls.append(True),
+    )
     if not state["stdoutOverflow"] or state["stdoutTotalBytes"] != 256 * 1024:
         fail("overflow was not detected while counting total output")
+    if len(overflow_calls) != 1:
+        fail("output overflow termination callback was not invoked exactly once")
     if len(state["stdout"].encode()) > module.OUTPUT_LIMIT_BYTES:
         fail("captured stdout exceeded configured memory bound")
 
 
 def test_static_containment_contract():
     text = MODULE_PATH.read_text()
-    for required in ["--clearenv", "env=sandbox_environment()", "fixed reviewed synthetic workloads only"]:
+    for required in ["--clearenv", "env=sandbox_environment()", "fixed reviewed synthetic workloads only", "terminate_output_overrun"]:
         if required not in text:
             fail(f"missing containment contract marker {required}")
 

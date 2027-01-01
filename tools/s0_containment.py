@@ -49,7 +49,7 @@ def sandbox_environment() -> dict[str, str]:
     }
 
 
-def read_bounded(pipe, state: dict, key: str, limit: int) -> None:
+def read_bounded(pipe, state: dict, key: str, limit: int, on_overflow=None) -> None:
     tail = bytearray()
     while True:
         chunk = pipe.read(4096)
@@ -57,7 +57,10 @@ def read_bounded(pipe, state: dict, key: str, limit: int) -> None:
             break
         state[key + "TotalBytes"] += len(chunk)
         if state[key + "TotalBytes"] > limit:
-            state[key + "Overflow"] = True
+            if not state[key + "Overflow"]:
+                state[key + "Overflow"] = True
+                if on_overflow is not None:
+                    on_overflow()
             continue
         tail.extend(chunk)
         if len(tail) > limit:
@@ -136,9 +139,24 @@ def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
         "stdoutOverflow": False,
         "stderrOverflow": False,
     }
+    output_termination_lock = threading.Lock()
+    output_termination_requested = False
+
+    def terminate_output_overrun() -> None:
+        nonlocal output_termination_requested
+        with output_termination_lock:
+            if output_termination_requested:
+                return
+            output_termination_requested = True
+            state["outputTerminated"] = True
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     readers = [
-        threading.Thread(target=read_bounded, args=(process.stdout, state, "stdout", OUTPUT_LIMIT_BYTES), daemon=True),
-        threading.Thread(target=read_bounded, args=(process.stderr, state, "stderr", OUTPUT_LIMIT_BYTES), daemon=True),
+        threading.Thread(target=read_bounded, args=(process.stdout, state, "stdout", OUTPUT_LIMIT_BYTES, terminate_output_overrun), daemon=True),
+        threading.Thread(target=read_bounded, args=(process.stderr, state, "stderr", OUTPUT_LIMIT_BYTES, terminate_output_overrun), daemon=True),
     ]
     for reader in readers:
         reader.start()
@@ -161,6 +179,7 @@ def run_contained(workspace: Path, code: str, timeout: float = 5.0) -> dict:
         "stdoutTotalBytes": state["stdoutTotalBytes"],
         "stderrTotalBytes": state["stderrTotalBytes"],
         "outputOverflow": state["stdoutOverflow"] or state["stderrOverflow"],
+        "outputTerminated": bool(state.get("outputTerminated")),
         "timedOut": timed_out,
         "elapsedMs": int((time.monotonic() - started) * 1000),
     }
@@ -237,19 +256,21 @@ def main() -> int:
 
             output_probe = run_contained(
                 workspace,
-                "import sys; sys.stdout.write('x'*(256*1024)); sys.stdout.flush()",
+                "import sys\nwhile True:\n sys.stdout.write('x'*4096); sys.stdout.flush()",
                 timeout=3,
             )
             output_ok = (
                 output_probe["outputOverflow"]
+                and output_probe["outputTerminated"]
                 and output_probe["stdoutTotalBytes"] > OUTPUT_LIMIT_BYTES
+                and output_probe["returncode"] != 0
                 and len(output_probe["stdout"].encode()) <= 2000
             )
             results.append(
                 capability(
                     "output-capture-limit-negative",
                     "verified" if output_ok else "failed",
-                    f"capturedBytes={len(output_probe['stdout'].encode())} totalBytes={output_probe['stdoutTotalBytes']} overflow={output_probe['outputOverflow']} limit={OUTPUT_LIMIT_BYTES}",
+                    f"capturedBytes={len(output_probe['stdout'].encode())} totalBytes={output_probe['stdoutTotalBytes']} overflow={output_probe['outputOverflow']} terminated={output_probe['outputTerminated']} rc={output_probe['returncode']} limit={OUTPUT_LIMIT_BYTES}",
                 )
             )
 

@@ -113,6 +113,13 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(len(valid), 0)
         self.assertTrue(any("invalid numerical" in e for e in errors))
 
+
+    def test_positive_infinity_measurement_rejected(self):
+        bad = row("1k-records").replace(",597,", ",Infinity,", 1)
+        valid, errors = self.validate([bad])
+        self.assertEqual(len(valid), 0)
+        self.assertTrue(any("invalid numerical" in e for e in errors), errors)
+
     def test_comma_containing_quoted_metadata_preserved(self):
         r = row("1k-records", extra='"constrained, 1536MB ram"')
         valid, errors = self.validate([r])
@@ -204,6 +211,14 @@ def mem_row(scenario, rows, peak_increase, revision=REV):
     return out.getvalue().strip("\r\n")
 
 
+
+def replace_memory_field(raw, field, value):
+    parsed = next(csv.reader(io.StringIO(raw)))
+    parsed[C.EXPECTED_MEMORY_HEADER.split(",").index(field)] = value
+    out = io.StringIO()
+    csv.writer(out).writerow(parsed)
+    return out.getvalue().strip("\r\n")
+
 def complete_memory_rows():
     return [
         mem_row("streaming-export", "1001", 100000),
@@ -238,6 +253,19 @@ class TestMemoryValidation(unittest.TestCase):
         rows[0] = mem_row("streaming-export", "1001", 100000, revision="stale999")
         valid, errors = self.validate_memory(rows)
         self.assertTrue(any("revision mismatch" in e for e in errors), errors)
+
+
+    def test_memory_negative_infinity_retention_rejected(self):
+        rows = complete_memory_rows()
+        rows[0] = replace_memory_field(rows[0], "managed_heap_retained_bytes_run_3", "-Infinity")
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("invalid numerical" in e or "nonfinite" in e for e in errors), errors)
+
+    def test_memory_positive_infinity_measurement_rejected(self):
+        rows = complete_memory_rows()
+        rows[0] = replace_memory_field(rows[0], "duration_ms", "Infinity")
+        valid, errors = self.validate_memory(rows)
+        self.assertTrue(any("invalid numerical" in e or "nonfinite" in e for e in errors), errors)
 
     def test_memory_peak_below_baseline_rejected(self):
         bad = mem_row("streaming-export", "1001", 100000).split(",")

@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import re
+import math
 
 
 MARKER_ROW = "BENCHCSV|"
@@ -141,7 +142,7 @@ def validate_memory_repetitions(rec, errors):
             errors.append(f"missing or malformed {metric} repetition series in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
             continue
         allow_negative = metric.endswith("retained_bytes")
-        if any(not ((allow_negative or value >= 0) and value == value and value != float("inf")) for value in runs):
+        if any(not ((allow_negative or value >= 0) and math.isfinite(value)) for value in runs):
             errors.append(f"nonfinite or invalid-sign {metric} repetition in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
             continue
         expected_median = median(runs)
@@ -188,8 +189,8 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
         for nf in numeric_fields:
             try:
                 v = float(rec[nf])
-                if v != v:  # NaN
-                    raise ValueError("NaN")
+                if not math.isfinite(v):
+                    raise ValueError("nonfinite")
             except ValueError:
                 errors.append(f"invalid numerical memory field {nf} in {rec.get('scenario')!r}: {rec[nf]!r}")
                 bad = True
@@ -365,7 +366,8 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                          "restore_baseline_rss_bytes", "restore_peak_rss_bytes", "restore_rss_increase_bytes", "restore_ms",
                          "api", "heap_limit_mb"):
             try:
-                float(rec[numfield])
+                if not math.isfinite(float(rec[numfield])):
+                    raise ValueError("nonfinite")
             except ValueError:
                 errors.append(f"invalid numerical field {numfield} in {rec.get('scenario')!r}: {rec[numfield]!r}")
                 numeric_failed = True
@@ -376,7 +378,8 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                 v = rec.get(optfield, "")
                 if v != "unavailable":
                     try:
-                        float(v)
+                        if not math.isfinite(float(v)):
+                            raise ValueError("nonfinite")
                     except ValueError:
                         errors.append(f"invalid numerical field {optfield} in {rec.get('scenario')!r}: {v!r}")
                         numeric_failed = True
@@ -392,8 +395,7 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                 return float(rec[f])
             except (ValueError, KeyError):
                 return None
-        # NaN is numeric for float() but is not a measurement.
-        import math
+        # NaN and infinities are numeric for float() but are not measurements.
         nan_found = False
         for nf in ("export_baseline_heap_bytes", "export_ms"):
             v = numval(nf)

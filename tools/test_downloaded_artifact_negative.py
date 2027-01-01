@@ -174,6 +174,12 @@ def main():
         # and cross-checked rather than decorative.
         rows = [dict(r) for r in rows]
         rows[0]["peak_managed_heap_increase_bytes_run_3"] = "100"
+        rows[0]["managed_heap_retained_bytes_run_2"] = "-Infinity"
+        rewrite_memory(memory, rows)
+        expect(bench, memory, False, "negative-infinity signed retention repetition")
+
+        rows = [dict(r) for r in rows]
+        rows[0]["managed_heap_retained_bytes_run_2"] = "10"
         rewrite_memory(memory, rows)
         driver_path = root / "benchmark-driver-environment.json"
         original_driver = driver_path.read_text()

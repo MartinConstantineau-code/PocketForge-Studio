@@ -7,7 +7,7 @@ artifact is the same evidence the pipeline validated, never a substituted or
 corrupted copy.
 Usage: validate_downloaded_artifact.py <csv-path> [expected-revision] [memory-csv-path]
 """
-import sys, csv, json, os
+import sys, csv, json, os, math
 
 REQUIRED = ["1k-records", "10k-records", "100k-records", "100mb-workspace", "many-small-files",
             "ten-project-recovery", "binary-workspace-content", "legacy-import",
@@ -71,7 +71,6 @@ def median(values):
 
 def finite_number(value, allow_negative=False):
     try:
-        import math
         number = float(value)
     except (TypeError, ValueError):
         return False
@@ -220,7 +219,7 @@ def validate_memory_repetition_schema(rows, failures):
             try:
                 runs = [float(row[f"{metric}_run_{i}"]) for i in range(1, MEMORY_REPETITION_COUNT + 1)]
                 allow_negative = metric.endswith("retained_bytes")
-                if any(not ((allow_negative or value >= 0) and value == value and value != float("inf")) for value in runs):
+                if any(not ((allow_negative or value >= 0) and math.isfinite(value)) for value in runs):
                     raise ValueError("nonfinite or invalid-sign repetition")
                 if float(row[metric]) != median(runs):
                     failures.append(f"memory row {label} aggregate {metric} does not equal its repetition median")
