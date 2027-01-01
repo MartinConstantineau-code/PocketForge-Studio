@@ -31,6 +31,8 @@ flowchart LR
   RustCore -. no persistence migration in 4.2A .-> KPersist
 ```
 
+The ownership layout for future platform adapters, generated runtimes, toolchain plugins and harnesses is recorded in `MONOREPO_LAYOUT.md`, with documentation-only anchor directories and no speculative runtime frameworks.
+
 ## What is real in 4.2A
 
 - The Rust core contains typed project validation, schema-version rejection, resource admission decisions and unit tests.

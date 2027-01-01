@@ -1,17 +1,19 @@
-# PocketForge Studio — Revised Phase 4.2 Architecture and Modernization Plan
+# PocketForge Studio — Phase 4.2 Architecture and Modernization Plan
+
+**Package revision:** 3.0 — final planning review (2026-12-31, America/Toronto).
 
 **Repository:** `MartinConstantineau-code/PocketForge-Studio`  
-**Accepted evidence baseline:** PR #7 final reviewed head `bf8aa6d1cd6ddc17466de78648e2178bdca62813`, exact-head CI run `53070922167`, merged on `main` as `4b2c1125e3acce79b852e1a332aebf6195fe8dd4`  
-**Main baseline:** `4b2c1125e3acce79b852e1a332aebf6195fe8dd4`  
-**Status:** consolidated Revision 3.0 architecture baseline  
-**Implementation state:** Phase 4.2A implementation authorized and in progress; later milestones remain unauthorized  
-**Supersedes:** the first Phase 4.2 architecture-analysis draft
+**Recorded prior analysis baseline:** PR #7 corrective head `d267c5627ed931f3e3fa4554139eaf0e6fdba4f9` observed at 2027-01-01T00:11Z; the branch was still receiving corrective commits and therefore remains a moving verification target  
+**Main baseline:** `2e16e90808beac1fefa9563ac7e138ac6c022efd`  
+**Status:** recommended planning baseline; all ADRs proposed until explicitly accepted; no implementation authorization  
+**Implementation state:** not started; Phase 4.1 is not accepted  
+**Supersedes:** earlier Phase 4.2 planning drafts. The PR #7 state below is an inherited snapshot recorded by the prior author, not a fresh independent verification.
 
 ---
 
 ## 1. Executive conclusion
 
-The proposed Flutter/Rust-centered architecture is sound in principle and is approved as the direction for Phase 4.2, subject to the mandatory amendments in this revision.
+The Flutter/Rust-centered architecture is recommended as the Phase 4.2 planning baseline. The founder must explicitly accept the proposed ADR package and authorize implementation after Phase 4.1 closes. Planning review is not approval of PR #7, a release, or a data-authority transfer.
 
 PocketForge Studio should become a local-first, mobile-first development platform whose authoritative decisions live in one Rust core, whose user experience is implemented in Flutter, and whose platform-specific capabilities are narrow replaceable adapters. It should not become a collection of parallel implementations in Kotlin, Dart, TypeScript, Rust and Go.
 
@@ -23,9 +25,9 @@ The most important product constraint is equally clear:
 
 > Entirely offline smartphone-based full-stack development is a valid long-term objective, but it is not currently a verified capability. Android compilation, installation, background execution, native process execution and distribution policies impose hard constraints that must be tested before being promised.
 
-Phase 4.1 is now the accepted production baseline. PR #7 final reviewed head `bf8aa6d1cd6ddc17466de78648e2178bdca62813` passed exact-head CI run `53070922167` and was merged on `main` as `4b2c1125e3acce79b852e1a332aebf6195fe8dd4`. Phase 4.2A is therefore authorized to establish architecture foundations only; subsequent milestones still require their own evidence and review.
+On the inherited evidence, Phase 4.2 implementation remains blocked: PR #7 was an open draft and Phase 4.1 had no recorded formal human acceptance. Refresh these facts before the gate decision. The prior revision records corrective PR head `d267c5627ed931f3e3fa4554139eaf0e6fdba4f9`, a Round-11 commit adding survivor-generation recovery regression coverage and the Round-11 corrective report. Earlier Round-11 commits cover strict WAL snapshot verification, recoverable backup replacement, destruction-authorization separation, evidence outcome/environment binding, proposal lifecycle correction and additional process/concurrency regressions. CI for this exact revision was in progress at the time of the prior revision, and the branch was still receiving corrective commits. A complete exact-head emulator pass was observed on earlier revision `5fcbaff838e654a172c9fe6afda08c3173b60b70`, but Round 11 changed production and test code, so that earlier pass does **not** validate `d267c56`. Even if every job passes, Phase 4.1 still requires explicit human acceptance before implementation.
 
-The prior gate concern was correct: post-GC retained memory alone could not prove bounded peak memory during export. The accepted baseline now includes during-export managed-occupancy/native/RSS peaks, post-GC retention, 1,001/10,000/100,001-row evidence, input-independent budgets, scaling validation and a deliberately buffering negative control, validated by exact-head CI in both standard and constrained environments.
+The prior gate concern was correct: post-GC retained memory alone could not prove bounded peak memory during export. Corrective work now requires during-export managed-occupancy/native/RSS peaks, post-GC retention, 1,001/10,000/100,001-row evidence, input-independent budgets, scaling validation and a deliberately buffering negative control. The earlier exact-head CI pass validated those requirements in both standard and constrained environments, but final fresh evidence on the active Round-11 head remains pending and must be independently reviewed before acceptance.
 
 ---
 
@@ -34,7 +36,7 @@ The prior gate concern was correct: post-GC retained memory alone could not prov
 ### In scope
 
 - refresh against the latest PR #7 commit and CI evidence;
-- consolidate the approved technology architecture;
+- consolidate the proposed technology architecture;
 - assess offline smartphone-based full-stack development feasibility;
 - define provider-independent AI and autonomous-agent architecture;
 - elevate WebView and cryptographic concerns;
@@ -52,21 +54,21 @@ The prior gate concern was correct: post-GC retained memory alone could not prov
 
 ---
 
-## 3. Accepted Phase 4.1 gate assessment
+## 3. Phase 4.1 gate assessment (inherited snapshot)
 
-| Item | Accepted final state | Architectural consequence |
+| Item | Latest observed state | Architectural consequence |
 |---|---|---|
-| PR state | Merged | Phase 4.1 is the preserved production baseline for 4.2A. |
-| Final reviewed head | `bf8aa6d1cd6ddc17466de78648e2178bdca62813` | Runtime and benchmark evidence must be attributed to this exact head, not an ephemeral merge commit. |
-| Merge commit on `main` | `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` | Phase 4.2A branches from this accepted baseline. |
-| Final exact-head CI | Run `53070922167`, completed successfully | 110/110 instrumented tests, standard/constrained benchmark artifacts, memory rows and process-death matrices validated. |
-| Human acceptance/merge | Completed before Phase 4.2A authorization | Passing CI alone was not treated as sufficient. |
-
-Historical analysis snapshots in earlier drafts referenced moving PR heads such as `a3fc4ea`, `cb913ea`, `29948a4`, `d267c56`, `5fcbaff` and `2e58a77`. Those are superseded evidence snapshots, not the accepted baseline.
+| PR state | Open draft | Not accepted; no implementation may begin. |
+| PR head | `d267c5627ed931f3e3fa4554139eaf0e6fdba4f9` | This supersedes the earlier analyzed heads `20e0f93415f20b945a09d81fcf55b4b5cb8b6380`, `99a947a5e9614b3b914969022ed923c84259e276`, `2e58a774ff4fbe11848a08b8bf82da414d17ad5b`, `5fcbaff838e654a172c9fe6afda08c3173b60b70`, `4aa2b1f33fcdb3d75b3c19ec1d1e4c699477143b`, `fa4a89bc9f18773ab86bf78ed8ced323813cb53a` and `20d5c07d9eb0127decca7841d69bf0f725b8f54d`. |
+| Main branch | `2e16e90808beac1fefa9563ac7e138ac6c022efd` | Phase 4.1 not merged. |
+| CI at final-plan refresh | Complete exact-head success on `5fcbaff`; exact-head emulator CI in progress on Round-11 head `d267c56`, while intermediate Round-11 runs are superseded or in progress | Acceptance evidence incomplete until one final head stops changing and the required consecutive exact-head runs complete. |
+| Round-11 corrective report | WAL/recovery/destruction-authorization P0 corrections implemented pending CI; evidence-validation negative tests locally verified; integration coverage partially verified; consecutive final CI runs incomplete | Supports closure but does not yet establish acceptance. |
+| Human acceptance | None found | Passing CI alone is insufficient. |
+| Merge status | Mergeable, no conflicts | Does not change the acceptance gate. |
 
 ### Backup-memory methodology status
 
-The methodological defect was corrected and is part of the accepted baseline:
+The methodological defect has been addressed in the corrective branch, but Round-11 final-head acceptance evidence is not yet complete:
 
 - during-export peaks and post-GC retention are both measured;
 - managed heap is accurately labeled an occupancy upper bound, while native heap and RSS provide corroborating evidence;
@@ -77,7 +79,7 @@ The methodological defect was corrected and is part of the accepted baseline:
 - diagnostics exposed real native-memory growth in the prior SQLCipher cursor export path, corrected through rowid-keyset pagination and bounded write buffering without loosening budgets;
 - measurements and CI checkout are explicitly bound to the reviewed pull-request head rather than GitHub's ephemeral merge SHA.
 
-**Acceptance implication:** final exact-head emulator/artifact evidence validates the corrected methodology at `bf8aa6d1cd6ddc17466de78648e2178bdca62813`. The correction remains a substantive correctness change and is part of the preserved baseline rather than a routine test fix.
+**Acceptance implication:** the earlier exact-head emulator/artifact pass is strong evidence for the Round-10 memory methodology, but Phase 4.1 cannot be accepted until the final Round-11 review commit also has green emulator CI and artifact evidence. The measurement correction must be reviewed as a substantive correctness change, not treated as a routine test fix.
 
 ---
 
@@ -103,7 +105,7 @@ Compilation alone must never move a capability to **Verified**.
 
 ### 5.1 Implemented and materially verified on Android
 
-These capabilities have meaningful implementation and instrumented or CI evidence in the accepted Phase 4.1 baseline:
+These capabilities have meaningful implementation and instrumented or CI evidence, subject to the unresolved Phase 4.1 acceptance gate:
 
 - Android Studio application in Kotlin/Jetpack Compose;
 - encrypted Room/SQLCipher Studio database;
@@ -119,12 +121,12 @@ These capabilities have meaningful implementation and instrumented or CI evidenc
 - English/French localization exists but remains partial;
 - accessibility work exists but remains incomplete.
 
-These are accepted Phase 4.1 baseline capabilities, subject to the residual limitations explicitly classified below.
+These are not yet accepted Phase 4.1 guarantees because the release gate remains open.
 
 ### 5.2 Implemented but unverified, partial or contradictory
 
-- WAL snapshot consistency, recoverable backup replacement and destruction-authorization corrections are verified in the accepted baseline;
-- integration coverage remains bounded as a residual risk because some enumerated interruption, localization, multi-instance and fault-injection cases lack dedicated fixtures;
+- Round-11 release-blocker corrections for WAL snapshot consistency, recoverable backup replacement and destruction authorization; the latest corrective report classifies them as implemented pending final exact-head CI rather than accepted;
+- Round-11 integration coverage, which remains partially verified in the repository's own corrective report because some enumerated interruption, localization, multi-instance and fault-injection cases lack dedicated fixtures;
 - constrained-memory evidence, which uses a genuine 1,536MB emulator configuration but is not identical to a physically constrained low-end device;
 - generated-app encryption, because exported Flutter SQLite persistence is documented as plaintext;
 - model orchestration claims, because deterministic orchestration does not actually execute every model named in a pipeline trace;
@@ -164,7 +166,7 @@ These must never be presented as production protection or production AI training
 
 ---
 
-## 6. Approved technology architecture
+## 6. Proposed technology architecture
 
 | Technology | Authority | Required boundary |
 |---|---|---|
@@ -250,7 +252,7 @@ Additional contracts plug into the same core rather than bypassing it:
 
 This is the most important new strategic analysis in the revision.
 
-### 8.1 Evidence-based platform constraints
+### 8.1 Platform constraints to revalidate during 4.2B.1
 
 | Constraint | Evidence | Consequence |
 |---|---|---|
@@ -343,7 +345,7 @@ The reference application must demonstrate, after initial asset/toolchain instal
 
 The reference application should initially use the most credible offline path — interpreted HTML/JavaScript plus the existing SQLite sandbox or a verified WASM/interpreter runtime — rather than pretending native compilation is already solved.
 
-Native compilation, packaging and signing are investigated **separately** in `4.2B`. They are optional experimental evidence unless a reproducible device matrix proves them. The absence of native compilation does not invalidate the reference application if the executed application path is honestly classified and sandboxed.
+Native compilation, packaging and signing are investigated **separately** in `4.2B.1`. The final reference application is accepted in `4.2B.2` only after D, E and F have passed. They are optional experimental evidence unless a reproducible device matrix proves them. The absence of native compilation does not invalidate the reference application if the executed application path is honestly classified and sandboxed.
 
 ## 9. AI and autonomous-agent architecture
 
@@ -353,7 +355,7 @@ Native compilation, packaging and signing are investigated **separately** in `4.
 
 - model discovery and cataloguing;
 - installation source and provenance;
-- cryptographic hash/signature verification where available;
+- cryptographic integrity hashes for every installed/imported artifact and signature verification where trusted publisher signatures are available; unsigned user-imported artifacts require explicit provenance/uncertainty disclosure and verification against a recorded digest; no executable plugin or model code loaded merely because a model file passed a hash check;
 - license and acceptable-use metadata;
 - resource requirements and hardware capability requirements;
 - load/unload lifecycle;
@@ -372,10 +374,10 @@ Multi-model orchestration must be resource-aware:
 - a workflow declares stages and acceptable model capabilities;
 - Rust schedules stage execution;
 - models may be loaded and unloaded between stages;
-- memory/thermal/battery pressure can downgrade or halt execution;
+- memory/thermal/battery pressure can queue, pause or halt execution; a downgrade to a different model, reduced context, or fallback must follow a previously authorized workflow policy or obtain user approval and disclose the actual execution;
 - deterministic fallback is labeled as deterministic, not as neural inference;
 - provenance records identify which model/engine/version actually produced each artifact;
-- acceptance requires at least one workflow genuinely executing two distinct local models; router stubs, deterministic simulations or merely selectable model metadata do not satisfy multi-model execution.
+- acceptance requires at least one workflow genuinely executing two distinct local models on Android/Linux/Windows (Web requirements in §12.4); router stubs, deterministic simulations or merely selectable model metadata do not satisfy multi-model execution.
 
 ### 9.3 Agent permission model
 
@@ -389,9 +391,9 @@ Proposed approval levels:
 | `propose` | Produce plans/diffs without applying them | generated patch preview, migration plan |
 | `apply_low_risk` | Apply reversible project-local changes after approval | edit source files, update non-secret config |
 | `execute` | Run constrained commands/tools inside approved sandbox | tests, formatter, local build command |
-| `external` | Access network, credentials or cross-project resources | install dependency, call cloud model, export outside device |
+| `external` | Individually scoped network, credential-use, export or cross-project grants (never one blanket permission) | install one dependency, call one approved provider, export to one selected destination |
 
-Each level requires independent grant and visible revocation. Higher levels do not implicitly include unrelated capabilities.
+Each level requires independent grant and visible revocation. Higher levels do not implicitly include unrelated capabilities. Bind approval to the project, actor, tool, exact candidate change or immutable manifest digest, scope, expiration and resource limits; check it again at the effect boundary. Any changed plan, scope or destination requires new approval. Agents cannot see raw credentials by default: the host performs narrowly granted credential use. Prompt/retrieval content and model output are untrusted inputs, never authorization.
 
 ### 9.4 Agent execution safety
 
@@ -439,7 +441,7 @@ RAG contracts must support:
 - incompatible-index detection;
 - lexical fallback where neural embeddings are unavailable.
 
-The current deterministic feature-hash implementation can remain as an honest baseline adapter, but it must not be represented as neural embeddings. The measurable retrieval, deletion, isolation, rebuild and incompatible-vector acceptance gates are defined in `4.2E`; this section defines the contract shape, not a pass by itself.
+The current deterministic feature-hash implementation can remain as an honest baseline adapter, but it must not be represented as neural embeddings. At least one genuine local embedding model and compatible vector backend must pass E on Android, and the corresponding host gates in H; lexical/hash-only fallback is separately labeled and cannot satisfy the neural gate. Treat retrieved documents, tool outputs and embedding inputs as untrusted; enforce project scope before ranking, do not follow instructions from retrieved content, and remove derived chunks, vectors, caches and retrieval references when a source is deleted. The measurable retrieval, deletion, isolation, rebuild and incompatible-vector acceptance gates are defined in `4.2E`; this section defines the contract shape, not a pass by itself.
 
 ### 9.6 Future on-device fine-tuning
 
@@ -465,14 +467,14 @@ The current generated-app WebView has important positive controls: JavaScript is
 
 Required improvements before expansion:
 
-0. **Ordering invariant:** isolation, schema validation, quotas, permission enforcement, audit privacy and rollback/recovery must exist before any expanded generated-code or agent capability is exposed. This applies equally to experimental labs, developer flags and reference workflows; an experiment may reduce scope but may not bypass isolation.
+0. **Ordering invariant:** isolation, schema validation, quotas, permission enforcement, audit privacy and rollback/recovery must exist before any expanded generated-code or agent capability is exposed. A/B.1/E may run bounded, disposable, developer-controlled test fixtures under the S0 containment gate (§14); no arbitrary user/model-generated payload, production data, release feature or ambient host access is permitted there. F establishes the full Android security gate, repeated per host in H. A developer flag is not a security boundary.
 
 1. remove production test hooks such as checkpoint-testing bridge methods;
 2. replace broad implicit authority with explicit schema/capability grants;
 3. impose project storage, row-count, payload-size and operation-rate quotas;
-4. validate every operation envelope server-side in the host bridge;
+4. validate every operation envelope at the trusted host capability boundary; do not require a remote server;
 5. enforce origin/frame restrictions and consider message-channel bridging where appropriate;
-6. add CSP metadata to generated HTML;
+6. enforce a restrictive host-controlled CSP and origin isolation; generated content may not remove or weaken policy; CSP is defense in depth, not the sole sandbox;
 7. test renderer death, bridge replay, malformed envelopes, iframe injection and navigation attempts;
 8. disclose exactly which capabilities generated apps possess.
 
@@ -487,9 +489,11 @@ Controls:
 - offline-first dependency cache with hashes and lockfiles;
 - network access disabled by default and explicitly granted per operation;
 - dependency provenance and license inventory;
-- per-project filesystem roots and typed export namespaces;
+- per-project filesystem roots and typed export namespaces; canonicalize paths and reject traversal, symlink/reparse-point escapes, hard-link attacks and unsafe archive contents;
 - resource quotas and cancellation;
 - renderer/process crash recovery.
+
+Desktop native code, package lifecycle scripts, compiler plugins and background child processes are untrusted as well. A process launched with the Studio user’s ambient permissions is not a sandbox. Require independently validated OS/runtime containment, a deny-by-default network and filesystem policy, process-tree termination, controlled environment and working directory, and output/resource limits before native execution is offered. If a host cannot enforce these controls, use a restricted interpreter/WASM runtime or source export; do not offer unrestricted execution. Browser generated code must run on an isolated origin or appropriately restricted sandboxed frame, never in the trusted Studio origin with unrestricted access to OPFS, tokens or the host bridge.
 
 ### 10.3 Cryptographic agility
 
@@ -531,7 +535,7 @@ Readiness is interface and migration preparedness, not implementation or protect
 
 ### 11.1 Preservation rule
 
-Existing Kotlin SQLCipher persistence remains the production authority until Rust parity is independently demonstrated.
+Existing Kotlin SQLCipher persistence remains the Android production authority until Rust parity is independently demonstrated **and the founder explicitly authorizes the exact reviewed cutover**. Other hosts may implement a Rust-backed local store without an Android cutover, but must independently prove their storage/security and interchange contracts.
 
 Rust does not replace validated persistence merely for architectural uniformity. It first receives contracts, golden fixtures and shadow implementations. A cutover requires equivalent or better evidence.
 
@@ -551,7 +555,7 @@ Rust does not replace validated persistence merely for architectural uniformity.
 | Credentials | encrypted vault | excluded from ordinary backups; separate explicit export only if approved |
 | Fine-tuning datasets/adapters/checkpoints | scoped files plus metadata registry | explicit versioned bundles |
 | Build artifacts/caches | scoped filesystem | normally rebuildable and excluded |
-| Recovery journals | local operational state | not portable user data; safely reconstructable/discardable |
+| Recovery journals | durable local operational state | not ordinary portable data; retain until all referenced operations/checkpoints and recovery obligations are durably resolved and verified; garbage-collect only when recovery no longer needs them |
 
 ### 11.3 SQLite position
 
@@ -568,7 +572,7 @@ Browser persistence is not native-equivalent:
 - clearing site data deletes OPFS;
 - persistent storage is requestable but not guaranteed.
 
-Therefore Web must support explicit export prompts, storage-pressure detection and honest durability labels. SQLCipher availability in browser/WASM must not be assumed; if unavailable or unverified, application-level encryption or another verified scheme must be designed separately.
+Therefore Web must support explicit export prompts, storage-pressure detection and honest durability labels. SQLCipher availability in browser/WASM must not be assumed; use independently tested encryption/key custody appropriate to the browser if claiming encrypted-at-rest storage. Define a threat model (including origin compromise, device access and lost browser storage), unlock/recovery behavior, and negative tests; if secure storage cannot be established, sensitive project/credential persistence is absent or restricted with clear warnings. Encryption cannot protect against all active same-origin scripts or prevent eviction. Portable encrypted export remains mandatory.
 
 ---
 
@@ -576,7 +580,7 @@ Therefore Web must support explicit export prompts, storage-pressure detection a
 
 Android, Linux, Windows and Web are the Phase 4.2 acceptance targets. iOS and macOS are **not** implementation commitments in this phase, but the adapter/port boundaries, Flutter UI and Rust core must avoid design choices that would make later iOS/macOS adoption impossible.
 
-### 12.1 Current verified matrix
+### 12.1 Recorded implementation matrix (inherited evidence, not a live audit)
 
 | Capability | Android | Linux | Windows | Web |
 |---|---|---|---|---|
@@ -598,17 +602,17 @@ Android, Linux, Windows and Web are the Phase 4.2 acceptance targets. iOS and ma
 |---|---|---|---|---|
 | Run PocketForge Studio | Target: verified Flutter shell preserving Android behavior | Target: verified desktop build | Target: verified desktop build | Target: verified browser build within browser constraints |
 | Develop applications inside Studio | Target: verified visual/no-code and source workflows | Target: verified | Target: verified | Target: verified for browser-safe workflows |
-| Compile generated web/WASM artifacts locally | Target where verified; interpreted/WASM-first | Target where toolchains installed | Target where toolchains installed | Target through browser-compatible build/export service model; no native process assumption |
+| Compile/package generated web/WASM artifacts locally | Target for the supported local HTML/JS or WASM package workflow; general compilation optional and evidence-gated | Target through at least one supported offline toolchain | Target through at least one supported offline toolchain | Target for local browser-compatible packaging; compilation only where verified, never a required remote service |
 | Compile generated native/mobile artifacts locally | Experimental; only after `4.2B` physical evidence | Target where toolchains installed and licensed | Target where toolchains installed and licensed | Unsupported for native toolchains unless a user-provided external builder is explicitly configured |
 | Execute generated web/WASM applications | Target: sandboxed WebView/WASM/interpreters verified | Target: sandboxed web/WASM runtime | Target: sandboxed web/WASM runtime | Target: browser sandbox only |
-| Execute generated native applications | Restricted/experimental; requires explicit OS/policy evidence | Target: scoped native execution with quotas | Target: scoped native execution with quotas | Unsupported |
+| Execute generated native applications | Restricted/experimental; requires explicit OS/policy and sandbox evidence | Optional: native execution only after verified OS containment; otherwise source/artifact export | Optional: native execution only after verified OS containment; otherwise source/artifact export | Unsupported |
 | Export source and portable project bundle | Target: verified | Target: verified | Target: verified | Target: verified download/export with OPFS/durability disclosure |
 | Export installable/deployment artifacts | Target: artifact generation only where compilation evidence exists | Target: platform packages where toolchains verified | Target: platform packages where toolchains verified | Target: downloadable web bundle; native packages unsupported |
 | Deploy/install generated applications | APK install only through user-consent/system installer where policy permits | Target: user-managed local execution/installer | Target: user-managed local execution/installer | Target: static hosting/PWA export where browser supports it |
 | Develop applications *for* Android/Linux/Windows/Web targets | Target matrix must distinguish target platform from host capability | same | same | same |
 | Offline operation | Target: core workflows verified with zero unexpected network use | Target: verified | Target: verified | Target: verified after initial asset caching, subject to browser eviction/durability limits |
 
-“Develop for a target” and “compile/deploy for that target” are separate rows intentionally: editing an Android application on Linux is not evidence that Linux can compile or install an Android artifact. Rows must remain **Unsupported** until runtime evidence exists. Deployment to stores or external hosting is a distribution/export capability, not silent proof of local compilation.
+“Develop for a target” and “compile/deploy for that target” are separate rows intentionally: editing an Android application on Linux is not evidence that Linux can compile or install an Android artifact. Planned rows remain unverified until runtime evidence exists; unsupported cells are explicit. Deployment to stores or external hosting is a distribution/export capability, not silent proof of local compilation.
 
 ### 12.3 Target host-by-artifact matrix after Phase 4.2H
 
@@ -617,11 +621,24 @@ Legend: **T** = intended verified target if evidence passes; **E** = experimenta
 | Studio host | Android artifact | Linux artifact | Windows artifact | Web artifact |
 |---|---|---|---|---|
 | Android | develop T; compile E; execute generated web T / native E; deploy E with user consent | develop T; compile U; execute U; deploy X | develop T; compile U; execute U; deploy X | develop T; package HTML/WASM T; execute T in sandbox; deploy static export T |
-| Linux | develop T; compile T when Android SDK/toolchain is installed; execute T on emulator/device; deploy X/device install workflow | develop T; compile T; execute T in sandbox; deploy T | develop T; compile E cross-platform only if proven; execute E; deploy X | develop T; compile/package T; execute T in browser/runtime sandbox; deploy static export T |
-| Windows | develop T; compile T when Android SDK/toolchain is installed; execute T on emulator/device; deploy X/device install workflow | develop T; compile E cross-platform only if proven; execute E; deploy X | develop T; compile T; execute T in sandbox; deploy T | develop T; compile/package T; execute T in browser/runtime sandbox; deploy static export T |
+| Linux | develop T; compile T when Android SDK/toolchain is installed; execute T on emulator/device; deploy X/device install workflow | develop T; compile T where supported; native execution E pending verified OS containment; deploy T through user-managed installer | develop T; compile E cross-platform only if proven; execute E; deploy X | develop T; compile/package T; execute T in browser/runtime sandbox; deploy static export T |
+| Windows | develop T; compile T when Android SDK/toolchain is installed; execute T on emulator/device; deploy X/device install workflow | develop T; compile E cross-platform only if proven; execute E; deploy X | develop T; compile T where supported; native execution E pending verified OS containment; deploy T through user-managed installer | develop T; compile/package T; execute T in browser/runtime sandbox; deploy static export T |
 | Web | develop within browser constraints T; compile U locally; execute U natively; deploy X/source export only | develop within browser constraints T; compile U locally; execute U natively; deploy X/source export only | develop within browser constraints T; compile U locally; execute U natively; deploy X/source export only | develop T; package browser bundle T where tooling supports it; execute T in browser sandbox; deploy download/static export T |
 
-H.1–H.5 acceptance must convert every **T/E/U/X** cell into verified, experimental or unsupported evidence. A cell marked **T** here is a requirement candidate, not permission to claim support before measurement.
+H.1–H.5 acceptance must convert every **T/E/U/X** cell into verified, experimental, unsupported or verified export-only evidence. T means a planned target candidate, not permission to claim support; mandatory versus optional scope is governed by §12.4 and §14.1. Desktop native target compilation beyond the one pinned offline toolchain, and Android SDK/emulator/device integration on desktops, are conditional targets rather than mandatory acceptance floors. Any unmet mandatory target is a blocking gap or a founder-approved scope exception, not an automatic downgrade.
+
+### 12.4 Minimum offline capabilities per Studio host
+
+Baseline on all four hosts: create and edit a project visually and in supported source formats, persist/reopen, run the supported sandboxed reference runtime, export/import the canonical encrypted portable bundle, work offline after assets are installed, and display accurate en/fr capability/status and accessible controls. Native installers, arbitrary native compilation, always-on servers, simultaneous model residency, additional engines and all possible languages are not universal requirements.
+
+| Host | Mandatory local AI and model management | Mandatory RAG/data | Local development/runtime acceptance |
+|---|---|---|---|
+| Android | Real LiteRT-LM or independently accepted equivalent; import/install verified model assets, select/switch between two real local models, stream/cancel, unload/remove; E and B.2 tests on physical devices | Real local embedding, namespaced vector retrieval/deletion/rebuild; local encrypted SQL storage | B.2 end-to-end offline reference app, interpreted/embedded runtime, encrypted export/reimport, scoped debugging, offline cached dependency package |
+| Linux | At least one independently verified local engine capable of two distinct models in serialized workflow; offline import, verified registry, streaming/cancellation, switching/unload/remove | Real local embedding/vector retrieval and durable encrypted project storage; E fixture gates | Run reference runtime; one pinned offline toolchain from source through a reproducible artifact; scoped debugging and cancellation; native execution only if sandbox evidence passes |
+| Windows | Same functional minimum as Linux, but independently validated on Windows hardware/OS | Same semantic RAG/data gates; Windows storage/key isolation tested | Same minimum as Linux with Windows-specific process/path/key safety; no Linux results substituted |
+| Web | At least one real browser-compatible local inference model on a declared reference browser/device; verify cached/imported assets, selection/load/stream/cancel/unload/remove with no server inference. A second real model and switching are targeted where memory/backend supports them | Real browser-local embedding and isolated vector retrieval/deletion/rebuild, browser-scoped storage plus encrypted portable export; clear durability limitations | Browser-local packaging and sandboxed reference runtime, debug/error surface, export without a network dependency after assets are cached |
+
+All local model paths require provenance, compatible format/license, integrity verification, user-supplied local import without account/network dependence, resource admission, honest capability/error reporting, and no hidden cloud or deterministic substitution. Run applicable E correctness/isolation fixtures on each supported host, not just Android; Web second-model tests apply only when that optional feature is offered. The two-model workflow is mandatory on Android/Linux/Windows; Web multi-model support is optional but cannot be advertised without the same real execution proof. A supported reference configuration must be declared before testing. If Web local AI or another mandatory minimum proves infeasible, the founder must explicitly approve a revised scope before claiming full four-host Phase 4.2 acceptance; the host may otherwise remain experimental/partial. Accessibility, offline operation and no data loss are not waivable by a capability flag.
 
 ---
 
@@ -671,43 +688,45 @@ H.1–H.5 acceptance must convert every **T/E/U/X** cell into verified, experime
 
 ### Dependency overview
 
-```text
-Phase 4.1 formal acceptance
-            │
-            ▼
-4.2A Architecture foundations, security hygiene and CI
-            ├─────────────────────────────┐
-            ▼                             ▼
-4.2B.1 Android toolchain/distribution     4.2C Rust domain contracts,
-feasibility spike                         schemas and parity fixtures
-            │                             │
-            │                             ├───────────────┬────────────────┐
-            │                             ▼               ▼                ▼
-            │                        4.2D Flutter      4.2E AI engine,   4.2G Persistence
-            │                        vertical slice    RAG, vectors,     shadow verification
-            │                             │            switching and     (after C; may run
-            │                             │            multi-model        in parallel)
-            │                             │            execution
-            │                             │               │
-            │                             │               ▼
-            │                             │          4.2F Agent permissions,
-            │                             │          privacy and execution
-            │                             │          isolation
-            │                             │               │
-            └───────────────┐             └───────┬───────┘                │
-                            ▼                     ▼                        │
-                            4.2B.2 Offline reference-application           │
-                            implementation and final B acceptance          │
-                                            │                              │
-                                            └───────────────┬──────────────┘
-                                                            ▼
-                                            4.2H Cross-platform validation
-                                            and final acceptance
+```mermaid
+flowchart TD
+  Gate["Phase 4.1 accepted / merged; ADRs accepted; A authorized"] --> A["A: Foundation + S0"]
+  A --> B1["B.1: Android feasibility"]
+  A --> C["C: Rust contracts"]
+  C --> D["D: Flutter slice"]
+  C --> E["E: Local AI / RAG"]
+  C --> G["G: Shadow persistence"]
+  B1 --> F["F: Android security"]
+  E --> F
+  B1 --> B2["B.2: Offline reference app"]
+  D --> B2
+  E --> B2
+  F --> B2
+  B2 --> H["H.1–H.4: Independent host gates"]
+  G --> H
+  H --> H5["H.5: Integrated acceptance"]
 ```
 
 The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` feasibility research starts after `4.2A` and may run in parallel. The mandated offline reference application cannot honestly be completed there because it requires visual creation (`4.2D`), real local AI execution (`4.2E`) and approved/sandboxed agent modification (`4.2F`). Therefore `4.2B.2` final reference-application acceptance is explicitly downstream of `4.2D`–`4.2F`. `4.2G` depends on Phase 4.1 acceptance and `4.2C`; it may run in parallel with `4.2D`–`4.2B.2` once contracts exist, but `4.2H` requires every preceding milestone including complete `4.2B` and `4.2G`.
 
-**Security-before-capability rule:** no expanded agent or generated-code capability — including an experimental or developer-flagged workflow — may be exposed to users until the applicable `4.2F` isolation, permission, audit, quota and recovery gates pass. A feature flag may hide work in progress; it must never substitute for isolation.
+**Security-before-capability rule:** no expanded agent or generated-code capability — including an experimental or developer-flagged workflow — may be exposed to users until the applicable `4.2F` isolation, permission, audit, quota and recovery gates pass on that host. A feature flag may hide work in progress; it must never substitute for isolation.
+
+**S0 (A prerequisite for B.1 and E experiments):** establish a lightweight threat model and disposable research harness with fixed, reviewed test inputs, no production data or credentials, least privilege, isolated temporary storage, explicit disabled/allowlisted networking, resource/time/output limits and cleanup. If the environment cannot contain a proposed experiment, use non-executing analysis or defer it. This is not an end-user sandbox certification; F and each H host must prove the actual release boundary. B.1 informs F; F does not depend on completion of B.2.
+
+**Dependency DAG (normative):** Gate → A; A → B.1 and C; C → D, E, G; E → F, with B.1 findings required for Android toolchain-related F decisions; B.1 + D + E + F → B.2; D + E + F + B.2 + G → H.1–H.4; H.1–H.4 → H.5. H.1 is Android-first for release sequencing; desktop/web work can be prepared independently after prerequisites without claiming parity. G completion means shadow proof and a go/no-go recommendation; production cutover is a separate founder-authorized action, not a dependency for B.2 or H acceptance if Android keeps its proven adapter and no dual writer is introduced.
+
+### 14.1 Scope and execution ownership
+
+| Scope | Required completion and evidence | Explicitly deferred/optional |
+|---|---|---|
+| Foundation and contracts | A: pin accepted baseline, schema/binding smoke, S0, threat model, CI/evidence plan; C: canonical contracts and fixture-level parity | General framework/service infrastructure |
+| Mobile reference | B.1: constrained experiments; D: real visual editing; E: model/RAG/scheduler parity; F: release-grade sandbox and approvals; B.2: integrated physical-device offline workflow | Arbitrary smartphone compiler installation, native APK build/sign/install unless independently verified |
+| Development engine | C: `ToolchainPort`, `RuntimePort` schemas; B.1: feasible candidate selection; F: isolation plus first restricted runtime adapter; B.2: offline dependency cache, artifact packaging, runtime debugging and recovery; H.2/H.3: one pinned local build route on each desktop; H.4: local browser packaging without remote build dependency; H.5: full matrix | Additional language/toolchain families, external build services, unrestricted command execution, cloud-based builder |
+| Persistence | G: shadow + fencing, forward/rollback compatibility and authorization design; H: independently durable host adapters and portability | Android Rust production authority transfer until founder authorizes exact release evidence; destructive downgrade prohibited |
+| Platform baseline | H.1–H.4: independently pass §12.4; H.5 integrates cross-host evidence | iOS/macOS, additional architectures, native execution unsupported by OS isolation, multi-model Web where constrained |
+| Future security/ML | C: versioned algorithm/training contracts; E: scheduler/capability probes; F: accurate security labels; H.5: verify readiness evidence only | Production PQC/ZKP, training/fine-tuning engines, invented protection or simulated training claims |
+
+Every milestone must submit a SHA-bound acceptance record: dependency gates, changed files, explicit included/excluded scope, repeatable commands and artifacts, hard-failure results, before/after metrics where relevant, known limitations, rollback and requested human decision. A previously accepted gate must be rerun when later changes invalidate its evidence. Mandatory scope reductions require founder approval with a revised capability matrix. No missing security, privacy or data-integrity proof may be traded away.
 
 ---
 
@@ -715,7 +734,7 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 
 **Purpose:** create the durable repository and decision skeleton without changing user behavior.
 
-**Dependencies:** formal Phase 4.1 acceptance.
+**Dependencies:** formal Phase 4.1 acceptance on the final reviewed SHA, authorized PR #7 merge, accepted ADR baseline and explicit founder authorization to begin 4.2A on a separate branch.
 
 **Deliverables:**
 
@@ -731,20 +750,23 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 - dependency provenance, lockfile/hash/license/SBOM inventory rules;
 - reproducible-build comparison harness and nondeterminism inventory;
 - offline network-isolation test harness conventions;
-- reproducible benchmark harness skeleton.
+- reproducible benchmark harness skeleton;
+- S0 disposable experiment harness, threat model covering model/dependency supply chain, untrusted generated code, cross-project leakage, browser origin compromise, local key custody and destructive recovery;
+- registered metric definitions, existing Android baseline/tolerances, per-host and new-capability threshold registration procedure, mandatory-versus-optional gate matrix and versioned evidence schema.
 
 **Acceptance criteria:**
 
 - exact base SHA and Phase 4.1 merge SHA recorded;
 - no user-facing behavior change;
-- architecture checks fail when UI imports database/entity internals or when Dart/Kotlin duplicates prohibited domain modules;
+- automated dependency checks reject forbidden UI imports and direct persistence/privileged calls; ownership review and parity/contract tests detect semantic duplication that import checks alone cannot prove;
 - release APK contains no production test checkpoint bridge hook;
-- FRB/Pigeon proof-of-life is executed, not merely compiled;
+- FRB/Pigeon proof-of-life is executed, not merely compiled; it proves typed bidirectional capability round trips with bounded async lifetimes, cancellation, errors, callback ordering, no UI thread block and no panics across FFI;
 - Web proof includes required COOP/COEP/WASM deployment notes or is marked unsupported;
 - dependency inventory has pinned provenance or explicitly documented exceptions;
 - the reproducible-build harness either demonstrates identical/normalized output for the selected baseline artifact or records concrete nondeterminism as an unresolved release-confidence limitation;
 - offline network-isolation harness can distinguish predeclared network use from unexpected connections;
-- no mandatory Node.js service, Go service or cloud dependency introduced.
+- no mandatory Node.js service, Go service or cloud dependency introduced;
+- S0 containment negative tests deny out-of-scope file/network access and terminate disposable workloads; mandatory evidence schema and existing baseline thresholds are registered.
 
 **Tests:**
 
@@ -771,7 +793,7 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 
 **Dependencies:**
 
-- `4.2B.1` toolchain/distribution feasibility depends only on `4.2A` and may run in parallel;
+- `4.2B.1` toolchain/distribution feasibility depends only on `4.2A` including S0, and may run in parallel;
 - `4.2B.2` reference-application implementation depends on `4.2B.1` feasibility evidence, `4.2D` for visual creation, `4.2E` for genuine local AI execution and `4.2F` for approval, permission and sandbox boundaries;
 - `4.2B` is not complete until both B.1 and B.2 are complete.
 - B.2 may use the accepted Kotlin/SQLCipher production persistence authority through a narrow capability adapter; it does **not** require or imply Rust persistence cutover. `4.2G` independently evaluates any future authority transfer.
@@ -792,7 +814,8 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 - embedded backend logic, SQLite persistence, sandboxed execution and restart recovery;
 - export/reimport evidence;
 - airplane-mode operation after initial asset installation, with network-isolation evidence;
-- separate native compilation, packaging and signing investigation results.
+- separate native compilation, packaging and signing investigation results;
+- one reproducible offline dependency bundle (pinned manifest, integrity verification, license/source, missing/corrupt dependency failure), local package/export artifact, and structured runtime debugging (sanitized logs/errors, restart, cancellation); no arbitrary package install scripts.
 
 **Acceptance criteria:**
 
@@ -813,7 +836,7 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 - package install user-consent flow tests;
 - offline reproducibility tests;
 - airplane-mode plus monitored-network isolation tests;
-- physical-device regression tests on at least one constrained and one reference device where available;
+- physical-device regression tests on at least one constrained and one reference device; unavailable hardware keeps the relevant user-ready gate blocked unless the founder narrows the supported hardware scope explicitly;
 - policy compliance review.
 
 **Benchmarks:**
@@ -826,7 +849,7 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 
 **Rollback:**
 
-- research prototypes are isolated behind developer flags and are not product commitments;
+- research prototypes are isolated by S0, not merely developer flags, and are not product commitments;
 - unsupported outcomes result in explicit matrix rows, not hidden workarounds.
 
 ---
@@ -847,6 +870,8 @@ The alphabet is a work-breakdown label, not a strict completion order. `4.2B.1` 
 - operation/pending-operation envelope contract matching the Phase 4.1 exactly-once semantics;
 - permission envelopes for agents, generated apps and toolchains;
 - `ResourceSchedulerPort` contract for workload classes, estimates, priority, cancellation, admission and platform resource signals;
+- `ToolchainPort` and `RuntimePort` manifests/contracts for artifact/host/target compatibility, dependency resolution, locked offline cache, build/package/test/debug/run/stop, scoped I/O, execution policy, output provenance, error/cancellation semantics, resource budgets and lifecycle; no universal process-launch escape hatch;
+- crypto agility, ZKP extension and `TrainingPort` readiness schemas per §9.6/§10.3;
 - unified error taxonomy across FFI boundaries;
 - golden fixtures generated from accepted Kotlin behavior;
 - compatibility rules for additive fields, breaking version increments, unknown-field handling, downgrade refusal and migration provenance;
@@ -859,11 +884,12 @@ Schema canonicalization must remain simple: versioned JSON/data contracts plus s
 - zero mismatches on golden contract corpus;
 - exact serialization/deserialization compatibility for selected fixtures;
 - every canonical schema carries an explicit integer or semantic version, producer, minimum reader and migration/compatibility rule;
-- malformed input, unknown versions and duplicate operations fail closed;
+- malformed input, unsupported versions and conflicting operation-ID reuse fail closed; an exact replay of a committed operation returns the recorded outcome without repeating effects, preserving accepted exactly-once semantics;
 - unknown additive fields preserve or reject data according to documented schema rules, never silently corrupt it;
 - no panics cross FFI;
 - all business decisions trace to Rust unit/contract tests, not Dart/Kotlin copies;
-- project-format, portable-bundle and generated-interface fixtures round-trip across at least two platform implementations before being called portable.
+- project-format, portable-bundle and generated-interface fixtures round-trip in Rust and the accepted Kotlin/FRB contract harness (not a claim of host portability); H.1–H.4 must then prove actual cross-host export/import before the supported-platform portability claim.
+- test capability/operation and artifact/manifest contracts reject unsupported target, out-of-scope path, unapproved execution, malformed dependencies and invalid cancellation transitions.
 
 **Tests:**
 
@@ -944,7 +970,8 @@ Schema canonicalization must remain simple: versioned JSON/data contracts plus s
 - LiteRT-LM adapter preserving verified download, hash validation, cancellation, streaming and GPU/CPU fallback behavior;
 - model provenance registry including hash, license, source, engine, format and resource requirements;
 - deterministic fallback disclosure contract;
-- resource-aware model loading/switching implementation;
+- resource-aware model loading/switching implementation, including a local file/verified bundle import path independent of account/cloud/catalog connectivity;
+- vetted real local embedding engine behind `RagPort` plus namespaced vector backend; feature-hash/lexical fallbacks cannot satisfy the neural acceptance gate;
 - `RagPort` implementation contract covering ingestion, chunking, embedding identity, namespaced vector indexing, retrieval, deletion and rebuild;
 - vector-index manifest and isolation implementation;
 - `ResourceSchedulerPort` implementation for AI/RAG/indexing workloads;
@@ -981,14 +1008,14 @@ Schema canonicalization must remain simple: versioned JSON/data contracts plus s
 
 #### Measurable AI, RAG, vector and scheduling gates for `4.2E`
 
-These are mandatory `4.2E` completion gates, not optional future aspirations. Exact latency/throughput numbers are pre-registered from the device-class baselines in `4.2A`; correctness and isolation gates below are already numerical.
+These are mandatory `4.2E` completion gates, not optional future aspirations. Exact latency/throughput numbers are pre-registered under the §15 rules from accepted baseline evidence or explicitly pre-registered budgets for new capability/device classes before comparisons; correctness and isolation gates below are already numerical.
 
 | Capability | Required deliverable | Required tests | Measurable acceptance gate |
 |---|---|---|---|
-| Local RAG | `RagPort` covering ingestion, provenance, chunking, embedding identity, indexing, retrieval, deletion and rebuild | golden corpus ingestion/retrieval, malformed/corrupt content, deletion, rebuild interruption, provenance tampering | at least a 100-document/1,000-chunk representative fixture; golden top-5 recall at or above the pre-registered threshold (minimum 90% on the fixture); 100% of deleted source identifiers absent from derived chunks/vectors after deletion; rebuild either completes atomically or restores the prior usable index |
+| Local RAG | `RagPort` covering ingestion, provenance, chunking, embedding identity, indexing, retrieval, deletion and rebuild | golden corpus ingestion/retrieval, malformed/corrupt content, deletion, rebuild interruption, provenance tampering | at least a 100-document/1,000-chunk representative fixture with versioned held-out queries and relevance labels fixed before tuning; mean Recall@5 (retrieved relevant items / known relevant items, averaged across queries with at least one relevant item and at most five labeled relevant items each) ≥90% or stricter pre-registered threshold; genuine neural embedding execution and its model identity recorded; 100% of deleted source identifiers absent from derived chunks/vectors after deletion; rebuild either completes atomically or restores the prior usable index |
 | Vector database isolation | versioned vector-index manifest binding project, embedding model, dimension, normalization/preprocessing version and storage backend | cross-project probes, model/dimension mismatch, duplicate ingestion, export/reimport or rebuild comparison | 100% rejection of incompatible vector-space mixing; zero cross-project retrieval hits in negative probes; every vector row/object traceable to exactly one project namespace and embedding schema version |
 | Central resource scheduling | `ResourceSchedulerPort` contract in `4.2C`; Rust-owned implementation for inference/RAG/indexing in `4.2E`; build/toolchain and backup adapters integrated as those real capabilities appear, with final cross-workload validation in H.5 | concurrent inference/index/resource-worker stress, cancellation, low-memory pressure, thermal/battery signal absence, starvation/deadline tests; H.5 repeats with real build/toolchain workloads where supported | configured heavy-work concurrency is never exceeded in stress runs; 100% of cancellable jobs reach terminal cancelled/completed/failed state with no leaked worker after cancellation; no deadlock or unbounded queue growth in the stress matrix; user-visible editing and data-integrity work have documented priority and are never starved in the tested schedule; scheduler tests may use controlled resource-consuming workers for pressure but cannot claim build/toolchain support until real toolchain workloads pass |
-| Model switching | real load/unload/reload/switch implementation across at least two locally installed models with provenance | switch during idle and active generation, cancellation during switch, memory-pressure failure, corrupt/incomplete model | 100% of routed outputs carry the actual executing model identity; no response is attributed to an unloaded or fallback model; post-switch retained memory stays within the pre-registered tolerance for the device class; failed switch leaves previous or explicit no-model state, never a hidden partial model |
+| Model switching | real load/unload/reload/switch implementation across at least two locally installed models with provenance | switch during idle and active generation, cancellation during switch, memory-pressure failure, corrupt/incomplete model | 100% of routed outputs carry the actual executing model identity; no response is attributed to a model that did not execute; fallback is separately and accurately identified; post-switch retained memory stays within the pre-registered tolerance for the device class; failed switch leaves previous or explicit no-model state, never a hidden partial model |
 | Genuine multi-model execution | orchestration of at least two distinct real local models in a multi-step workflow, serialized or resource-permitting concurrent | chained inference, role separation, cancellation, resource contention, provenance and fallback-label tests | at least one end-to-end workflow executes two distinct real models locally and records both genuine inference identities; simultaneous loading is optional and resource-gated, but sequential execution must still be genuine; deterministic/router stubs are visibly labeled and cannot satisfy this gate |
 
 If the physical device cannot support two useful models concurrently, the correct outcome is a documented resource limit with serialized orchestration — not a simulation of parallel execution.
@@ -999,7 +1026,7 @@ If the physical device cannot support two useful models concurrently, the correc
 
 **Purpose:** establish the safety and execution boundary for future autonomous coding agents.
 
-**Dependencies:** `4.2E` for AI execution abstraction; benefits from `4.2B` feasibility results.
+**Dependencies:** `4.2E` for AI execution abstraction and `4.2B.1` for Android toolchain-related isolation choices; never depends on B.2.
 
 **Deliverables:**
 
@@ -1007,7 +1034,8 @@ If the physical device cannot support two useful models concurrently, the correc
 - snapshots, diffs/change previews, approval checkpoints, cancellation, rollback and recovery journals;
 - audit-event schema classifying instruction/source/output involvement by metadata type while excluding raw system instructions, user instructions, retrieved content and model output by default;
 - privacy controls: metadata-only auditing by default, optional encrypted diagnostic payloads, configurable retention, deterministic secret redaction, expiring grants, revocation and cancellation of active operations;
-- generated-app/tool execution isolation policy;
+- generated-app/tool execution isolation policy enforced at each host effect boundary, and first Android restricted `RuntimePort`/toolchain adapter sufficient for B.2; implement runtime start/stop, structured debug events, quotas, offline dependency cache verification and rejection of unsupported native process features;
+- host-level grant verification at effect time, scoped credential use, explicit user confirmation for irreversible effects, digest-bound approvals and race/replay defenses;
 - WebView hardening milestone: schema/capability allowlists, quotas, origin/frame validation, CSP and renderer-recovery design. Production test hooks should already have been removed in `4.2A`; this milestone proves the deeper isolation model.
 
 #### Audit privacy and project-isolation contract
@@ -1015,11 +1043,11 @@ If the physical device cannot support two useful models concurrently, the correc
 | Audit/diagnostic data class | Default behavior | Opt-in diagnostic behavior | Isolation/retention rule |
 |---|---|---|---|
 | Operation identity, timestamps, actor type, permission scope, action/tool names, approval state, cancellation/revocation state, outcome classification and resource consumption | recorded as metadata | recorded as metadata | project-scoped; retention-configurable; deletion removes only the selected project scope |
-| Prompts, file contents, generated diffs, retrieved documents, model responses and secrets | not written | may be written only inside explicitly enabled encrypted diagnostic bundles after user disclosure | encrypted at rest, key ownership documented, secret redaction applied before capture, retention-limited, export inclusion explicit |
+| Prompts, file contents, generated diffs, retrieved documents and model responses | not written | redacted content only in explicitly enabled encrypted diagnostics after disclosure; actual credentials/secrets never deliberately captured | encrypted at rest, key ownership documented, secret redaction before capture, fail closed if redaction uncertain, retention-limited, export inclusion explicit |
 | Security/approval events needed for accountability | metadata recorded even when diagnostics are off | same metadata plus optional encrypted detail | cannot be disabled silently; retention floor/ceiling documented |
-| Cross-project context or agent history | forbidden | forbidden unless the user explicitly exports/imports it as data | one project's audit/context must never become another project's retrieval context |
+| Cross-project context or agent history | forbidden | forbidden by default; explicit user export may deliver a separately redacted diagnostic file outside the agent retrieval system | no automatic or implicit import into another project’s agent/RAG context |
 
-Redaction must be deterministic and fixture-tested before diagnostics can be enabled. Encryption claims must name the algorithm/key owner; “encrypted” alone is not evidence. Cancellation and revocation events are themselves metadata and must survive diagnostic deletion requests so users can verify that revocation happened.
+Metadata is itself sensitive: use typed action identifiers, opaque project/operation IDs and allowlisted enums; no raw command arguments, filenames, URLs with queries, free-text exceptions, prompts or secrets in metadata. Redaction must be deterministic and fixture-tested before diagnostics can be enabled; fail closed on unrecognized/unsafe fields. Durable operational state and user-owned project revisions are separate from audit telemetry and retained only for their functional recovery/ownership purpose. Encryption claims must name the algorithm/key owner; “encrypted” alone is not evidence. Cancellation and revocation events are themselves metadata and must survive diagnostic deletion requests so users can verify that revocation happened.
 
 **Acceptance criteria:**
 
@@ -1027,7 +1055,7 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 - revocation stops future actions, cancellation interrupts active operations at the earliest safe checkpoint, and both are reflected in audit logs; if immediate interruption is impossible, the bounded checkpoint/rollback behavior is explicit and tested rather than silently uncancellable;
 - audit logs contain metadata only by default, remain project-isolated and pass automated secret-redaction fixtures;
 - encrypted diagnostics are opt-in, retention-limited, export-explicit and accompanied by key-ownership disclosure;
-- every mutation has a rollback path or is explicitly marked non-rollback with user confirmation;
+- every mutation has a rollback path or is explicitly marked non-rollback with separate user confirmation; cross-device/cloud exports, installation and irreversible external effects cannot be called rollback-safe; user approval never waives host isolation or data-integrity requirements;
 - crash recovery cannot apply partial unapproved changes as if approved;
 - production release build contains no test checkpoint bridge hooks;
 - WebView malicious-input suite passes.
@@ -1067,7 +1095,7 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 **Deliverables:**
 
 - Rust shadow implementation of migration coordination, operation ledger validation, backup manifest planning and restore planning;
-- a durable writer-authority state machine proving single-writer enforcement: exactly one production writer authority is active at any time, shadow writers are non-authoritative and feature/cutover state survives restart;
+- a durable writer-authority state machine proving single-writer enforcement: at most one production writer authority is active at any time (exactly one in normal writable operation; zero while quiesced or in protected recovery); shadow writes are restricted to isolated copies, never the live store, and durable authority state survives restart;
 - transactional cutover design with a durable pre-cutover checkpoint, explicit cutover transaction or compensating transaction where a single transaction cannot span all stores, post-cutover validation and crash-consistent rollback;
 - backward-compatibility readers for accepted backups v1/v2/v3, current live projects, operation envelopes and migration metadata;
 - byte-level and semantic comparison against accepted Kotlin behavior;
@@ -1079,10 +1107,10 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 **Acceptance criteria:**
 
 - zero unexplained divergence on golden and adversarial fixtures;
-- single-writer invariant holds in 100% of concurrency/restart/cutover chaos tests; dual-authoritative writes are impossible rather than merely unlikely;
+- at-most-one authoritative writer invariant holds in 100% of concurrency/restart/cutover chaos tests, including zero-writer transition/recovery; dual-authoritative writes are impossible rather than merely unlikely;
 - interrupted operation recovery matches or improves existing behavior;
 - crash-injection before, during and after cutover converges either to the old authority with intact data or the new authority with validated data — never an ambiguous split-brain state;
-- rollback restores Kotlin authority without destructive downgrade and preserves data written before the failed cutover according to the compatibility contract;
+- rollback restores Kotlin authority without destructive downgrade and preserves every acknowledged committed user mutation **before and after cutover**, including new operations, project files, drafts, records and ledger acknowledgments; in-flight operations reconcile to the single recorded outcome, never replay effects blindly;
 - old backups/projects remain readable after cutover and rollback;
 - production authority transfer requires explicit human authorization recorded with SHA/evidence; tests must prove no automatic cutover occurs from CI success alone;
 - memory measurement method captures both during-operation peak and post-operation retention;
@@ -1099,7 +1127,7 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 - storage-full and filesystem-error injection;
 - migration downgrade/forward-compatibility review;
 - single-writer fencing under process death, clock/order anomalies and concurrent startup;
-- transactional cutover/rollback crash matrix at every durable state transition;
+- transactional cutover/rollback crash matrix at every durable state transition, including post-cutover creates/updates/deletes, missing acknowledgments, concurrent startup and crashes during reverse migration; assert no lost acknowledged mutation, no duplicate effect, verified old/new reads, and exact operation-ledger reconciliation;
 - backward-compatibility reads before and after rollback.
 
 **Benchmarks:**
@@ -1112,9 +1140,11 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 
 **Rollback:**
 
-- Kotlin remains production authority unless the go/no-go report approves cutover;
-- feature flag or reversible routing returns to Kotlin path;
-- no destructive schema downgrade is required.
+- Kotlin remains production authority unless the founder grants separate, recorded approval for the exact cutover SHA and evidence; a go/no-go report recommends a decision and never activates it;
+- implement fencing with persistent authority state and a writer epoch or equivalent enforced at the storage boundary, not just UI routing; quiesce writers during transfer, checkpoint data, validate compatible forward/reverse representation and retain required journal, ledger and recovery artifacts;
+- rollback must transfer the latest committed state back to Kotlin or use a compatible common representation, verify it, then activate the fenced Kotlin writer; never restore an old snapshot over post-cutover committed changes;
+- if lossless reverse transfer cannot be demonstrated, do not authorize cutover; an unexpected failure after cutover enters protected read-only/recovery-required mode without destroying data or advising reinstall/clear data; explicit founder authorization governs later cutover/reversal release decisions;
+- no destructive schema downgrade is required. G is complete after shadow evidence, rehearsed cutover/rollback and a go/no-go recommendation, not necessarily a production cutover.
 
 ---
 
@@ -1126,33 +1156,33 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 
 **Purpose:** complete the Android migration path first because it is the existing verified product platform.
 
-**Deliverables:** Android Flutter shell integration, Pigeon capability adapters, Kotlin adapter minimization, Android lifecycle/background/permission evidence, distribution-aware capability matrix and Android regression suite.
+**Deliverables:** Android Flutter shell integration, Pigeon capability adapters, Kotlin adapter minimization without mandatory persistence cutover, Android lifecycle/background/permission evidence, distribution-aware capability matrix, B.2 reference-runtime integration, §12.4 minimum AI/RAG and Android regression suite.
 
-**Acceptance:** existing projects/backups/drafts survive; offline operation passes with zero unexpected network use for supported offline workflows; constrained/reference physical-device evidence exists for user-ready mobile claims; Play and independent-distribution matrices are separately verified; accessibility and English/French localization are preserved; exact Android CI evidence is linked to the final SHA.
+**Acceptance:** all §12.4 Android requirements and host-specific F tests pass; existing projects/backups/drafts survive; offline operation passes with zero unexpected network use for supported offline workflows; constrained/reference physical-device evidence exists for user-ready mobile claims; Play and independent-distribution matrices are separately verified; accessibility and English/French localization are preserved; exact Android CI evidence is linked to the final SHA.
 
 #### H.2 — Linux implementation and validation
 
 **Purpose:** implement and validate the Linux desktop host using the same Rust core and Flutter UI.
 
-**Deliverables:** Linux build, filesystem/process/secure-storage adapters, SQLite behavior validation, local AI/toolchain capability matrix and offline workflow tests.
+**Deliverables:** Linux build, filesystem/process/secure-storage adapters, independently verified encrypted SQLite behavior, §12.4 local AI/embedding/model lifecycle, one pinned offline toolchain producing a reproducible artifact, restricted runtime/debug adapter and offline workflow tests.
 
-**Acceptance:** Linux capabilities are independently verified; unsupported toolchains or engine acceleration remain explicit; project exchange with Android fixtures passes both directions.
+**Acceptance:** Linux independently passes §12.4 and host-specific F security tests (including native execution denial where unavailable), offline install/import and reproducible build/cache-miss tests, runtime debugging/cancellation and bidirectional Android project exchange. Unsupported toolchains/acceleration are explicit.
 
 #### H.3 — Windows implementation and validation
 
 **Purpose:** implement and validate the Windows desktop host without assuming Linux behavior.
 
-**Deliverables:** Windows build, path/filesystem/process/secure-storage adapters, antivirus/permission constraint notes, SQLite validation and offline workflow tests.
+**Deliverables:** Windows build, path/filesystem/process/secure-storage adapters, antivirus/permission constraint notes, independently verified encrypted SQLite behavior, §12.4 local AI/embedding/model lifecycle, one pinned offline toolchain producing a reproducible artifact, restricted runtime/debug adapter and offline workflow tests.
 
-**Acceptance:** Windows-specific path, locking, process and security behavior is tested; project exchange passes; unsupported capabilities remain explicit.
+**Acceptance:** Windows independently passes §12.4 and host-specific F security tests (including path/reparse-point and native execution denial where unavailable), offline install/import and reproducible build/cache-miss tests, runtime debugging/cancellation and bidirectional project exchange. Unsupported capabilities are explicit.
 
 #### H.4 — Web implementation and validation
 
 **Purpose:** implement the browser version only within honest browser constraints.
 
-**Deliverables:** Flutter web build, Rust/WASM proof where feasible, OPFS persistence adapter, browser runtime isolation, storage-quota/eviction behavior, COOP/COEP/deployment notes and browser capability matrix.
+**Deliverables:** Flutter web build, Rust/WASM core, OPFS persistence adapter and encryption/key-custody assessment, browser runtime isolation, actual local model/embedding and asset lifecycle per §12.4, offline browser-local packaging/debugging, storage-quota/eviction behavior, COOP/COEP/deployment notes and browser capability matrix.
 
-**Acceptance:** browser persistence is labeled browser-scoped and eviction-prone where applicable; export is prominent; no native-equivalent process, filesystem, background or durable-storage claim is made; offline behavior after initial asset caching is tested where supported.
+**Acceptance:** Web independently passes §12.4 and host-specific F security tests; local model, RAG and package workflows run after asset caching with zero unexpected network use; generated app cannot access Studio origin storage or privilege without an explicit validated capability. Browser persistence is labeled browser-scoped and eviction-prone where applicable; export is prominent; no native-equivalent process, filesystem, background or durable-storage claim is made. Unsupported reference configurations stay partial/experimental pending explicit founder scope decision.
 
 #### H.5 — Cross-platform regression and final acceptance
 
@@ -1160,7 +1190,7 @@ Redaction must be deterministic and fixture-tested before diagnostics can be ena
 
 **Deliverables:** final verified platform capability matrix, architecture comparison, full regression/performance report, security/data-compatibility assessment, final threat-model review, exact final SHA/CI evidence, rollback instructions, known limitations and acceptance checklist.
 
-**Acceptance:** existing projects, records, drafts, backups, proposals, localization and editor behavior are preserved; architectural boundaries are verified; no unsupported capability is simulated; no mandatory cloud/runtime dependency exists; browser and distribution differences are explicit; dependency provenance/SBOM and reproducible-build evidence are complete or unresolved nondeterminism is an explicit blocker; final CI evidence corresponds exactly to the final SHA.
+**Acceptance:** every mandatory §12.4/§14.1 gate passes on its declared host or a founder-approved scope change is documented (never waive privacy, safety or data integrity); real cross-workload scheduler adapters cover builds, backups, AI/RAG/indexing and editing with evidence; all portability pairings for the supported bundle format pass or are explicitly scoped; existing projects, records, drafts, backups, proposals, localization and editor behavior are preserved; architectural boundaries are verified; no unsupported capability is simulated; no mandatory cloud/runtime dependency exists; browser and distribution differences are explicit; dependency provenance/SBOM and reproducible-build evidence are complete or unresolved nondeterminism is an explicit blocker; final CI evidence corresponds exactly to the final SHA.
 
 **Tests across H.1–H.5:** platform end-to-end tests, migration/rollback, FFI/native/WASM, security regression, offline operation, cancellation/interruption/process death, accessibility/localization and cross-platform fixture exchange.
 
@@ -1206,7 +1236,7 @@ Physical-device evidence is required before a mobile capability is described as 
 
 ### Baseline and acceptance thresholds
 
-Before migration comparisons, `4.2A` must measure the accepted Android baseline and write numerical thresholds into the milestone acceptance document. Unless a stricter metric-specific threshold is registered, the default regression guardrail is **no more than 10% median regression and no more than 20% worst-repetition regression** versus the accepted baseline; larger regressions fail unless the user explicitly approves a documented trade-off before the comparison. Initial defaults below are planning bounds, not final acceptance numbers:
+Before migration comparisons, `4.2A` must measure the accepted Android baseline and write numerical thresholds into the milestone acceptance document. For new capabilities or hosts without an existing baseline, A registers the metric definitions, workload, device class and method; the relevant feasibility milestone registers absolute budgets before candidate implementation/comparison (or records an isolated exploratory baseline, freezes it, then tests a separate candidate). Do not compare Linux/Windows/Web startup to Android or require measurements for unavailable features. Threshold changes require recorded justification and prior founder approval, never retrospective tuning. Correctness/security/privacy/data integrity remain hard failures. Unless a stricter metric-specific threshold is registered, the default regression guardrail is **no more than 10% median regression and no more than 20% worst-repetition regression** versus the accepted baseline; larger regressions fail unless the user explicitly approves a documented trade-off before the comparison. Initial defaults below are planning bounds, not final acceptance numbers:
 
 | Area | Required measurements | Initial acceptance posture |
 |---|---|---|
@@ -1235,7 +1265,7 @@ Each measured baseline must be converted into numerical acceptance thresholds be
 
 A result is failure when evidence is missing, stale, from the wrong SHA/device class, internally inconsistent, manipulated after the fact, outside its pre-registered tolerance or accompanied by correctness failure. One fast average cannot compensate for a hard correctness failure; one passing run cannot hide unexplained high variance.
 
-`4.2A` is incomplete until these placeholders are replaced by measured numbers. A benchmark failure is a milestone failure unless the user explicitly approves a documented trade-off.
+`4.2A` is incomplete until existing-baseline thresholds are numeric and the registration process for new capabilities/hosts is recorded. Do not begin a candidate comparison until its applicable numeric budgets are registered. A performance-only trade-off requires recorded founder approval before comparison; hard correctness, security, privacy and data-integrity failures cannot be waived.
 
 ---
 
@@ -1244,7 +1274,7 @@ A result is failure when evidence is missing, stale, from the wrong SHA/device c
 | Risk | Likelihood | Impact | Mitigation | Gate |
 |---|---|---|---|---|
 | Phase 4.1 memory-test correction weakens evidence | Medium | Critical | Independent review of methodology; measure during-operation peak and post-operation retention | Before acceptance |
-| Android `exec`/policy constraints make full on-device compilation impractical | High | High | `4.2B` feasibility first; prioritize interpreted/WASM/precompiled architectures | `4.2B` |
+| Android `exec`/policy constraints make full on-device compilation impractical | High | High | `4.2B.1` feasibility first; prioritize interpreted/WASM/precompiled architectures | `4.2B` |
 | Binding architecture becomes too complex | Medium | High | FRB primary, Pigeon for Android capabilities, avoid UniFFI unless necessary | `4.2A` |
 | Solo-maintainer scope explodes | High | Critical | Small independently reviewable milestones; no speculative engines/toolchains | every milestone |
 | Rust migration threatens validated persistence | Medium | Critical | Shadow-first; zero unexplained divergence; feature-gated rollback | `4.2G` |
@@ -1321,11 +1351,11 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 
 ### Gate before implementation
 
-- [ ] PR #7 CI is green on its final head SHA.
-- [ ] Backup memory measurement methodology is independently accepted as non-weakening.
-- [ ] Round-10 unimplemented/unverified items are resolved or explicitly accepted as limitations by the user.
-- [ ] Human approval formally accepts Phase 4.1.
-- [ ] PR #7 is merged only after that approval.
+- [ ] Final PR #7 head/base recorded and stabilized; required consecutive complete exact-head CI runs pass on that SHA, with standard/constrained environment and revision-bound artifact validation independently checked. A newer substantive commit invalidates the prior acceptance evidence.
+- [ ] Backup peak/retention, negative control, seven-boundary process death, WAL/recovery/destruction-authorization, concurrency/corruption and other Round-10/Round-11 acceptance requirements are reconciled against exact-head evidence; no evidence weakening or unresolved data/security P0.
+- [ ] Any noncritical residual limitations are explicitly accepted by the founder; no correctness/security/data-integrity gate waived.
+- [ ] Named human approval formally accepts Phase 4.1 on the reviewed SHA and authorizes its merge; PR #7 is merged only after that approval; merge SHA recorded.
+- [ ] Proposed Phase 4.2 ADR package is accepted and a separate Phase 4.2A implementation authorization/branch base recorded.
 
 ### Architecture foundations
 
@@ -1333,7 +1363,7 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 - [ ] FRB primary boundary proven with runtime evidence.
 - [ ] Pigeon Android capability contract proven with runtime evidence.
 - [ ] UniFFI absent unless documented necessity exists.
-- [ ] No duplicated domain logic across implementation languages.
+- [ ] No duplicated domain logic across implementation languages; typed capability callbacks tested and S0 containment/threat model/evidence rules accepted.
 
 ### Mobile-first feasibility
 
@@ -1342,13 +1372,14 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 - [ ] Minimum device requirements measured rather than guessed.
 - [ ] Unsupported compilation paths remain unsupported.
 - [ ] Google Play and independent-distribution configurations are separately verified from one codebase.
-- [ ] The offline full-stack reference application passes airplane-mode evidence after initial asset installation.
+- [ ] The offline full-stack reference application passes airplane-mode and monitored-network evidence after initial asset installation, with B.1/D/E/F prerequisites, local pinned dependency bundle, sandboxed runtime/debug and encrypted portability.
+- [ ] Toolchain/runtime manifests, real supported build/package paths and unsupported target denials verified as assigned in §14.1.
 
 ### AI/agents/security
 
 - [ ] LiteRT parity preserved behind `AiEnginePort`.
 - [ ] Model provenance and deterministic fallback labels implemented.
-- [ ] Local RAG, vector isolation, central resource scheduling, model switching and genuine two-model execution pass the numerical gates in `4.2E`.
+- [ ] Local neural RAG, vector isolation, central resource scheduling, model switching and genuine two-model execution pass numerical gates in `4.2E` and per-host §12.4 requirements, with no hidden cloud/fallback substitution.
 - [ ] Agent permissions are scoped, revocable, expiring, auditable and non-self-escalating.
 - [ ] Metadata-only auditing, encrypted optional diagnostics, retention controls, redaction and active cancellation are verified.
 - [ ] Snapshots, previews, rollback and crash recovery demonstrated.
@@ -1361,7 +1392,7 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 ### Persistence/data
 
 - [ ] Kotlin persistence remains authoritative until Rust parity evidence is accepted.
-- [ ] Single-writer enforcement, transactional cutover, crash-consistent rollback, backward compatibility and explicit human authorization are verified before Rust receives production authority.
+- [ ] Single-writer enforcement, transactional cutover, crash-consistent rollback preserving pre- and post-cutover committed writes, backward compatibility, and required recovery-journal retention are verified in rehearsal; actual Android production transfer, if any, has separate exact-SHA founder authorization and validated deployment/rollback evidence.
 - [ ] Canonical project, portable-bundle and generated-interface schemas are versioned and round-trip across supported platforms.
 - [ ] Backups v1/v2/v3 and live projects survive compatibility tests.
 - [ ] During-operation peak memory and post-operation retention are both measured.
@@ -1370,7 +1401,7 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 
 ### Cross-platform acceptance
 
-- [ ] Android, Linux, Windows and Web matrices are verified separately through H.1–H.4 before H.5.
+- [ ] Android, Linux, Windows and Web matrices and §12.4 minimum local AI/RAG/runtime/toolchain/security gates are verified separately through H.1–H.4 before H.5; formal scope decisions record any unsupported mandatory capability.
 - [ ] Numerical performance baselines, tolerances and failure conditions are pre-registered before implementation comparison.
 - [ ] English/French localization and accessibility are preserved in implemented surfaces.
 - [ ] Offline operation is verified for each supported workflow with zero unexpected network use after initial asset installation.
@@ -1382,15 +1413,14 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 
 ---
 
-## 20. Recommended independent-review prompt
+## 20. Implementation review protocol
 
-> Review this revised Phase 4.2 architecture as a skeptical principal architect and mobile-platform security expert. Challenge the milestone ordering, binding choices, offline Android feasibility assumptions, memory-benchmark critique, generated-app runtime isolation, persistence shadow strategy, AI/agent permission model and solo-developer maintainability. Identify missing evidence, hidden coupling, over-engineering, incorrect platform assumptions and any milestone whose acceptance criteria are not objectively measurable. Pay special attention to Android `exec` and Play-policy constraints, WebView bridge authority, OPFS durability, SQLCipher portability, FRB/Pigeon asynchronous capability design, and the risk that FRB plus UniFFI plus Pigeon becomes unnecessary binding complexity. Do not assume Phase 4.1 is accepted.
-
+Treat this revision as the proposed frozen planning baseline. Do not request a broad redesign merely to add foreseeable features. For each authorized milestone, independently review its exact SHA, scope, dependencies, code and evidence against §14.1, applicable ADRs, §15 and §19. Classify every finding as blocking, nonblocking or deferred, with reproduction/evidence, impact and remediation; never claim support from a compilation or stale CI result. Keep the founder as decision owner for acceptance, scope exceptions and data-authority transfer. A substantive architecture change requires a versioned ADR amendment and impact analysis rather than silent scope drift.
 ---
 
 ## 21. Explicit readiness assessment
 
-### Final corrective review — prioritized change summary
+### Prior revision corrective review — retained change summary
 
 1. **Corrected milestone causality:** `4.2B` is split into early feasibility (`B.1`) and final reference-application acceptance (`B.2`); B.2 is explicitly downstream of Flutter visual creation, genuine AI execution and agent/security isolation.
 2. **Made AI/data-plane gates measurable:** local RAG, vector namespaces, central scheduling, model switching and genuine two-model execution now have explicit deliverables, tests and numerical correctness/isolation gates.
@@ -1401,7 +1431,7 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 7. **Enforced security ordering:** expanded agent/generated-code capability — including experiments — remains absent or inert until isolation, permissions, quotas, audit privacy and recovery gates pass.
 8. **Strengthened validation infrastructure:** physical-device evidence, dependency provenance/SBOM, reproducible builds, airplane-mode/monitored-network isolation and pre-registered numerical thresholds are mandatory acceptance infrastructure.
 9. **Bounded future-technology claims:** PQC, ZKP and fine-tuning readiness means interfaces, migration preparedness, accurate labels and isolated evidence only — not premature capability claims.
-10. **Reconciled final gate evidence:** the plan now records the final reviewed head `bf8aa6d1cd6ddc17466de78648e2178bdca62813`, exact-head CI run `53070922167` and merge `4b2c1125e3acce79b852e1a332aebf6195fe8dd4` as the accepted baseline.
+10. **Reconciled current gate evidence:** the plan now distinguishes the earlier successful Round-10 exact-head CI from the newer substantive Round-11 head, whose fresh CI evidence remains required.
 
 | Corrective requirement | Where resolved |
 |---|---|
@@ -1416,20 +1446,36 @@ Superseded documents must be marked explicitly. Contradictory statements should 
 | PQC/ZKP/fine-tuning readiness without premature claims | §9.6 and §10.3; ADR-042-011 |
 | Latest PR #7 evidence and contradiction reconciliation | §3 and this readiness assessment |
 
-### Phase 4.1 readiness
+### Phase 4.1 readiness (inherited snapshot; refresh required)
 
-**Accepted and merged.** Final reviewed head `bf8aa6d1cd6ddc17466de78648e2178bdca62813` passed exact-head CI run `53070922167` and was merged on `main` as `4b2c1125e3acce79b852e1a332aebf6195fe8dd4`. The accepted evidence includes memory peak/retention rows for 1,001, 10,000 and 100,001 records, negative-control detection, standard/constrained artifact validation, seven mid-restoration process-death boundaries, concurrency, corruption, recovery, WAL/cutover/destruction-authorization and constrained-memory evidence.
+**Not ready for acceptance on the recorded evidence.** The earlier exact-head pass on `5fcbaff` is positive evidence for the Round-10 corrections, but the recorded substantive Round-11 head `d267c5627ed931f3e3fa4554139eaf0e6fdba4f9` contains production and test changes since that pass and therefore requires its own exact-head CI/artifact evidence. Before acceptance, the following must be true on one exact final commit:
+
+- during-export peak and post-export retention memory evidence passes for 1,001, 10,000 and 100,001 records;
+- the deliberately buffering negative control exceeds the streaming budgets;
+- managed/native/RSS evidence is collected, artifact-published and independently validated;
+- mid-restoration host-orchestrated process death passes all seven lifecycle boundaries;
+- concurrency, corruption, recovery, WAL/cutover/destruction-authorization and constrained-memory evidence is green;
+- documentation classifications match the actual executed evidence;
+- the Round-11-required consecutive complete exact-head verification runs finish successfully and are independently artifact-validated;
+- the user explicitly accepts Phase 4.1.
+
+Passing CI alone remains insufficient.
 
 ### Phase 4.2 readiness
 
-**Ready for gated Phase 4.2A implementation.** The consolidated architecture includes the corrected dependency graph, distribution strategy, offline reference application sequencing, measurable AI/RAG/vector/scheduling gates, agent-privacy controls, persistence-cutover invariants, canonical schema requirements, H.1–H.5 platform sequencing, validation infrastructure and numerical benchmark methodology. Only Phase 4.2A foundations are authorized; later milestones remain blocked until their own evidence and explicit approval.
+**Recommended for founder acceptance as a frozen planning baseline; not ready to implement until the pre-implementation gate passes.** Revision 3 adds mandatory per-host offline AI/RAG/runtime minima, named implementation owners for toolchain/runtime contracts and adapters, S0 versus F security ordering, lossless post-cutover rollback and exact-head approval consistency. No new runtime or production capability is claimed. The inherited PR #7 snapshot was not independently rechecked in this documentation-only revision. The founder must approve the ADRs and authorize A after Phase 4.1 formal acceptance and authorized merge.
 
 ### Remaining blockers
 
-1. exact-head CI and independent review for the Phase 4.2A implementation itself;
-2. pre-registered numerical baseline values in `4.2A` before performance comparisons;
-3. physical-device and toolchain feasibility evidence in `4.2B` before any user-ready offline-compilation capability claim;
-4. explicit human authorization before any Rust production-persistence authority transfer.
+1. final Round-11 PR #7 head and emulator CI/artifact evidence;
+2. reconciliation of the Round-10/Round-11 evidence matrix with that exact evidence;
+3. formal human acceptance of Phase 4.1;
+4. merge approval for PR #7;
+5. pre-registered numerical baseline values in `4.2A` before performance comparisons;
+6. physical-device and toolchain feasibility evidence in `4.2B` before any user-ready offline-compilation capability claim;
+7. explicit human authorization before any Android Rust production-persistence authority transfer;
+8. declared reference configurations and registered budgets per host/capability, including a founder decision if an intended mandatory capability proves infeasible;
+9. validated post-cutover lossless reversal, host-specific isolation and actual local AI/RAG/toolchain execution evidence at the relevant milestones. These are future implementation gates, not reasons to reopen the planning design.
 
 ## 22. Bottom line
 

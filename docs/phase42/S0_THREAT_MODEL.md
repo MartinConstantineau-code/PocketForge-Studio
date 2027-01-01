@@ -13,16 +13,18 @@
 
 - Generated application code and generated dependencies.
 - AI instructions, retrieved content and model output.
-- Malicious or compromised packages, models and toolchains.
+- Malicious or compromised packages, models and toolchains, including dependency/model supply-chain substitution.
 - WebView content attempting bridge abuse, origin confusion or renderer compromise.
 - Future coding agents attempting privilege expansion or cross-project leakage.
+- Local key-custody compromise through exposed keys, credentials, diagnostics or unsafe inter-process surfaces.
+- Destructive recovery/rollback paths that delete valid user data or trusted recovery evidence.
 - Unsafe FFI/memory corruption and malformed serialized messages.
 
 ## Required containment properties before expanded capability
 
 | Property | 4.2A status | Required before capability expansion |
 |---|---|---|
-| External-network isolation test | implemented for Linux namespaces where supported | Android/Linux/Windows/Web platform-specific evidence |
+| External-network isolation test | implemented for Linux namespaces where supported, with predeclared versus unexpected egress classified by policy; no predeclared egress exists in 4.2A | Android/Linux/Windows/Web platform-specific evidence and application-level monitoring |
 | Production test-hook exclusion | **runtime-verified in assembled release APK DEX**: production bridge method absent; instrumentation-only subclass preserved | physical-device validation and canonical bridge schema hardening |
 | Project filesystem isolation | **runtime-verified on Linux bubblewrap for disposable research workloads** | Android filesystem mediation and physical-device evidence |
 | Resource quotas | **partially runtime-verified**: S0 enforces CPU seconds, virtual memory and output-file size on Linux | platform parity, process-count enforcement and cancellation measurements |

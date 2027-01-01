@@ -58,9 +58,33 @@ for dart in flutter_lib.rglob("*.dart") if flutter_lib.exists() else []:
     if "/src/rust/" in rel or ".g.dart" in dart.name:
         continue
     text = dart.read_text()
-    for forbidden in ["sqflite", "path_provider", "CREATE TABLE", "DROP TABLE", "sqlcipher"]:
+    for forbidden in [
+        "sqflite",
+        "path_provider",
+        "shared_preferences",
+        "permission_handler",
+        "CREATE TABLE",
+        "DROP TABLE",
+        "sqlcipher",
+    ]:
         if forbidden.lower() in text.lower():
-            fail(f"Flutter persistence ownership violation in {rel}: {forbidden}")
+            fail(f"Flutter persistence/privileged ownership violation in {rel}: {forbidden}")
+    for forbidden in ["MethodChannel(", "EventChannel("]:
+        if forbidden in text:
+            fail(f"Flutter direct platform-channel violation in {rel}: use generated Pigeon/FRB contracts instead of {forbidden}")
+    # Domain validation must remain single-owner Rust logic rather than a second
+    # hand-written implementation hidden in the presentation layer. Generated
+    # bindings are exempt above; constructor fields alone are not a violation.
+    semantic_duplication = [
+        "normalizedProjectId =",
+        "normalizedProjectId=",
+        "schemaVersion >",
+        "schemaVersion !=",
+        "schemaVersion <",
+    ]
+    for forbidden in semantic_duplication:
+        if forbidden in text:
+            fail(f"Flutter semantic domain-duplication violation in {rel}: {forbidden}")
 
 # Kotlin production and bridge code must not implement Rust bridge or cross-platform domain logic.
 for kt in list((ROOT / "app/src/main").rglob("*.kt")) + list((ROOT / "apps/studio_flutter/android/app/src/main").rglob("*.kt")):
@@ -68,6 +92,22 @@ for kt in list((ROOT / "app/src/main").rglob("*.kt")) + list((ROOT / "apps/studi
     for forbidden in ["flutter_rust_bridge", "pocketforge_core", "CREATE TABLE IF NOT EXISTS projects"]:
         if forbidden in text:
             fail(f"Kotlin boundary violation in {kt.relative_to(ROOT)}: {forbidden}")
+
+shell_kotlin_root = ROOT / "apps/studio_flutter/android/app/src/main"
+if shell_kotlin_root.exists():
+    for kt in shell_kotlin_root.rglob("*.kt"):
+        if kt.name.endswith(".g.kt"):
+            continue
+        text = kt.read_text()
+        for forbidden in [
+            "normalizedProjectId =",
+            "normalizedProjectId=",
+            "schemaVersion >",
+            "schemaVersion !=",
+            "schemaVersion <",
+        ]:
+            if forbidden in text:
+                fail(f"Kotlin semantic domain-duplication violation in {kt.relative_to(ROOT)}: {forbidden}")
 
 # TypeScript development tooling must compile to a checked-in-source-compatible dist artifact in CI,
 # but generated dist output is not committed.
@@ -102,6 +142,11 @@ if debug_hook.exists():
 # Security and lifecycle foundation artifacts introduced in 4.2A must remain present.
 for required_foundation in [
     "tools/s0_containment.py",
+    "tools/offline_network_policy.json",
+    "docs/phase42/MONOREPO_LAYOUT.md",
+    "platform/README.md",
+    "generated/README.md",
+    "toolchain/README.md",
     "apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidOperationRegistry.kt",
 ]:
     require(required_foundation)

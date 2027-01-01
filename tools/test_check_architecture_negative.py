@@ -65,6 +65,21 @@ def main() -> None:
         target = repo / "apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidCapabilityApi.g.kt"
         target.write_text(target.read_text().replace("completeOperation", "removedCompleteOperation"))
 
+    def semantic_domain_duplication(repo: Path):
+        target = repo / "apps/studio_flutter/lib/main.dart"
+        target.write_text(target.read_text() + "\n// if (schemaVersion > 1) normalizedProjectId = id;\n")
+
+    def direct_platform_channel(repo: Path):
+        target = repo / "apps/studio_flutter/lib/main.dart"
+        target.write_text(target.read_text() + "\n// MethodChannel('direct-privileged')\n")
+
+    def kotlin_semantic_domain_duplication(repo: Path):
+        target = repo / "apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/MainActivity.kt"
+        target.write_text(target.read_text() + "\n// if (schemaVersion > 1) normalizedProjectId = id\n")
+
+    def missing_offline_policy(repo: Path):
+        (repo / "tools/offline_network_policy.json").unlink()
+
     expect_rejected("Flutter persistence ownership violation", flutter_persistence)
     expect_rejected("Rust core external dependency violation", core_dependency)
     expect_rejected("active release test hook", release_hook_active)
@@ -73,6 +88,10 @@ def main() -> None:
     expect_rejected("missing S0 containment harness", missing_containment)
     expect_rejected("missing Android operation registry", missing_android_registry)
     expect_rejected("missing generated lifecycle binding", missing_generated_lifecycle)
+    expect_rejected("semantic domain duplication in Flutter", semantic_domain_duplication)
+    expect_rejected("direct Flutter platform channel", direct_platform_channel)
+    expect_rejected("semantic domain duplication in Kotlin", kotlin_semantic_domain_duplication)
+    expect_rejected("missing offline network policy", missing_offline_policy)
     print("architecture boundary negative controls passed")
 
 

@@ -22,6 +22,8 @@ The controlling architecture inputs are preserved in this repository at:
 - `docs/phase42/adr/ADR-042-001-020.md`
 - `docs/phase42/revision-3/DOCUMENTATION_INDEX.md`
 
+Those Revision 3 files intentionally retain their frozen pre-acceptance snapshot wording. This acceptance record supersedes only their historical Phase 4.1 gate status; it does not amend their technical architecture, mandatory scope or acceptance gates.
+
 Phase 4.2A implements only the architecture-foundations milestone. It does not implement B.1/B.2, Rust persistence authority, production UI replacement, AI-engine abstraction beyond contracts/probes, agent execution isolation beyond the S0 containment foundation, or H-series platform acceptance.
 
 ## Branch provenance

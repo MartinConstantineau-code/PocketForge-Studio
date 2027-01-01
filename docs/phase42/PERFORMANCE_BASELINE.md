@@ -32,6 +32,37 @@ python3 tools/check_workflow_performance_regression.py \
 
 The validators reject stale, missing, malformed, mismatched, nonfinite or nonnumeric evidence. They validate the exact 40-character reviewed head SHA, measurement schema version, device class, build configuration, required repetition count, metadata, APK digest and monotonic median/worst relationships. Streaming-memory regression evidence must contain exactly five repetitions for duration, managed-heap increase and RSS increase; the aggregate fields must equal the repetition medians. The unchanged pre-registered median thresholds remain enforced, and additional 120%-of-baseline worst-repetition thresholds are enforced without weakening those medians. Negative-control tests prove stale evidence, malformed evidence, threshold regressions, missing repetitions, aggregate/repetition mismatches, worst-repetition regressions and nonfinite values are rejected.
 
+
+## Registration procedure for new capabilities and hosts
+
+Before a candidate implementation is compared, the owning milestone must register the measurement in the milestone acceptance document and, where machine validation applies, in the machine-readable baseline artifact. Registration must happen before the comparison and must include:
+
+1. metric name, unit, workload, exact input/data class and correctness requirement;
+2. host or device class, OS/API/ABI/browser, memory, storage and build configuration;
+3. repetition count, aggregation rule, median regression limit, worst-repetition limit and maximum tolerated environmental variance;
+4. hard failure conditions independent of averages, including corruption, data loss, deadlock, missing evidence, incorrect revision or inability to cancel;
+5. artifact schema version, required companion metadata and whether failure blocks the capability or the entire milestone;
+6. the isolated exploratory baseline source when no accepted baseline exists, frozen before a separate candidate implementation is tested.
+
+Threshold changes require recorded justification and explicit founder approval before comparison. Correctness, security, privacy and data-integrity failures cannot be traded away.
+
+## Mandatory-versus-optional performance gate matrix
+
+| Gate | 4.2A classification | Evidence rule |
+|---|---|---|
+| exact revision/device/build/schema validation | mandatory now | stale, malformed, missing or mismatched evidence fails CI |
+| accepted Android startup/package/PSS baseline | mandatory now | measured in controlled emulator CI on every exact head |
+| accepted streaming backup memory/duration baseline | mandatory now | five repetitions, median consistency, median and worst thresholds in standard controlled environment |
+| existing backup/restore workflow baseline | mandatory now | exact-head standard workflow evidence passes registered thresholds |
+| buffering negative control | mandatory now | must remain detectably outside streaming memory behavior |
+| Android physical-constrained/reference devices | mandatory before user-ready mobile claims, deferred after 4.2A | emulator evidence is never relabeled physical-device evidence |
+| new host/capability budgets | mandatory before the candidate comparison in that later milestone | registered using the procedure above; not retroactively tuned |
+| additional exploratory measurements | optional | may inform design but cannot substitute for mandatory gates |
+
+## Versioned evidence schema
+
+Startup evidence uses `pocketforge.android.performance/v1` with schema version 2. Workflow evidence uses the CSV/JSON schema enforced by `tools/validate_downloaded_artifact.py`, including exact revision, environment, device metadata, repetition fields and validation status. Schema additions must be additive or given a new schema version; consumers must reject unsupported or malformed versions rather than guessing.
+
 ## Interpretation rule
 
 Startup timing and RSS on an emulator are host-, emulator-state- and memory-pressure-sensitive. Historical exact-head Phase 4.1 workflow artifacts showed materially different single-run RSS and managed-occupancy values even when code did not change; single-run comparisons were therefore not reliable regression evidence. The corrective methodology uses repeated measurements and median/worst statistics rather than silently widening thresholds. RSS still includes transient resident and reclaimable pages, so it is corroborating evidence rather than a precise live-object measurement; native heap and post-GC retention must be evaluated with it. Therefore:

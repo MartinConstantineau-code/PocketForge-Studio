@@ -7,7 +7,8 @@
 | Requirement | 4.2A result | Evidence location |
 |---|---|---|
 | Preserve accepted Phase 4.1 baseline | recorded merge/reviewed-head SHAs and exact CI run | `docs/phase42/PHASE_4_1_ACCEPTANCE_RECORD.md` |
-| Technology ownership | explicit matrix and executable positive/negative boundary checks | `docs/phase42/TECHNOLOGY_OWNERSHIP.md`, `tools/check_architecture.py`, `tools/test_check_architecture_negative.py` |
+| Technology ownership | explicit matrix, documented/anchored monorepo layout and executable positive/negative boundary checks including semantic-duplication rejection | `docs/phase42/TECHNOLOGY_OWNERSHIP.md`, `docs/phase42/MONOREPO_LAYOUT.md`, `tools/check_architecture.py`, `tools/test_check_architecture_negative.py` |
+| Frozen Revision 3 baseline and documentation consistency | authoritative final plan/ADR/index embedded as a frozen baseline, current acceptance separated, consistency positive/negative checks | `docs/phase42/revision-3`, `tools/check_documentation_consistency.py`, `tools/test_documentation_consistency_negative.py` |
 | ADR implementation status | approved ADR baseline mapped to implemented/deferred 4.2A evidence | `docs/phase42/ADR_4_2A_IMPLEMENTATION.md` |
 | Minimal Rust core | dependency-minimal project validation, typed schema errors and resource-admission contracts | `core/pocketforge_core` |
 | Experimental Flutter shell | separate shell, production Compose app untouched | `apps/studio_flutter` |
@@ -16,13 +17,29 @@
 | Android/Linux/Windows/Web CI foundations | exact-head workflow jobs for architecture, Linux runtime, Android emulator runtime, Windows runtime smoke and web runtime smoke | `.github/workflows/android-ci.yml` |
 | Dependency provenance/lockfiles/SBOM | Gradle/Cargo/pub/npm lockfiles plus deterministic expanded SBOM generator | `docs/phase42/DEPENDENCY_PROVENANCE.md`, `tools/generate_sbom.py` |
 | Reproducible-build verification | bit-for-bit rebuild check for Rust core, TypeScript devtools and Android debug artifact; broader artifact claims remain limited | `tools/verify_reproducible_builds.py` |
-| Revision-bound evidence validation | strict exact-SHA/schema/device/build/repetition validation for performance evidence and downloaded artifacts | `tools/check_performance_regression.py`, `tools/check_workflow_performance_regression.py`, `tools/devtools/src/validate-evidence.ts` |
+| Revision-bound evidence validation | strict exact-SHA/schema/device/build/repetition validation for performance evidence and downloaded artifacts, plus registered new-capability procedure and mandatory/optional gate matrix | `tools/check_performance_regression.py`, `tools/check_workflow_performance_regression.py`, `tools/devtools/src/validate-evidence.ts`, `docs/phase42/PERFORMANCE_BASELINE.md` |
 | S0 containment | threat model, Linux disposable bubblewrap harness, resource limits, negative denial tests, explicit skip/fail/verified states and offline network probe | `research/s0`, `docs/phase42/S0_THREAT_MODEL.md`, `tools/s0_containment.py` |
 | Production WebView hooks | production bridge no longer exposes `testCheckpointHit`; instrumentation-only subclass preserves process-death tests; assembled release DEX verified | `OfflineAppRuntimeWebView.kt`, `ProcessDeathTest.kt`, `tools/verify_release_js_interface.py` |
 | Performance baseline | accepted emulator baseline and numerical thresholds preserved; startup/workflow regression validation integrated into CI | `docs/phase42/performance/baseline-android.json`, `docs/phase42/PERFORMANCE_BASELINE.md` |
 | Corrective review mapping | every independent finding mapped to implementation, evidence and residual limitations | `docs/phase42/PHASE_4_2A_CORRECTIVE_REVIEW.md` |
 | Residual risks | explicit register of open/partially mitigated limitations | `docs/phase42/PHASE_4_2A_RESIDUAL_RISKS.md` |
 | Phase 4.1 preservation | production Kotlin/SQLCipher persistence, recovery tests and Compose UI not migrated or replaced | no production cutover in diff |
+
+## Final Revision 3 acceptance-gate mapping
+
+| Final 4.2A gate | Status | Evidence / honest limit |
+|---|---|---|
+| exact base SHA and Phase 4.1 merge SHA recorded | implemented | `PHASE_4_1_ACCEPTANCE_RECORD.md` |
+| no user-facing behavior change | runtime-preserved | production Compose/persistence behavior preserved; backup internals are faster/lower-memory but format-compatible |
+| dependency checks reject forbidden UI imports/direct persistence or privileged calls; semantic duplication controlled | runtime-verified negative controls | static boundary heuristics, not future multi-language parity proof |
+| release APK contains no production test checkpoint bridge hook | runtime-verified | assembled release APK DEX inspection |
+| FRB/Pigeon proof executed with typed round trips, bounded lifetimes, cancellation, errors, ordering and UI responsiveness | runtime-verified on Android/Linux/Windows shell probes | not production scheduler/capability authority; panic containment is partially verified through poisoned-registry tests rather than a deliberate cross-FFI panic harness |
+| Web proof includes COOP/COEP/WASM evidence or explicit unsupported status | partially verified | real cross-origin-isolated Rust/WASM validation smoke; full Web lifecycle/persistence not claimed |
+| dependency inventory pinned or documented exceptions | partially verified | lockfiles/SBOM/provenance implemented; license/vulnerability compliance automation remains open |
+| reproducible-build harness proves selected artifact or records nondeterminism | partially verified | same-environment bit-for-bit Rust/TypeScript/Android debug artifact evidence; cross-machine/signed-release claims unresolved |
+| offline network-isolation harness distinguishes predeclared from unexpected use | partially verified | policy-aware real namespace connectivity probe with empty egress policy; not an application firewall or Android monitor |
+| no mandatory Node.js service, Go service or cloud dependency | verified | TypeScript tooling is build/verification tooling only; Go absent |
+| S0 negative tests deny file/network access and terminate workloads; evidence schema/thresholds registered | runtime-verified with explicit unsupported boundary | process-count/fork-bomb containment remains unsupported |
 
 ## Verification evidence summary
 
@@ -34,7 +51,7 @@ Local corrective-pass evidence before the final push:
 - Android API 35 emulator integration: 7/7 passed, including the same FRB lifecycle coverage plus Pigeon capability lookup, typed unsupported-capability errors and cancellation.
 - Android operation-registry JVM tests: passed, including completion/cleanup, expiration, bounded retention, shutdown, malformed IDs, concurrent duplicate starts, repeated operations and registry recreation.
 - S0 containment: all eight positive/negative checks verified locally for workspace write, filesystem denial, network denial, memory limit, file-size limit, CPU limit, timeout termination and cleanup.
-- Architecture controls: positive check passed; negative controls rejected forbidden dependencies, production hook reintroduction, missing lifecycle bindings and missing containment artifacts.
+- Architecture controls: positive check passed; negative controls rejected forbidden dependencies, production hook reintroduction, missing lifecycle bindings, missing containment artifacts, missing offline policy, direct platform-channel use and semantic domain duplication. Documentation consistency positive/negative controls passed for final baseline sections, ADR coverage, acceptance-state staleness, broken links and benchmark registration requirements. Offline network classification controls passed without depending on host connectivity.
 - Performance controls: strict startup/schema validator positive and negative tests passed; workflow regression comparator negative controls passed, including missing repetitions, aggregate/repetition mismatch and worst-repetition regression rejection. Local instrumented evidence verified five-repetition streaming memory rows and a deliberately buffering control that the benchmark detected. Repeated CI evidence exposed platform-PBKDF2 transient-memory churn; the root cause was corrected with Bouncy Castle's allocation-stable standard PKCS5S2 implementation, with pre-replacement runtime key comparison plus independently generated ASCII/Unicode compatibility fixtures and no threshold loosening.
 - Release security: unsigned release APK assembled for explicit verification; DEX inspection passed with production bridge methods present and `testCheckpointHit` absent.
 - SBOM generation: passed with 656 locked components after adding the Flutter Android lockfile and new Rust dependency coverage.
@@ -66,13 +83,14 @@ Backup/restore workflow baselines are machine-registered in `docs/phase42/perfor
 4. Windows evidence is shell runtime smoke only; no production Windows support claim is made.
 5. Web uses generated Rust/WASM artifacts and a cross-origin-isolated local smoke test. Browser persistence, COOP/COEP deployment constraints, WASM threading behavior and browser durability remain unaccepted. The release web build still emits upstream warnings about unstable WASM atomics and an `invalid_runtime_check_with_js_interop_types` lint inside `flutter_rust_bridge` 2.13.0; those warnings are evidence limitations, not silently resolved defects.
 6. Android emulator evidence is not physical-device evidence. Startup comparisons require the registered emulator configuration and controlled host conditions.
-7. Offline/network containment currently proves Linux namespace behavior; it does not yet prove Android generated-app network isolation.
+7. Offline/network containment currently proves Linux namespace behavior with a policy-aware connectivity probe; it is not a complete application firewall and does not yet prove Android generated-app network isolation.
 8. S0 process-count/fork-bomb containment is incomplete; CPU, memory and file-size limits are verified but process-count limiting is not claimed.
 9. The production WebView bridge no longer exposes the test-only method, but the inert release `MutationTestCheckpoints` compatibility shim still exists in release bytecode as a fail-safe.
 10. Reproducibility is proven only for selected artifacts in the same environment. Signed release APKs and all Flutter platform artifacts are not yet cross-machine bit-for-bit reproducibility claims.
 11. Gradle lockfiles pin versions without artifact digests; Flutter engine runtime artifacts require a future provenance strategy because legitimate ABI filtering prevents global runtime locking.
 12. Bouncy Castle is a broad cryptographic dependency introduced for allocation-stable PBKDF2. It is version-locked and not registered as a global provider, but vulnerability/license tooling and optional future minimization remain open.
-13. Go is absent. Any future introduction requires a separate written justification.
+13. Semantic-duplication checks reject known reimplementation patterns in experimental adapters, but they are static boundary controls rather than a future multi-language parity suite.
+14. Go is absent. Any future introduction requires a separate written justification.
 
 ## Rollback procedures
 
@@ -106,5 +124,5 @@ New foundation jobs are additive. Reverting workflow job definitions does not af
 - [ ] S0 containment evidence distinguishes verified, failed and skipped capabilities and does not claim unsupported process-count containment.
 - [ ] Release test-hook exclusion is verified in the assembled release APK DEX.
 - [ ] Startup and workflow performance evidence passes strict exact-SHA/schema/device/build validation without weakened thresholds.
-- [ ] Negative architecture and performance controls pass.
+- [ ] Negative architecture, documentation-consistency and performance controls pass.
 - [ ] No production persistence migration, Compose replacement, destructive schema change or mandatory cloud dependency was introduced.

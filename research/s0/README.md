@@ -29,6 +29,8 @@ The harness verifies:
 
 Result status is explicit: `verified`, `failed` or `skipped`. Exit code `77` means the host cannot support the mandatory containment mechanism and no containment result is claimed.
 
+Offline network evidence is policy-aware: `tools/offline_network_policy.json` declares predeclared egress separately from unexpected egress. The Phase 4.2A list is empty because no offline workflow requires external network access; any reachable external endpoint is therefore unexpected. The probe is a connectivity/policy control, not a complete application firewall.
+
 ## Known limitation
 
 Linux process-count limits are not enforced in this milestone because a per-user `RLIMIT_NPROC` low enough to contain fork bombs breaks namespace creation on shared CI hosts. CPU, memory and output-file limits are enforced, but fork-bomb containment remains incomplete and must not be claimed.

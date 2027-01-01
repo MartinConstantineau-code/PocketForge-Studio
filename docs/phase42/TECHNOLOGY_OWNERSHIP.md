@@ -19,10 +19,12 @@
 
 1. The Rust core is dependency-minimal and platform-independent.
 2. Flutter calls Rust only through generated flutter_rust_bridge bindings.
-3. Flutter calls Android capabilities only through generated Pigeon bindings.
+3. Flutter calls Android capabilities only through generated Pigeon bindings; direct ad-hoc platform channels, persistence plugins and privileged plugins are rejected in the experimental shell.
 4. Kotlin supplies host capabilities and does not duplicate validation or scheduling policy.
 5. TypeScript tooling validates revision-bound evidence and is not required by end users.
 6. Production persistence remains the Phase 4.1 Kotlin/SQLCipher implementation.
 7. The experimental Flutter shell is not the production application and must not be represented as a replacement.
 8. Architecture checks fail if Go appears without a written justification.
 9. The production WebView bridge exposes no test-only checkpoint method. Process-death instrumentation adds that method only in Android test bytecode; the release `MutationTestCheckpoints` shim remains behaviorally inert as a fail-safe.
+
+The future monorepo layout for platform adapters, generated runtimes, toolchain plugins, documentation and test harnesses is recorded in `MONOREPO_LAYOUT.md` with documentation-only anchors. Phase 4.2A deliberately avoids speculative runtime frameworks while preserving those ownership boundaries.

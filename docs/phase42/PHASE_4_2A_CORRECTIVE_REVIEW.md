@@ -10,6 +10,7 @@ This document maps the independent review findings to concrete implementation an
 - `prlimit` enforces CPU seconds, virtual-memory size and output-file size.
 - Positive and negative checks cover workspace writes, host-file invisibility, read-only system writes, outbound network denial, memory denial, file-size denial, CPU termination, timeout termination and cleanup.
 - Results distinguish `verified`, `failed` and `skipped`; unsupported hosts exit 77 and produce no containment claim.
+- The threat model explicitly names model/dependency supply-chain compromise, untrusted generated code, cross-project leakage, browser-origin compromise, local key custody and destructive recovery paths.
 
 **Evidence**
 
@@ -50,6 +51,7 @@ This document maps the independent review findings to concrete implementation an
 - CI exposed a real fixed-cost memory regression in the platform PBKDF2 provider: repeated 120,000-iteration derivations caused multi-megabyte transient RSS even for tiny exports. Exact-head pre-correction run `53091719072` at `447db1d019a6bf5d8d23c06faadca8acf395407a` rejected 1,001-row median/worst RSS of 2,555,904/2,674,688 bytes against limits 1,148,928/1,253,376 and 100,001-row median/worst RSS of 4,739,072/4,833,280 bytes against limits 4,068,556/4,438,426. The root cause was corrected by using Bouncy Castle's allocation-stable PKCS5S2 implementation for the same standard PBKDF2-HMAC-SHA256 construction. Before replacement, the platform-provider and Bouncy Castle derivations were runtime-compared successfully for ASCII and Unicode passphrases; permanent independently generated fixed-container tests now preserve that compatibility. Local small-export RSS medians fell from roughly 1.9 MiB to roughly 0.2 MiB while existing median thresholds were not loosened.
 - CI now measures startup performance in `flutter-android-smoke` and validates workflow artifacts in `encrypted-storage`.
 - The emulator CI configuration is aligned to the registered 480x800, 240 dpi, 512 MiB, 4-core measurement environment.
+- `docs/phase42/PERFORMANCE_BASELINE.md` now records the new-capability registration procedure, mandatory-versus-optional gate matrix and versioned evidence schema required by the final Revision 3 baseline.
 
 **Evidence**
 
@@ -96,7 +98,8 @@ This document maps the independent review findings to concrete implementation an
 - FRB/Pigeon integration coverage now includes callback/state ordering, malformed inputs, typed errors, concurrent operations, cancellation propagation, timeout/expiration, UI responsiveness, panic/poison containment and sync/async overhead diagnostics.
 - CI regenerates FRB and Pigeon bindings using pinned Flutter/FRB versions and fails on any unexpected generated diff.
 - `tools/check_architecture.py` now requires the S0 harness, Android lifecycle registry, generated lifecycle bindings, Flutter Android lockfile and absence of production `testCheckpointHit`.
-- `tools/test_check_architecture_negative.py` proves mutated forbidden dependencies, production hook reintroduction, missing lifecycle bindings and missing containment artifacts are rejected.
+- `tools/test_check_architecture_negative.py` proves mutated forbidden dependencies, production hook reintroduction, missing lifecycle bindings, missing containment artifacts, missing offline-network policy, direct platform-channel use and semantic domain-duplication patterns are rejected.
+- `tools/check_documentation_consistency.py` plus negative controls now detect missing final Revision 3 sections, broken frozen-baseline links, incomplete ADR status coverage, missing benchmark registration documentation and stale current acceptance statements.
 
 **Evidence**
 
@@ -114,9 +117,15 @@ This document maps the independent review findings to concrete implementation an
 - SBOM generation now includes the Flutter Android lockfile, the Rust `futures-timer` dependency and the Bouncy Castle dependency now used in production; local generation produced 656 components.
 - TypeScript evidence validation now recognizes explicit `evidenceRevision` keys in addition to existing revision fields.
 
+**Final-baseline reconciliation**
+
+After the first green corrective run, the founder supplied the final Revision 3 planning package. That package was materially newer than the copy initially embedded in this branch, especially §12.4, §14.1, the strengthened 4.2A gates and implementation-review protocol. The branch now embeds that authoritative package as a frozen baseline. The only adaptations are repository-local filenames/links; historical pre-acceptance wording is preserved intentionally and superseded only by `PHASE_4_1_ACCEPTANCE_RECORD.md`. Additional controls were added for documentation consistency, semantic-duplication rejection, offline egress policy classification, monorepo-layout ownership and benchmark registration/gate documentation.
+
 **Residual gaps**
 
 - Cross-machine reproducibility, physical-device validation, license/vulnerability compliance and Android generated-app containment remain deferred/open.
+- Offline network evidence is a policy-aware connectivity probe inside a real Linux namespace, not a complete application-level firewall or Android monitor.
+- Semantic-duplication controls reject known reimplementation patterns in experimental adapters; because production domain authority has not migrated, there is not yet a multi-language parity matrix to execute.
 - Full exact-head CI remains the authoritative final evidence.
 
 ## Readiness statement
