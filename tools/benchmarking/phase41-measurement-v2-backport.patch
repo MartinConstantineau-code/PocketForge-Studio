@@ -1,5 +1,5 @@
 diff --git a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
-index ab2ec70..3b442b1 100644
+index ab2ec70..8e132a5 100644
 --- a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
 +++ b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
 @@ -528,25 +528,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
@@ -137,7 +137,7 @@ index ab2ec70..3b442b1 100644
              repo.projects.first().forEach { repo.deleteProject(it.id) }
          }
      }
-@@ -643,25 +675,136 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -643,25 +675,158 @@ class Phase41FinalCorrectiveInstrumentedTest {
                  repo.restoreEncryptedBackup("p108bw".toCharArray(), backupUri)
              }
              assertEquals(1, report.restoredProjects)
@@ -238,7 +238,8 @@ index ab2ec70..3b442b1 100644
 +        initialExport: com.example.data.local.MemoryProfiler.Measurement? = null,
 +        initialRestore: com.example.data.local.MemoryProfiler.Measurement? = null,
 +        repetitions: Int = 3,
-+        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null
++        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null,
++        primeWithCompleteRoundTrip: Boolean = false
 +    ): RepeatedRoundTripMeasurements {
 +        require((initialExport == null) == (initialRestore == null)) {
 +            "initial export and restore measurements must be supplied together"
@@ -250,6 +251,27 @@ index ab2ec70..3b442b1 100644
 +            restoreMeasurements += initialRestore
 +        }
 +        var backupBytes = backupFile.length()
++        if (primeWithCompleteRoundTrip) {
++            // Arrangement normalization, not a dropped measurement: the initially seeded
++            // database is physically different from a database produced by the restore
++            // path. One unrecorded complete cycle makes every measured export start from
++            // the same restored-workload arrangement instead of mixing first-generation
++            // and post-restoration physical state. Repetition zero runs the same
++            // scenario-specific failure arrangement when one is required.
++            val included = selectIncluded(repo.projects.first())
++            if (included.isEmpty()) {
++                throw IllegalStateException("round-trip arrangement primer has no active workload to export")
++            }
++            backupFile.delete()
++            val primerExport = repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
++            assertTrue("round-trip arrangement primer export must succeed: ${primerExport.code} ${primerExport.detail}", primerExport.success)
++            included.forEach { repo.deleteProject(it.id) }
++            prepareBeforeMeasuredRestore?.invoke(0)
++            val primerReport = repo.restoreEncryptedBackup(passwordProvider(), backupUri)
++            assertEquals("round-trip arrangement primer must restore the complete workload", expectedRestoredProjects, primerReport.restoredProjects)
++            assertTrue("round-trip arrangement primer errors: ${primerReport.errors}", primerReport.errors.isEmpty())
++            verifyRestored()
++        }
 +        while (exportMeasurements.size < repetitions) {
 +            val repetition = exportMeasurements.size + 1
 +            val included = selectIncluded(repo.projects.first())
@@ -287,7 +309,7 @@ index ab2ec70..3b442b1 100644
          val (_, repo) = freshRepo()
          kotlinx.coroutines.runBlocking {
              repo.projects.first().forEach { repo.deleteProject(it.id) }
-@@ -671,36 +814,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -671,36 +836,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
              }
              android.util.Log.i("P108Bench", "seeded $count rows in ${seedMs}ms")
 
@@ -363,7 +385,7 @@ index ab2ec70..3b442b1 100644
              assertTrue(
                  "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                  exportM.rssIncreaseMb < 350
-@@ -758,25 +919,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -758,25 +941,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
              }
              assertEquals("100MB workspace restoration must succeed: ${report.errors}", 1, report.restoredProjects)
 
@@ -419,7 +441,7 @@ index ab2ec70..3b442b1 100644
              )
              repo.projects.first().forEach { repo.deleteProject(it.id) }
          }
-@@ -855,7 +1033,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -855,7 +1055,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
 
          // --- Restore the historical backup through the production path ---
          val t0 = System.nanoTime()
@@ -428,7 +450,7 @@ index ab2ec70..3b442b1 100644
              repo.restoreEncryptedBackup("legacy".toCharArray(), android.net.Uri.fromFile(fixtureFile))
          }
          val importMs = (System.nanoTime() - t0) / 1_000_000
-@@ -881,21 +1059,40 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -881,21 +1081,40 @@ class Phase41FinalCorrectiveInstrumentedTest {
          }
          assertTrue("re-export of imported historical project must succeed", exportResult.success)
          repo.deleteProject(restored.id)
@@ -483,7 +505,7 @@ index ab2ec70..3b442b1 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          fixtureFile.delete(); reexportFile.delete()
-@@ -1011,9 +1208,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1011,9 +1230,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
          val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
          assertEquals("every record must survive the genuine interruption + retry", 1_000L, count)
          assertTrue("no duplicated projects after retry", repo2.projects.first().count { it.name == "P108Interrupt" } == 1)
@@ -523,7 +545,7 @@ index ab2ec70..3b442b1 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          repo2.projects.first().forEach { repo2.deleteProject(it.id) }
-@@ -1038,52 +1264,70 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1038,52 +1286,74 @@ class Phase41FinalCorrectiveInstrumentedTest {
          val backupFile = java.io.File(ctx.cacheDir, "p108-pressure.pfbak")
          backupFile.delete()
          val backupUri = android.net.Uri.fromFile(backupFile)
@@ -550,8 +572,11 @@ index ab2ec70..3b442b1 100644
 +        // genuine controlled ENOSPC-style restoration failure. Repeating the fault in
 +        // every repetition keeps the series homogeneous; mixing one post-failure retry
 +        // with ordinary clean restores made dispersion measure arrangement differences
-+        // rather than implementation stability. The failed attempt itself remains an
-+        // unmeasured arrangement/correctness step, exactly as in the original protocol.
++        // rather than implementation stability. One unrecorded complete primer cycle also
++        // normalizes the physical database arrangement so the first measured export is not
++        // the only export of the initially seeded rather than restored workload. The failed
++        // attempt itself remains an unmeasured arrangement/correctness step, exactly as in
++        // the original protocol.
 +        val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
 +            val projectsBeforeFailure = repo.projects.first().map { it.id to it.name }
 +            var enospcFired = false
@@ -600,7 +625,8 @@ index ab2ec70..3b442b1 100644
 +            selectIncluded = { projects -> projects.filter { it.name == "P108Pressure" } },
 +            expectedRestoredProjects = 1,
 +            verifyRestored = verifyPressureInventory,
-+            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry
++            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry,
++            primeWithCompleteRoundTrip = true
          )
 -        // The previously valid backup remains usable and intact — incomplete state can
 -        // never be mistaken for a completed backup.
@@ -634,7 +660,7 @@ index ab2ec70..3b442b1 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          repo.projects.first().forEach { repo.deleteProject(it.id) }
-@@ -1099,7 +1343,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1099,7 +1369,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
              try {
                  val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
                  val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
@@ -643,7 +669,7 @@ index ab2ec70..3b442b1 100644
                  if (!f.exists()) f.writeText(header + "\n")
                  val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
                  val revision = args.getString("revision") ?: "local"
-@@ -1111,14 +1355,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1111,14 +1381,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
                  // Do not double-record a scenario that already wrote its row before failing later.
                  val already = f.isFile && f.readText().lines().any { it.startsWith(d.methodName + ",") }
                  if (!already) {
@@ -661,7 +687,7 @@ index ab2ec70..3b442b1 100644
                      f.appendText(row + "\n")
                  }
              } catch (_: Exception) { /* evidence failure must never mask the test failure */ }
-@@ -1132,6 +1373,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1132,6 +1399,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
          extra: String = "",
          backupBytes: Long = -1L,
          recordCount: Long = -1L,
@@ -670,7 +696,7 @@ index ab2ec70..3b442b1 100644
          expectedOutcome: String = "pass",
          actualOutcome: String
      ) {
-@@ -1146,7 +1389,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1146,7 +1415,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
          val api = android.os.Build.VERSION.SDK_INT
          val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
          val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
@@ -679,7 +705,7 @@ index ab2ec70..3b442b1 100644
          val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
          f.parentFile?.mkdirs()
          if (!f.exists()) f.writeText(header + "\n")
-@@ -1154,14 +1397,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1154,14 +1423,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
              if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
                  "\"" + v.replace("\"", "\"\"") + "\"" else v
          fun num(v: Long): String = if (v >= 0) v.toString() else "unavailable"

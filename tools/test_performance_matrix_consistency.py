@@ -96,6 +96,8 @@ require("prepareBeforeMeasuredRestore" in final_corrective_test and "injectStora
         "insufficient-storage benchmark repetitions must be homogeneous post-failure retries")
 require("mixing one post-failure retry" in final_corrective_test and "arrangement differences" in final_corrective_test,
         "insufficient-storage benchmark must document why clean restores are not mixed with recovery retries")
+require("primeWithCompleteRoundTrip = true" in final_corrective_test and "restored-workload arrangement" in final_corrective_test,
+        "insufficient-storage benchmark must normalize first-generation versus restored physical arrangement")
 baseline_script = (ROOT / "tools/revalidate_phase41_baseline.sh").read_text()
 require('getString("enforceMemoryBudgets") != "false"' in regression_test,
         "candidate memory-budget enforcement must default on with an explicit baseline-control opt-out")

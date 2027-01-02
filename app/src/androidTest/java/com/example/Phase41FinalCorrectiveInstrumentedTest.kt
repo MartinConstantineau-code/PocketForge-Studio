@@ -761,7 +761,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
         initialExport: com.example.data.local.MemoryProfiler.Measurement? = null,
         initialRestore: com.example.data.local.MemoryProfiler.Measurement? = null,
         repetitions: Int = 3,
-        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null
+        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null,
+        primeWithCompleteRoundTrip: Boolean = false
     ): RepeatedRoundTripMeasurements {
         require((initialExport == null) == (initialRestore == null)) {
             "initial export and restore measurements must be supplied together"
@@ -773,6 +774,27 @@ class Phase41FinalCorrectiveInstrumentedTest {
             restoreMeasurements += initialRestore
         }
         var backupBytes = backupFile.length()
+        if (primeWithCompleteRoundTrip) {
+            // Arrangement normalization, not a dropped measurement: the initially seeded
+            // database is physically different from a database produced by the restore
+            // path. One unrecorded complete cycle makes every measured export start from
+            // the same restored-workload arrangement instead of mixing first-generation
+            // and post-restoration physical state. Repetition zero runs the same
+            // scenario-specific failure arrangement when one is required.
+            val included = selectIncluded(repo.projects.first())
+            if (included.isEmpty()) {
+                throw IllegalStateException("round-trip arrangement primer has no active workload to export")
+            }
+            backupFile.delete()
+            val primerExport = repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
+            assertTrue("round-trip arrangement primer export must succeed: ${primerExport.code} ${primerExport.detail}", primerExport.success)
+            included.forEach { repo.deleteProject(it.id) }
+            prepareBeforeMeasuredRestore?.invoke(0)
+            val primerReport = repo.restoreEncryptedBackup(passwordProvider(), backupUri)
+            assertEquals("round-trip arrangement primer must restore the complete workload", expectedRestoredProjects, primerReport.restoredProjects)
+            assertTrue("round-trip arrangement primer errors: ${primerReport.errors}", primerReport.errors.isEmpty())
+            verifyRestored()
+        }
         while (exportMeasurements.size < repetitions) {
             val repetition = exportMeasurements.size + 1
             val included = selectIncluded(repo.projects.first())
@@ -1276,8 +1298,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
         // genuine controlled ENOSPC-style restoration failure. Repeating the fault in
         // every repetition keeps the series homogeneous; mixing one post-failure retry
         // with ordinary clean restores made dispersion measure arrangement differences
-        // rather than implementation stability. The failed attempt itself remains an
-        // unmeasured arrangement/correctness step, exactly as in the original protocol.
+        // rather than implementation stability. One unrecorded complete primer cycle also
+        // normalizes the physical database arrangement so the first measured export is not
+        // the only export of the initially seeded rather than restored workload. The failed
+        // attempt itself remains an unmeasured arrangement/correctness step, exactly as in
+        // the original protocol.
         val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
             val projectsBeforeFailure = repo.projects.first().map { it.id to it.name }
             var enospcFired = false
@@ -1312,7 +1337,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
             selectIncluded = { projects -> projects.filter { it.name == "P108Pressure" } },
             expectedRestoredProjects = 1,
             verifyRestored = verifyPressureInventory,
-            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry
+            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry,
+            primeWithCompleteRoundTrip = true
         )
         repeated.exportMeasurements.forEachIndexed { index, measurement ->
             assertTrue(
