@@ -2,13 +2,10 @@
 """Compare CI benchmark workflow artifacts with pre-registered Phase 4.2A thresholds.
 
 Timing measurements are normalized against the accepted baseline re-measured in the
-same controlled CI emulator job only when that control demonstrates an environmental
-slowdown. Shared hosted runners vary in wall-clock speed; the same-job baseline is
-the adverse-environment control. A faster control never scales candidate values
-upward, so the unchanged pre-registered numerical thresholds remain hard ceilings.
-Memory-size and retention budgets are never normalized. Workflow dispersion uses
-warm repetitions because the first workflow repetition contains first-use export or
-restore initialization; that cold cost remains bounded by the median and worst gates.
+same controlled CI emulator job. Shared hosted runners vary in wall-clock speed; the
+same-job baseline is the environmental control. Normalized timing values are then
+compared with the unchanged pre-registered thresholds. Memory-size and retention
+budgets are never normalized.
 """
 from pathlib import Path
 import argparse
@@ -60,11 +57,6 @@ def timing_metric(metric: str) -> bool:
 def median(values: list[float]) -> float:
     ordered = sorted(values)
     return ordered[len(ordered) // 2]
-
-
-def lower_median(values: list[float]) -> float:
-    ordered = sorted(values)
-    return ordered[(len(ordered) - 1) // 2]
 
 
 def rows(path: Path) -> list[dict]:
@@ -185,11 +177,9 @@ def main() -> int:
                 "sourceRow": row,
             }
 
-    # Establish one scenario/metric adverse-slowdown normalization factor from the
-    # accepted baseline re-measured in this same job. Raw aggregate consistency is
-    # validated before any normalization is accepted. The scale is never below one:
-    # a fast host must not make the pre-registered numerical ceiling stricter or
-    # turn environmental speed into apparent implementation evidence.
+    # Establish one scenario/metric timing normalization factor from the accepted
+    # baseline re-measured in this same job. Raw aggregate consistency is validated
+    # before any normalization is accepted.
     for expected in BASELINE["workflows"]:
         scenario = expected["scenario"]
         base_row = baseline_rows.get(scenario)
@@ -215,7 +205,7 @@ def main() -> int:
             if base_median <= 0:
                 errors.append(f"baseline {scenario}.{metric} median must be positive for timing normalization")
                 continue
-            timing_scales[(scenario, metric)] = max(1.0, base_median / registered)
+            timing_scales[(scenario, metric)] = base_median / registered
 
     for expected in BASELINE["workflows"]:
         scenario = expected["scenario"]
@@ -262,18 +252,9 @@ def main() -> int:
             metric_variance = variance.get(metric) or {}
             delta_limit = metric_variance.get("maximumWorstToMedianDelta")
             if delta_limit is not None and comparison > 0 and not retention_metric(metric):
-                # Workflow series include first-use export/restore initialization in run 1.
-                # That cold cost remains bounded by median/worst timing gates, but it is not
-                # a steady-state environmental-dispersion signal. Measure dispersion over
-                # the warm repetitions; streaming-memory repetitions are already warmed up
-                # before measurement and therefore all remain in scope. With two warm
-                # workflow values, the lower median makes this the conservative warm spread.
-                variance_runs = normalized_runs if scenario.startswith("streaming-export-") else normalized_runs[1:]
-                variance_median = lower_median(variance_runs)
-                variance_delta = max(variance_runs) - variance_median
-                if variance_delta > float(delta_limit):
+                if worst - comparison > float(delta_limit):
                     errors.append(
-                        f"{scenario}.{metric} repetition variance: warm worst-to-median delta {variance_delta} exceeds "
+                        f"{scenario}.{metric} repetition variance: worst-to-median delta {worst - comparison} exceeds "
                         f"pre-registered limit {delta_limit}{normalization_note}"
                     )
             if comparison > limit:
