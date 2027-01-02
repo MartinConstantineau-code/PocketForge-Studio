@@ -164,11 +164,26 @@ class PortableBackupManager(private val context: Context) {
         out.write(nonce.size)
         out.write(nonce)
         return object : java.io.FilterOutputStream(out) {
+            // AES/GCM ciphertext length never exceeds plaintext plus authentication
+            // state handled at finalization. Reusing one output buffer avoids allocating
+            // a new byte array for every compressed archive chunk streamed through here.
+            private val cipherBuffer = ByteArray(64 * 1024 + 32)
+            private val singleByte = ByteArray(1)
+
             override fun write(b: ByteArray, off: Int, len: Int) {
-                cipher.update(b, off, len)?.let { out.write(it) }
+                var offset = off
+                var remaining = len
+                while (remaining > 0) {
+                    val chunk = minOf(remaining, cipherBuffer.size - 32)
+                    val produced = cipher.update(b, offset, chunk, cipherBuffer)
+                    out.write(cipherBuffer, 0, produced)
+                    offset += chunk
+                    remaining -= chunk
+                }
             }
             override fun write(b: Int) {
-                write(byteArrayOf(b.toByte()), 0, 1)
+                singleByte[0] = b.toByte()
+                write(singleByte, 0, 1)
             }
             override fun close() {
                 cipher.doFinal()?.let { out.write(it) }

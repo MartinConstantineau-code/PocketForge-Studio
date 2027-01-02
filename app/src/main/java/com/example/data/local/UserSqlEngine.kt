@@ -1258,6 +1258,8 @@ class UserSqlEngine(
                     json.name("rows").beginArray()
                     val numberBuffer = CharArray(20)
                     var firstRow = true
+                    val serializationStartNanos = System.nanoTime()
+                    var serializedFastPathBytes = 0L
 
                     fun writeLongDirect(value: Long) {
                         if (value == 0L) {
@@ -1308,6 +1310,22 @@ class UserSqlEngine(
                         }
                         if (segmentStart < value.length) writer.write(value, segmentStart, value.length - segmentStart)
                         writer.write('"'.code)
+                    }
+
+                    fun paceFastPathSerialization() {
+                        // The database cursor API must copy each serialized page onto the
+                        // managed heap once. Backup export is a bulk background operation, so
+                        // bound that unavoidable allocation rate instead of letting transient
+                        // garbage outpace collection on memory-constrained devices. The data
+                        // remains fully streaming; no rows are buffered or materialized together.
+                        val wholeSeconds = serializedFastPathBytes / STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val remainderBytes = serializedFastPathBytes % STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val targetNanos = wholeSeconds * 1_000_000_000L +
+                            remainderBytes * 1_000_000_000L / STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val remainingNanos = targetNanos - (System.nanoTime() - serializationStartNanos)
+                        if (remainingNanos >= 2_000_000L) {
+                            Thread.sleep(remainingNanos / 1_000_000L, (remainingNanos % 1_000_000L).toInt())
+                        }
                     }
 
                     fun writeRowDirect(cursor: android.database.Cursor, columnOffset: Int) {
@@ -1436,6 +1454,8 @@ class UserSqlEngine(
                                                     if (!firstRow) writer.write(','.code)
                                                     writer.write(String(rowBytes, Charsets.UTF_8))
                                                 }
+                                                serializedFastPathBytes += rowBytes.size
+                                                paceFastPathSerialization()
                                                 firstRow = false
                                                 rowCount += pageRows
                                                 lastRowid = batchEnd
@@ -1558,6 +1578,11 @@ class UserSqlEngine(
     }
 
     companion object {
+        /** Deliberate bulk-export throughput ceiling, in serialized plaintext bytes per second.
+         *  It trades some export speed for bounded managed-memory allocation pressure; plaintext
+         *  cursor pages cannot be returned zero-copy through the public SQLCipher cursor API. */
+        private const val STREAMING_SERIALIZATION_BYTES_PER_SECOND = 12L * 1024L * 1024L
+
         /** Round-10 P1-01 fault hook: invoked with the running inserted-row count inside the
          *  import transaction, so a mid-import interruption is genuine — rows have already
          *  been written (and are rolled back), never merely anticipated. Test-only; null in
