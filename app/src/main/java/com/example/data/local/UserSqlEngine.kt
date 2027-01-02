@@ -1371,9 +1371,9 @@ class UserSqlEngine(
                         if (rowidAlias != null) {
                             val quotedAlias = "\"" + rowidAlias + "\""
                             // Ordered SQL aggregation uses temporary native B-tree storage per page.
-                            // Fifty rows keeps that transient storage inside the pre-registered native
-                            // budget while still bounding the number of keyset queries for large backups.
-                            val batchSize = 50
+                            // One hundred rows keeps that transient storage inside the pre-registered
+                            // native budget while halving keyset-query and cursor churn for large backups.
+                            val batchSize = 100
                             var lastRowid: Long? = null
                             fun quoteSqlIdentifier(identifier: String): String =
                                 "\"" + identifier.replace("\"", "\"\"") + "\""
@@ -1581,7 +1581,7 @@ class UserSqlEngine(
         /** Deliberate bulk-export throughput ceiling, in serialized plaintext bytes per second.
          *  It trades some export speed for bounded managed-memory allocation pressure; plaintext
          *  cursor pages cannot be returned zero-copy through the public SQLCipher cursor API. */
-        private const val STREAMING_SERIALIZATION_BYTES_PER_SECOND = 12L * 1024L * 1024L
+        private const val STREAMING_SERIALIZATION_BYTES_PER_SECOND = 16L * 1024L * 1024L
 
         /** Round-10 P1-01 fault hook: invoked with the running inserted-row count inside the
          *  import transaction, so a mid-import interruption is genuine — rows have already

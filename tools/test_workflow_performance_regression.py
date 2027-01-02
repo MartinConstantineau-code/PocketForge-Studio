@@ -106,6 +106,13 @@ def main():
     run(regressed_memory_candidate, regressed_bench_candidate, False, regressed_memory_base, regressed_bench_base)
     print("negative control rejected: normalized candidate timing regression")
 
+    _, fast_memory_base, fast_memory_candidate, _, fast_bench_base, fast_bench_candidate = fixture(time_scale=0.5)
+    absolute_variance = [dict(row) for row in fast_bench_candidate]
+    many_small = next(row for row in absolute_variance if row["scenario"] == "many-small-files")
+    many_small["export_ms_run_1"] = "725"
+    run(fast_memory_candidate, absolute_variance, True, fast_memory_base, fast_bench_base)
+    print("positive control accepted: dispersion remains an absolute unnormalized limit")
+
     stale = [dict(row) for row in memory]; stale[0]["revision"] = "d"*40
     run(stale, bench, False); print("negative control rejected: stale revision")
     missing = memory[1:]
