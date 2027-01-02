@@ -91,6 +91,11 @@ require("measurement filesystem quiesce failed" in profiler and "measurement fil
 require("settleNativeHeap()" in profiler and "measurement native heap did not settle" in profiler,
         "measurement instrumentation must wait for prior process-native cleanup before independent repetition baselines")
 regression_test = (ROOT / "app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt").read_text()
+final_corrective_test = (ROOT / "app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt").read_text()
+require("prepareBeforeMeasuredRestore" in final_corrective_test and "injectStorageFailureBeforeRetry" in final_corrective_test,
+        "insufficient-storage benchmark repetitions must be homogeneous post-failure retries")
+require("mixing one post-failure retry" in final_corrective_test and "arrangement differences" in final_corrective_test,
+        "insufficient-storage benchmark must document why clean restores are not mixed with recovery retries")
 baseline_script = (ROOT / "tools/revalidate_phase41_baseline.sh").read_text()
 require('getString("enforceMemoryBudgets") != "false"' in regression_test,
         "candidate memory-budget enforcement must default on with an explicit baseline-control opt-out")

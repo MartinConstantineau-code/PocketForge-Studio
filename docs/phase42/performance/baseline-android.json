@@ -18,7 +18,7 @@
     "workflowMemoryRepetitions": 5,
     "workflowMemoryWorstGuardrailPercent": 120,
     "protocol": "pocketforge-memory/v2",
-    "varianceGuardrail": "No repetition may exceed the registered worst threshold. Stable positive-valued duration and workflow timing signals also have worst-to-median dispersion limits after symmetric unclamped same-job host-speed normalization. Native-heap dispersion remains an absolute byte limit. GC/RSS occupancy and signed or near-zero retention use non-waivable absolute hard streaming bounds because their small differences are environmentally unstable.",
+    "varianceGuardrail": "No repetition may exceed the registered worst threshold. Stable positive-valued duration and workflow timing signals also have worst-to-median dispersion limits after symmetric unclamped same-job host-speed normalization; workflow repetitions must be homogeneous operation types, with insufficient-storage restores measured as repeated post-failure retries. Native-heap dispersion remains an absolute byte limit. GC/RSS occupancy and signed or near-zero retention use non-waivable absolute hard streaming bounds because their small differences are environmentally unstable.",
     "startupEmulatorConfiguration": {
       "cpuCores": 4,
       "densityDpi": 240,
@@ -52,7 +52,7 @@
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "00174c216ee8d2151a24ad01bf27b41801d061b7e4eafe393b8d3e3e7814b632",
+    "measurementOverlaySha256": "f857db93e456cc810f7f17759847de7ce0096f8aa77f779089ebfa8ad1bb6f65",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "controlledThresholdRegistration": {
       "ciRunId": "53173683336",

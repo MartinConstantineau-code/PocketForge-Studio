@@ -1,5 +1,5 @@
 diff --git a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
-index ab2ec70..36d580e 100644
+index ab2ec70..3b442b1 100644
 --- a/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
 +++ b/app/src/androidTest/java/com/example/Phase41FinalCorrectiveInstrumentedTest.kt
 @@ -528,25 +528,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
@@ -137,7 +137,7 @@ index ab2ec70..36d580e 100644
              repo.projects.first().forEach { repo.deleteProject(it.id) }
          }
      }
-@@ -643,25 +675,134 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -643,25 +675,136 @@ class Phase41FinalCorrectiveInstrumentedTest {
                  repo.restoreEncryptedBackup("p108bw".toCharArray(), backupUri)
              }
              assertEquals(1, report.restoredProjects)
@@ -184,7 +184,7 @@ index ab2ec70..36d580e 100644
              repo.projects.first().forEach { repo.deleteProject(it.id) }
          }
      }
- 
+
 +    private fun medianLong(values: List<Long>): Long {
 +        require(values.isNotEmpty()) { "median requires at least one measurement" }
 +        return values.sorted()[values.size / 2]
@@ -237,7 +237,8 @@ index ab2ec70..36d580e 100644
 +        verifyRestored: suspend () -> Unit,
 +        initialExport: com.example.data.local.MemoryProfiler.Measurement? = null,
 +        initialRestore: com.example.data.local.MemoryProfiler.Measurement? = null,
-+        repetitions: Int = 3
++        repetitions: Int = 3,
++        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null
 +    ): RepeatedRoundTripMeasurements {
 +        require((initialExport == null) == (initialRestore == null)) {
 +            "initial export and restore measurements must be supplied together"
@@ -262,6 +263,7 @@ index ab2ec70..36d580e 100644
 +            assertTrue("export repetition $repetition must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
 +            backupBytes = backupFile.length()
 +            included.forEach { repo.deleteProject(it.id) }
++            prepareBeforeMeasuredRestore?.invoke(repetition)
 +
 +            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
 +                repo.restoreEncryptedBackup(passwordProvider(), backupUri)
@@ -285,10 +287,10 @@ index ab2ec70..36d580e 100644
          val (_, repo) = freshRepo()
          kotlinx.coroutines.runBlocking {
              repo.projects.first().forEach { repo.deleteProject(it.id) }
-@@ -671,36 +812,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -671,36 +814,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
              }
              android.util.Log.i("P108Bench", "seeded $count rows in ${seedMs}ms")
- 
+
 -            // Production streaming URI workflow — the complete backup never resides in memory.
              val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
              val backupFile = java.io.File(ctx.cacheDir, "p108-100k-benchmark.pfbak")
@@ -313,7 +315,7 @@ index ab2ec70..36d580e 100644
 +                assertTrue("export repetition ${repetition + 1} must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
 +                backupBytes = backupFile.length()
 +                repo.deleteProject(active.id)
- 
+
 -            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
 -                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
 +                val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
@@ -332,7 +334,7 @@ index ab2ec70..36d580e 100644
              }
 -            assertEquals("$label restoration must succeed", 1, report.restoredProjects)
 -            assertTrue("errors: ${report.errors}", report.errors.isEmpty())
- 
+
 -            val sample = repo.projects.first().first { it.name == "P108Large$label" }
 -            val sw = java.io.StringWriter()
 -            val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
@@ -361,10 +363,10 @@ index ab2ec70..36d580e 100644
              assertTrue(
                  "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                  exportM.rssIncreaseMb < 350
-@@ -758,25 +917,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -758,25 +919,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
              }
              assertEquals("100MB workspace restoration must succeed: ${report.errors}", 1, report.restoredProjects)
- 
+
 -            val sample = repo.projects.first().first { it.name == "P108Ws100mb" }
 -            val restoredDir = fm.getProjectDir(sample.id)
 -            val restoredBytes = restoredDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -417,8 +419,8 @@ index ab2ec70..36d580e 100644
              )
              repo.projects.first().forEach { repo.deleteProject(it.id) }
          }
-@@ -855,7 +1031,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
- 
+@@ -855,7 +1033,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+
          // --- Restore the historical backup through the production path ---
          val t0 = System.nanoTime()
 -        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
@@ -426,7 +428,7 @@ index ab2ec70..36d580e 100644
              repo.restoreEncryptedBackup("legacy".toCharArray(), android.net.Uri.fromFile(fixtureFile))
          }
          val importMs = (System.nanoTime() - t0) / 1_000_000
-@@ -881,21 +1057,40 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -881,21 +1059,40 @@ class Phase41FinalCorrectiveInstrumentedTest {
          }
          assertTrue("re-export of imported historical project must succeed", exportResult.success)
          repo.deleteProject(restored.id)
@@ -481,7 +483,7 @@ index ab2ec70..36d580e 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          fixtureFile.delete(); reexportFile.delete()
-@@ -1011,9 +1206,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1011,9 +1208,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
          val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
          assertEquals("every record must survive the genuine interruption + retry", 1_000L, count)
          assertTrue("no duplicated projects after retry", repo2.projects.first().count { it.name == "P108Interrupt" } == 1)
@@ -521,32 +523,105 @@ index ab2ec70..36d580e 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          repo2.projects.first().forEach { repo2.deleteProject(it.id) }
-@@ -1076,14 +1300,30 @@ class Phase41FinalCorrectiveInstrumentedTest {
-             repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-         }
-         assertEquals("retry after storage recovery must succeed", 1, report.restoredProjects)
--        val restored = repo.projects.first().first { it.name == "P108Pressure" }
--        val sw = java.io.StringWriter()
--        val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
--        val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
--        assertEquals("no unintended data loss — every record survives", 10_000L, count)
--        recordBenchmark("insufficient-storage-pressure", exportM, restoreM,
+@@ -1038,52 +1264,70 @@ class Phase41FinalCorrectiveInstrumentedTest {
+         val backupFile = java.io.File(ctx.cacheDir, "p108-pressure.pfbak")
+         backupFile.delete()
+         val backupUri = android.net.Uri.fromFile(backupFile)
+-        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+-            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
 +        val verifyPressureInventory: suspend () -> Unit = {
 +            val restored = repo.projects.first().single { it.name == "P108Pressure" }
 +            val sw = java.io.StringWriter()
 +            val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
 +            val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
 +            assertEquals("no unintended data loss — every record survives", 10_000L, count)
-+        }
-+        verifyPressureInventory()
+         }
+-        assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
+-        assertTrue("export peak RSS increase ${exportM.rssIncreaseBytes} must stay bounded", exportM.rssIncreaseMb < 350)
+-        repo.deleteProject(pid)
+
+-        // Controlled ENOSPC-style failure injection at the production workspace-write
+-        // boundary during restoration. The failure must genuinely fire.
+-        var enospcFired = false
+-        repo.fileManager.writeFaultInjector = {
+-            enospcFired = true
+-            throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
++        // Every measured restore is the same operation type: a successful retry after a
++        // genuine controlled ENOSPC-style restoration failure. Repeating the fault in
++        // every repetition keeps the series homogeneous; mixing one post-failure retry
++        // with ordinary clean restores made dispersion measure arrangement differences
++        // rather than implementation stability. The failed attempt itself remains an
++        // unmeasured arrangement/correctness step, exactly as in the original protocol.
++        val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
++            val projectsBeforeFailure = repo.projects.first().map { it.id to it.name }
++            var enospcFired = false
++            repo.fileManager.writeFaultInjector = {
++                enospcFired = true
++                throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
++            }
++            val pressureReport = try {
++                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
++            } finally {
++                repo.fileManager.writeFaultInjector = null
++            }
++            assertTrue("repetition $repetition insufficient-storage failure must actually be triggered", enospcFired)
++            assertEquals("repetition $repetition must not activate through a storage failure", 0, pressureReport.restoredProjects)
++            assertTrue(
++                "repetition $repetition storage failure must be reported — never silent",
++                pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
++            )
++            assertTrue(
++                "repetition $repetition must not leave a partially restored active project",
++                repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
++            )
++            assertEquals(
++                "repetition $repetition storage failure must not damage existing projects",
++                projectsBeforeFailure,
++                repo.projects.first().map { it.id to it.name }
++            )
++            assertTrue("repetition $repetition backup artifact must remain intact", backupFile.isFile)
+         }
+-        // Round-10 P1-01/P1-03 contract: entry-level failures surface through the failure
+-        // REPORT — never exceptions, never silence. The injection now reaches the genuine
+-        // byte-oriented streaming restoration pathway, not only the text atomic-write path.
+-        val pressureReport = repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+-        repo.fileManager.writeFaultInjector = null
+-        assertTrue("the insufficient-storage failure must actually be triggered", enospcFired)
+-        assertEquals("no project may activate through a storage failure", 0, pressureReport.restoredProjects)
+-        assertTrue(
+-            "the storage failure must be reported — never silent",
+-            pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
+-        )
+-        assertTrue(
+-            "no partially restored project may become usable after the storage failure",
+-            repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
 +        val repeated = measureCompleteRoundTrips(
 +            repo, backupFile, backupUri, { "p108x".toCharArray() },
 +            selectIncluded = { projects -> projects.filter { it.name == "P108Pressure" } },
 +            expectedRestoredProjects = 1,
 +            verifyRestored = verifyPressureInventory,
-+            initialExport = exportM,
-+            initialRestore = restoreM
-+        )
++            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry
+         )
+-        // The previously valid backup remains usable and intact — incomplete state can
+-        // never be mistaken for a completed backup.
+-        assertTrue("the original backup artifact must remain intact", backupFile.isFile)
+-
+-        // Storage availability restored: retry succeeds completely.
+-        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+-            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
++        repeated.exportMeasurements.forEachIndexed { index, measurement ->
++            assertTrue(
++                "export repetition ${index + 1} peak RSS increase ${measurement.rssIncreaseBytes} must stay bounded",
++                measurement.rssIncreaseMb < 350
++            )
+         }
+-        assertEquals("retry after storage recovery must succeed", 1, report.restoredProjects)
+-        val restored = repo.projects.first().first { it.name == "P108Pressure" }
+-        val sw = java.io.StringWriter()
+-        val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
+-        val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+-        assertEquals("no unintended data loss — every record survives", 10_000L, count)
+-        recordBenchmark("insufficient-storage-pressure", exportM, restoreM,
 +        val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
 +        val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
 +        recordBenchmark(
@@ -559,7 +634,7 @@ index ab2ec70..36d580e 100644
              actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
          )
          repo.projects.first().forEach { repo.deleteProject(it.id) }
-@@ -1099,7 +1339,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1099,7 +1343,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
              try {
                  val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
                  val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
@@ -568,7 +643,7 @@ index ab2ec70..36d580e 100644
                  if (!f.exists()) f.writeText(header + "\n")
                  val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
                  val revision = args.getString("revision") ?: "local"
-@@ -1111,14 +1351,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1111,14 +1355,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
                  // Do not double-record a scenario that already wrote its row before failing later.
                  val already = f.isFile && f.readText().lines().any { it.startsWith(d.methodName + ",") }
                  if (!already) {
@@ -586,7 +661,7 @@ index ab2ec70..36d580e 100644
                      f.appendText(row + "\n")
                  }
              } catch (_: Exception) { /* evidence failure must never mask the test failure */ }
-@@ -1132,6 +1369,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1132,6 +1373,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
          extra: String = "",
          backupBytes: Long = -1L,
          recordCount: Long = -1L,
@@ -595,7 +670,7 @@ index ab2ec70..36d580e 100644
          expectedOutcome: String = "pass",
          actualOutcome: String
      ) {
-@@ -1146,7 +1385,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1146,7 +1389,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
          val api = android.os.Build.VERSION.SDK_INT
          val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
          val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
@@ -604,7 +679,7 @@ index ab2ec70..36d580e 100644
          val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
          f.parentFile?.mkdirs()
          if (!f.exists()) f.writeText(header + "\n")
-@@ -1154,14 +1393,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
+@@ -1154,14 +1397,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
              if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
                  "\"" + v.replace("\"", "\"\"") + "\"" else v
          fun num(v: Long): String = if (v >= 0) v.toString() else "unavailable"
@@ -635,7 +710,7 @@ index 3f4ccd9..2a4985f 100644
          val backupBytes: Long,
          val uncompressedEstimateBytes: Long
      )
- 
+
 +    private fun medianLong(values: List<Long>): Long {
 +        require(values.isNotEmpty()) { "median requires at least one measurement" }
 +        return values.sorted()[values.size / 2]
@@ -743,7 +818,7 @@ index 3f4ccd9..2a4985f 100644
              uncompressedEstimateBytes = estimatedUncompressedRecordsBytes(rowCount)
          )
      }
- 
+
 +    private fun memoryRepetitionHeader(): String =
 +        listOf(
 +            "duration_ms",
@@ -808,7 +883,7 @@ index 3f4ccd9..2a4985f 100644
 +            "pocketforge-memory/v2", "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs"
 +        ).plus(repetitionValues).joinToString(",")
      }
- 
+
      private fun appendMemoryEvidence(context: android.content.Context, evidence: ExportMemoryEvidence) {
          val header = "scenario,row_count,backup_bytes,uncompressed_estimate_bytes," +
              "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes," +
@@ -824,7 +899,7 @@ index 3f4ccd9..2a4985f 100644
 @@ -828,48 +932,126 @@ class Phase41EndToEndInstrumentedTest {
          android.util.Log.i("MemoryBench", "MEMCSV|$row")
      }
- 
+
 +    private fun enforceMemoryBudgets(): Boolean =
 +        InstrumentationRegistry.getArguments().getString("enforceMemoryBudgets") != "false"
 +
@@ -962,7 +1037,7 @@ index 3f4ccd9..2a4985f 100644
 +            rssRetention < rssRetentionBudget
          )
      }
- 
+
 +
      @Test
      fun backupMemoryScalingBenchmark() {
@@ -970,7 +1045,7 @@ index 3f4ccd9..2a4985f 100644
 @@ -891,6 +1073,70 @@ class Phase41EndToEndInstrumentedTest {
          assertStreamingMemory(evidence)
      }
- 
+
 +    @Test
 +    fun memoryProfilerExcludesInstrumentationAndSamplesNativeFrequently() {
 +        kotlinx.coroutines.runBlocking {
@@ -1062,7 +1137,7 @@ index f07b492..9df4300 100644
 + * and RSS remain corroborating evidence. No signal is hidden.
   */
  object MemoryProfiler {
- 
+
 @@ -27,9 +28,16 @@ object MemoryProfiler {
          val baselineNativeHeapBytes: Long = 0L,
          val peakNativeHeapBytes: Long = 0L,
@@ -1084,7 +1159,7 @@ index f07b492..9df4300 100644
 @@ -82,17 +90,106 @@ object MemoryProfiler {
          android.os.Debug.getNativeHeapAllocatedSize()
      }.getOrDefault(0L)
- 
+
 -    private fun settleGc() {
 +    private fun runtimeGcCount(): Long? = runCatching {
 +        val stats = android.os.Debug.getRuntimeStats()
@@ -1178,7 +1253,7 @@ index f07b492..9df4300 100644
 +            throw IllegalStateException("measurement filesystem quiesce failed: $output")
          }
      }
- 
+
      /**
 -     * Measure peak memory pressure of [block]. Ten-millisecond sampling is a
 -     * reproducibility trade-off: fine enough to catch sustained streaming peaks,
@@ -1196,7 +1271,7 @@ index f07b492..9df4300 100644
          measureInternal(periodicManagedGc = false, block)
 @@ -108,51 +205,170 @@ object MemoryProfiler {
          measureInternal(periodicManagedGc = true, block)
- 
+
      private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
 +        quiesceFilesystemWrites()
          settleGc()

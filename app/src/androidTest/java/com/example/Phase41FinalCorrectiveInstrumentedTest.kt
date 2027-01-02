@@ -760,7 +760,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
         verifyRestored: suspend () -> Unit,
         initialExport: com.example.data.local.MemoryProfiler.Measurement? = null,
         initialRestore: com.example.data.local.MemoryProfiler.Measurement? = null,
-        repetitions: Int = 3
+        repetitions: Int = 3,
+        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null
     ): RepeatedRoundTripMeasurements {
         require((initialExport == null) == (initialRestore == null)) {
             "initial export and restore measurements must be supplied together"
@@ -785,6 +786,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             assertTrue("export repetition $repetition must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
             backupBytes = backupFile.length()
             included.forEach { repo.deleteProject(it.id) }
+            prepareBeforeMeasuredRestore?.invoke(repetition)
 
             val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
                 repo.restoreEncryptedBackup(passwordProvider(), backupUri)
@@ -1262,44 +1264,6 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val backupFile = java.io.File(ctx.cacheDir, "p108-pressure.pfbak")
         backupFile.delete()
         val backupUri = android.net.Uri.fromFile(backupFile)
-        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
-            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
-        }
-        assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
-        assertTrue("export peak RSS increase ${exportM.rssIncreaseBytes} must stay bounded", exportM.rssIncreaseMb < 350)
-        repo.deleteProject(pid)
-
-        // Controlled ENOSPC-style failure injection at the production workspace-write
-        // boundary during restoration. The failure must genuinely fire.
-        var enospcFired = false
-        repo.fileManager.writeFaultInjector = {
-            enospcFired = true
-            throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
-        }
-        // Round-10 P1-01/P1-03 contract: entry-level failures surface through the failure
-        // REPORT — never exceptions, never silence. The injection now reaches the genuine
-        // byte-oriented streaming restoration pathway, not only the text atomic-write path.
-        val pressureReport = repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-        repo.fileManager.writeFaultInjector = null
-        assertTrue("the insufficient-storage failure must actually be triggered", enospcFired)
-        assertEquals("no project may activate through a storage failure", 0, pressureReport.restoredProjects)
-        assertTrue(
-            "the storage failure must be reported — never silent",
-            pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
-        )
-        assertTrue(
-            "no partially restored project may become usable after the storage failure",
-            repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
-        )
-        // The previously valid backup remains usable and intact — incomplete state can
-        // never be mistaken for a completed backup.
-        assertTrue("the original backup artifact must remain intact", backupFile.isFile)
-
-        // Storage availability restored: retry succeeds completely.
-        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
-            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-        }
-        assertEquals("retry after storage recovery must succeed", 1, report.restoredProjects)
         val verifyPressureInventory: suspend () -> Unit = {
             val restored = repo.projects.first().single { it.name == "P108Pressure" }
             val sw = java.io.StringWriter()
@@ -1307,15 +1271,55 @@ class Phase41FinalCorrectiveInstrumentedTest {
             val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
             assertEquals("no unintended data loss — every record survives", 10_000L, count)
         }
-        verifyPressureInventory()
+
+        // Every measured restore is the same operation type: a successful retry after a
+        // genuine controlled ENOSPC-style restoration failure. Repeating the fault in
+        // every repetition keeps the series homogeneous; mixing one post-failure retry
+        // with ordinary clean restores made dispersion measure arrangement differences
+        // rather than implementation stability. The failed attempt itself remains an
+        // unmeasured arrangement/correctness step, exactly as in the original protocol.
+        val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
+            val projectsBeforeFailure = repo.projects.first().map { it.id to it.name }
+            var enospcFired = false
+            repo.fileManager.writeFaultInjector = {
+                enospcFired = true
+                throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
+            }
+            val pressureReport = try {
+                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+            } finally {
+                repo.fileManager.writeFaultInjector = null
+            }
+            assertTrue("repetition $repetition insufficient-storage failure must actually be triggered", enospcFired)
+            assertEquals("repetition $repetition must not activate through a storage failure", 0, pressureReport.restoredProjects)
+            assertTrue(
+                "repetition $repetition storage failure must be reported — never silent",
+                pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
+            )
+            assertTrue(
+                "repetition $repetition must not leave a partially restored active project",
+                repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
+            )
+            assertEquals(
+                "repetition $repetition storage failure must not damage existing projects",
+                projectsBeforeFailure,
+                repo.projects.first().map { it.id to it.name }
+            )
+            assertTrue("repetition $repetition backup artifact must remain intact", backupFile.isFile)
+        }
         val repeated = measureCompleteRoundTrips(
             repo, backupFile, backupUri, { "p108x".toCharArray() },
             selectIncluded = { projects -> projects.filter { it.name == "P108Pressure" } },
             expectedRestoredProjects = 1,
             verifyRestored = verifyPressureInventory,
-            initialExport = exportM,
-            initialRestore = restoreM
+            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry
         )
+        repeated.exportMeasurements.forEachIndexed { index, measurement ->
+            assertTrue(
+                "export repetition ${index + 1} peak RSS increase ${measurement.rssIncreaseBytes} must stay bounded",
+                measurement.rssIncreaseMb < 350
+            )
+        }
         val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
         val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
         recordBenchmark(
