@@ -1064,6 +1064,34 @@ class Phase41EndToEndInstrumentedTest {
     }
 
     @Test
+    fun memoryProfilerExcludesInstrumentationAndSamplesNativeFrequently() {
+        kotlinx.coroutines.runBlocking {
+            // Prime sampler/class initialization, then prove repeated empty measurements do
+            // not report the sampler threads themselves as native memory used by the block.
+            com.example.data.local.MemoryProfiler.measureManagedLive {}
+            val emptyMeasurements = (1..3).map {
+                com.example.data.local.MemoryProfiler.measureManagedLive {}.second
+            }
+            emptyMeasurements.forEach { measurement ->
+                assertTrue(
+                    "empty measurement must not attribute sampler startup to the measured operation " +
+                        "(reported ${measurement.nativeHeapIncreaseBytes} bytes)",
+                    measurement.nativeHeapIncreaseBytes <= 8L * 1024L
+                )
+            }
+
+            val (_, timed) = com.example.data.local.MemoryProfiler.measureManagedLive {
+                kotlinx.coroutines.delay(200)
+            }
+            assertTrue(
+                "native/RSS sampling must be dense enough to observe short transient peaks " +
+                    "(got ${timed.nativeRssSampleCount} samples in ${timed.durationMs} ms)",
+                timed.nativeRssSampleCount >= 25
+            )
+        }
+    }
+
+    @Test
     fun memoryProfilerDetectsShortTransientAllocation() {
         kotlinx.coroutines.runBlocking {
             val transient = mutableListOf<ByteArray>()

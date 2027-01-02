@@ -125,9 +125,11 @@ object MemoryProfiler {
     }
 
     /**
-     * Measure peak memory pressure of [block]. Ten-millisecond sampling is a
-     * reproducibility trade-off: fine enough to catch sustained streaming peaks,
-     * coarse enough that /proc reads do not dominate the operation being measured.
+     * Measure peak memory pressure of [block]. Managed occupancy uses ten-millisecond
+     * sampling; native heap and RSS use one-millisecond sampling because their transient
+     * streaming peaks can be shorter than a ten-millisecond scheduler window. The sampler
+     * threads are initialized before the baseline so instrumentation memory is not
+     * attributed to the measured operation.
      */
     suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
         measureInternal(periodicManagedGc = false, block)
@@ -144,65 +146,83 @@ object MemoryProfiler {
 
     private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
         settleGc()
-        val baselineHeap = heapBytes()
-        val baselineNativeHeap = nativeHeapBytes()
-        val baselineRss = rssBytes()
-        val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
-        val peakLiveHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
-        val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(baselineNativeHeap)
-        val peakRss = java.util.concurrent.atomic.AtomicLong(baselineRss)
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val measurementActive = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sampleLock = Any()
+        val peakHeap = java.util.concurrent.atomic.AtomicLong(0L)
+        val peakLiveHeap = java.util.concurrent.atomic.AtomicLong(0L)
+        val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(0L)
+        val peakRss = java.util.concurrent.atomic.AtomicLong(0L)
         val occupancySamples = java.util.concurrent.atomic.AtomicInteger(0)
         val nativeRssSamples = java.util.concurrent.atomic.AtomicInteger(0)
         val gcRequested = java.util.concurrent.atomic.AtomicInteger(0)
         val gcConfirmed = java.util.concurrent.atomic.AtomicInteger(0)
-        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val startupLatch = java.util.concurrent.CountDownLatch(if (periodicManagedGc) 3 else 2)
 
-        // Managed occupancy is sampled continuously and independently of garbage collection.
-        // This is the conservative peak-working-set signal required for regression detection.
+        // Sampler threads are part of the instrumentation, not the measured operation.
+        // Start and initialize them before the baseline so their stacks, thread-local
+        // buffers and class initialization are included in the baseline instead of
+        // being misattributed to the operation. They remain alive, but inactive, until
+        // post-measurement values are captured so baseline and retention use the same
+        // instrumentation memory context.
         val occupancySampler = Thread {
+            heapBytes()
+            startupLatch.countDown()
             while (running.get()) {
-                peakHeap.updateAndGet { maxOf(it, heapBytes()) }
-                occupancySamples.incrementAndGet()
+                if (measurementActive.get()) {
+                    synchronized(sampleLock) {
+                        peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                    }
+                    occupancySamples.incrementAndGet()
+                }
                 Thread.sleep(10)
             }
         }
         occupancySampler.isDaemon = true
 
-        // Native heap and RSS must never wait on managed-GC completion. They are sampled
-        // continuously because a GC wait can otherwise hide their true transient peaks.
         val nativeRssSampler = Thread {
+            nativeHeapBytes()
+            rssBytes()
+            startupLatch.countDown()
             while (running.get()) {
-                peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
-                peakRss.updateAndGet { maxOf(it, rssBytes()) }
-                nativeRssSamples.incrementAndGet()
-                Thread.sleep(10)
+                if (measurementActive.get()) {
+                    synchronized(sampleLock) {
+                        peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
+                        peakRss.updateAndGet { maxOf(it, rssBytes()) }
+                    }
+                    nativeRssSamples.incrementAndGet()
+                }
+                Thread.sleep(1)
             }
         }
         nativeRssSampler.isDaemon = true
 
-        // Managed-live memory is a separate, explicitly labelled signal. A sample counts
-        // only when the runtime GC counter proves that a collection completed; merely
-        // requesting System.gc() is not evidence. Confirmation and sample counts are
-        // recorded so validators can reject unsupported or unproven live-memory evidence.
         val gcSampler = if (periodicManagedGc) Thread {
-            // Request an immediate confirmed live-memory sample as well as periodic samples.
-            // Very short operations must still produce positive evidence of the measurement
-            // method; silently returning zero requested samples would make the negative control
-            // unable to distinguish a working sampler from an unsupported one.
-            var nextGcAt = System.currentTimeMillis()
+            runtimeGcCount()
+            startupLatch.countDown()
+            var nextGcAt = 0L
             while (running.get()) {
+                if (!measurementActive.get()) {
+                    Thread.sleep(5)
+                    continue
+                }
                 val now = System.currentTimeMillis()
+                if (nextGcAt == 0L) nextGcAt = now
                 if (now >= nextGcAt) {
                     gcRequested.incrementAndGet()
                     if (requestGcAndWait()) {
                         gcConfirmed.incrementAndGet()
                         val liveHeap = heapBytes()
-                        peakLiveHeap.updateAndGet { maxOf(it, liveHeap) }
-                        // A confirmed live-memory sample is also a direct heap-occupancy
-                        // observation. Folding it into the occupancy peak keeps the two
-                        // signals logically consistent when the independent ten-ms sampler
-                        // happens to fall between short-lived allocation peaks.
-                        peakHeap.updateAndGet { maxOf(it, liveHeap) }
+                        synchronized(sampleLock) {
+                            if (measurementActive.get()) {
+                                peakLiveHeap.updateAndGet { maxOf(it, liveHeap) }
+                                // A confirmed live-memory sample is also a direct heap-occupancy
+                                // observation. Folding it into the occupancy peak keeps the two
+                                // signals logically consistent when the independent ten-ms sampler
+                                // happens to fall between short-lived allocation peaks.
+                                peakHeap.updateAndGet { maxOf(it, liveHeap) }
+                            }
+                        }
                     }
                     nextGcAt = System.currentTimeMillis() + 100
                 }
@@ -211,39 +231,76 @@ object MemoryProfiler {
         } else null
         gcSampler?.isDaemon = true
 
-        val start = System.currentTimeMillis()
         occupancySampler.start()
         nativeRssSampler.start()
         gcSampler?.start()
+        if (!startupLatch.await(1, java.util.concurrent.TimeUnit.SECONDS)) {
+            running.set(false)
+            occupancySampler.join(300)
+            nativeRssSampler.join(300)
+            gcSampler?.join(300)
+            throw IllegalStateException("memory sampler threads did not initialize")
+        }
+
+        // Baseline memory is captured only after sampler initialization. The lock makes
+        // reset atomic with respect to sampler updates so an earlier pre-baseline read
+        // cannot be published after the baseline has been captured.
+        settleGc()
+        var baselineHeap = 0L
+        var baselineNativeHeap = 0L
+        var baselineRss = 0L
+        synchronized(sampleLock) {
+            baselineHeap = heapBytes()
+            baselineNativeHeap = nativeHeapBytes()
+            baselineRss = rssBytes()
+            peakHeap.set(baselineHeap)
+            peakLiveHeap.set(baselineHeap)
+            peakNativeHeap.set(baselineNativeHeap)
+            peakRss.set(baselineRss)
+            measurementActive.set(true)
+        }
+
+        val start = System.currentTimeMillis()
         val result: T
         val duration: Long
         try {
             result = block()
             duration = System.currentTimeMillis() - start
         } finally {
-            // Sample terminal occupancy/native/RSS before sampler shutdown. The periodic
-            // threads are necessarily discrete, so the state at the operation boundary is
-            // an explicit measurement point rather than something the next tick might miss.
-            peakHeap.updateAndGet { maxOf(it, heapBytes()) }
-            peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
-            peakRss.updateAndGet { maxOf(it, rssBytes()) }
-            running.set(false)
-            occupancySampler.join(300)
-            nativeRssSampler.join(300)
-            gcSampler?.join(300)
+            // Sample terminal occupancy/native/RSS before deactivating the samplers. The
+            // periodic threads are necessarily discrete, so the state at the operation
+            // boundary is an explicit measurement point rather than something the next
+            // tick might miss.
+            synchronized(sampleLock) {
+                peakHeap.updateAndGet { maxOf(it, heapBytes()) }
+                peakNativeHeap.updateAndGet { maxOf(it, nativeHeapBytes()) }
+                peakRss.updateAndGet { maxOf(it, rssBytes()) }
+            }
+            measurementActive.set(false)
         }
+
+        // Capture post-GC state while the initialized sampler threads are still alive.
+        // That keeps baseline and retention comparable; the instrumentation's own memory
+        // is present in both measurements instead of appearing as negative retention.
         val postGcConfirmed = settleGc()
+        val postHeap = heapBytes()
+        val postNativeHeap = nativeHeapBytes()
+        val postRss = rssBytes()
+        running.set(false)
+        occupancySampler.join(300)
+        nativeRssSampler.join(300)
+        gcSampler?.join(300)
         return result to Measurement(
             baselineHeapBytes = baselineHeap,
             peakHeapBytes = peakHeap.get(),
             baselineRssBytes = baselineRss,
             peakRssBytes = peakRss.get(),
             durationMs = duration,
-            postHeapBytes = heapBytes(),
+            postHeapBytes = postHeap,
             baselineNativeHeapBytes = baselineNativeHeap,
             peakNativeHeapBytes = peakNativeHeap.get(),
-            postNativeHeapBytes = nativeHeapBytes(),
-            postRssBytes = rssBytes(),
+            postNativeHeapBytes = postNativeHeap,
+            postRssBytes = postRss,
             peakLiveHeapBytes = peakLiveHeap.get(),
             occupancySampleCount = occupancySamples.get(),
             nativeRssSampleCount = nativeRssSamples.get(),
