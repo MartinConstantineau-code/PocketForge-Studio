@@ -1028,7 +1028,7 @@ index 3f4ccd9..c1d2959 100644
      fun backupMemoryNegativeControlDetectsBuffering() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
 diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
-index f07b492..ea1bcff 100644
+index f07b492..eb8a48d 100644
 --- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 +++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 @@ -5,15 +5,16 @@ package com.example.data.local
@@ -1070,7 +1070,7 @@ index f07b492..ea1bcff 100644
          val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
          val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
          val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
-@@ -82,17 +90,69 @@ object MemoryProfiler {
+@@ -82,17 +90,80 @@ object MemoryProfiler {
          android.os.Debug.getNativeHeapAllocatedSize()
      }.getOrDefault(0L)
  
@@ -1121,13 +1121,24 @@ index f07b492..ea1bcff 100644
 +        } catch (error: Exception) {
 +            throw IllegalStateException("measurement filesystem quiesce could not start", error)
 +        }
-+        val completed = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
++        val deadline = System.currentTimeMillis() + 10_000L
++        var completed = false
++        var exitValue = -1
++        while (System.currentTimeMillis() < deadline) {
++            try {
++                exitValue = process.exitValue()
++                completed = true
++                break
++            } catch (_: IllegalThreadStateException) {
++                Thread.sleep(10)
++            }
++        }
 +        val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
 +        if (!completed) {
-+            process.destroyForcibly()
++            process.destroy()
 +            throw IllegalStateException("measurement filesystem quiesce timed out")
 +        }
-+        if (process.exitValue() != 0) {
++        if (exitValue != 0) {
 +            throw IllegalStateException("measurement filesystem quiesce failed: $output")
          }
      }
@@ -1146,7 +1157,7 @@ index f07b492..ea1bcff 100644
       */
      suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
          measureInternal(periodicManagedGc = false, block)
-@@ -108,51 +168,169 @@ object MemoryProfiler {
+@@ -108,51 +179,169 @@ object MemoryProfiler {
          measureInternal(periodicManagedGc = true, block)
  
      private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {

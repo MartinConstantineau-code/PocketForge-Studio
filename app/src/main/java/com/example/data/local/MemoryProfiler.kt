@@ -134,13 +134,24 @@ object MemoryProfiler {
         } catch (error: Exception) {
             throw IllegalStateException("measurement filesystem quiesce could not start", error)
         }
-        val completed = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+        val deadline = System.currentTimeMillis() + 10_000L
+        var completed = false
+        var exitValue = -1
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                exitValue = process.exitValue()
+                completed = true
+                break
+            } catch (_: IllegalThreadStateException) {
+                Thread.sleep(10)
+            }
+        }
         val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
         if (!completed) {
-            process.destroyForcibly()
+            process.destroy()
             throw IllegalStateException("measurement filesystem quiesce timed out")
         }
-        if (process.exitValue() != 0) {
+        if (exitValue != 0) {
             throw IllegalStateException("measurement filesystem quiesce failed: $output")
         }
     }
