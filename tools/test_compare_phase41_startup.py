@@ -73,4 +73,40 @@ with tempfile.TemporaryDirectory() as td:
     if result.returncode == 0 or "coldStartTotalMsWorst same-job ratio" not in result.stderr:
         raise SystemExit(f"same-job worst startup regression accepted: {result.stderr}")
     print("rejected: same-job worst startup regression")
+
+    def invoke_bracketed():
+        return subprocess.run(
+            [
+                "python3", str(SCRIPT),
+                str(root / "baseline.json"), str(root / "candidate.json"), str(root / "comparison.json"),
+                "--baseline-after", str(root / "baseline-after.json"),
+            ],
+            cwd=ROOT, text=True, capture_output=True,
+        )
+
+    (root / "baseline.json").write_text(json.dumps(payload(BASELINE_REV, median=100)))
+    (root / "baseline-after.json").write_text(json.dumps(payload(BASELINE_REV, median=120)))
+    (root / "candidate.json").write_text(json.dumps(payload(CANDIDATE_REV, median=112)))
+    result = invoke_bracketed()
+    if result.returncode != 0:
+        raise SystemExit(f"bracketed environmental-control comparison rejected: {result.stderr}")
+    comparison = json.loads((root / "comparison.json").read_text())
+    if comparison["baselineControlMethod"] != "bracketed-before-after-midpoint":
+        raise SystemExit("bracketed startup comparison does not disclose its control method")
+    if comparison["startup"]["coldStartTotalMsMedian"]["baseline"] != 110:
+        raise SystemExit("bracketed startup control is not the before/after midpoint")
+    print("accepted valid: bracketed baseline controls host-speed drift")
+
+    (root / "baseline-after.json").write_text(json.dumps(payload(BASELINE_REV, median=100)))
+    (root / "candidate.json").write_text(json.dumps(payload(CANDIDATE_REV, median=111)))
+    result = invoke_bracketed()
+    if result.returncode == 0 or "coldStartTotalMsMedian same-job ratio" not in result.stderr:
+        raise SystemExit("bracketed comparison accepted a genuine same-job startup regression")
+    print("rejected: bracketed comparison preserves median regression enforcement")
+
+    (root / "baseline-after.json").write_text(json.dumps(payload("6" * 40, median=100)))
+    result = invoke_bracketed()
+    if result.returncode == 0 or "not the same exact revision" not in result.stderr:
+        raise SystemExit("bracketed comparison accepted mismatched baseline revisions")
+    print("rejected: bracketed baseline revision mismatch")
 print("startup comparison controls passed")

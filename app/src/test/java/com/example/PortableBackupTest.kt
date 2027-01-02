@@ -63,7 +63,7 @@ class PortableBackupTest {
         // These fixtures were generated independently with hashlib.pbkdf2_hmac('sha256')
         // and AES-GCM using the documented PFBK1 header, fixed salt bytes 0..15 and
         // nonce bytes 0..11. They prove the KDF/password encoding did not change when
-        // the allocation-stable implementation replaced the platform provider path.
+        // the allocation-stable narrow HMAC construction replaced the platform PBKDF2 provider path.
         val cases = listOf(
             Triple(
                 "ascii-pass",
@@ -132,7 +132,7 @@ class PortableBackupTest {
 
             // Forward compatibility proof: an independent implementation of the original
             // PBKDF2-HmacSHA256/AES-GCM path can decrypt a container emitted by the current
-            // allocation-stable implementation. This is a real streaming archive, not a
+            // allocation-stable narrow HMAC construction. This is a real streaming archive, not a
             // raw cipher-only substitute.
             val plaintextZip = decryptWithHistoricalPbkdf2(chars, container)
             assertEquals('P'.code.toByte(), plaintextZip[0])

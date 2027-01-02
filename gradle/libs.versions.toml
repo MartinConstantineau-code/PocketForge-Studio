@@ -37,7 +37,6 @@ datastorePreferences = "1.1.7"
 robolectric = "4.16.1"
 litertlm = "0.18.0"
 sqlcipher = "4.22.0"
-bcprov = "1.81"
 
 
 [libraries]
@@ -85,7 +84,6 @@ androidx-datastore-preferences = { group = "androidx.datastore", name = "datasto
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 litertlm-android = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
 sqlcipher-android = { group = "net.zetetic", name = "sqlcipher-android", version.ref = "sqlcipher" }
-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bcprov" }
 
 
 [plugins]

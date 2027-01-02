@@ -90,6 +90,17 @@ require("measurement filesystem quiesce failed" in profiler and "measurement fil
         "filesystem-writeback quiesce failures must fail measurement rather than silently passing")
 require("settleNativeHeap()" in profiler and "measurement native heap did not settle" in profiler,
         "measurement instrumentation must wait for prior process-native cleanup before independent repetition baselines")
+regression_test = (ROOT / "app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt").read_text()
+baseline_script = (ROOT / "tools/revalidate_phase41_baseline.sh").read_text()
+require('getString("enforceMemoryBudgets") != "false"' in regression_test,
+        "candidate memory-budget enforcement must default on with an explicit baseline-control opt-out")
+require("enforceMemoryBudgets=false" in baseline_script and "environmental control" in baseline_script,
+        "accepted-baseline revalidation must disclose and use collect-only memory measurement mode")
+require("phase41-baseline-after-performance.json" in workflow and "--baseline-after" in workflow,
+        "startup candidate measurement must be bracketed by before/after same-job baseline measurements")
+startup_comparator = (ROOT / "tools/compare_phase41_startup.py").read_text()
+require("bracketed-before-after-midpoint" in startup_comparator and "baselineAfterRuns" in startup_comparator,
+        "startup comparison must disclose and retain bracketed baseline control evidence")
 performance_docs = (ROOT / "docs/phase42/PERFORMANCE_BASELINE.md").read_text()
 require("writeback" in performance_docs and "quiesce" in performance_docs,
         "performance methodology must disclose the filesystem-writeback quiesce")

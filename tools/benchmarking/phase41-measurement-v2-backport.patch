@@ -623,7 +623,7 @@ index ab2ec70..36d580e 100644
              csvField(revision), csvField(device), api.toString(),
              csvField(abi), heapLimitMb.toString(), csvField(environment),
 diff --git a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
-index 3f4ccd9..c1d2959 100644
+index 3f4ccd9..2a4985f 100644
 --- a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 +++ b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 @@ -685,10 +685,43 @@ class Phase41EndToEndInstrumentedTest {
@@ -821,11 +821,22 @@ index 3f4ccd9..c1d2959 100644
          val dir = context.getExternalFilesDir(null) ?: context.filesDir
          val file = java.io.File(dir, "backup-memory-benchmark.csv")
          if (!file.exists()) file.writeText(header + "\n")
-@@ -829,47 +933,115 @@ class Phase41EndToEndInstrumentedTest {
+@@ -828,48 +932,126 @@ class Phase41EndToEndInstrumentedTest {
+         android.util.Log.i("MemoryBench", "MEMCSV|$row")
      }
  
++    private fun enforceMemoryBudgets(): Boolean =
++        InstrumentationRegistry.getArguments().getString("enforceMemoryBudgets") != "false"
++
      private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
 -        val m = evidence.measurement
++        // The accepted-baseline overlay is a measurement control, not a candidate
++        // acceptance target. Baseline revalidation explicitly disables these
++        // candidate budgets so accepted production behavior can be measured even
++        // when its unpaced allocation rate exceeds them; every artifact schema,
++        // repetition and environment gate still applies. Candidate matrix runs use
++        // the default strict path.
++        if (!enforceMemoryBudgets()) return
          val estimated = evidence.uncompressedEstimateBytes
          val managedPeakBudget = managedPeakBudgetBytes(estimated)
          val nativePeakBudget = nativePeakBudgetBytes(estimated)
@@ -883,25 +894,25 @@ index 3f4ccd9..c1d2959 100644
 +        )
 +        val managedLiveMinusOccupancyMedian = medianLong(
 +            evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes - it.heapIncreaseBytes }
-+        )
-+        assertTrue(
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
+-                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+-            m.nativeHeapIncreaseBytes < nativePeakBudget
 +            "${evidence.rowCount} rows: confirmed-post-GC managed live-memory median increase " +
 +                "${managedLiveIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
 +                "and per-repetition live-minus-occupancy evidence must not be positive",
 +            managedLiveIncrease < managedPeakBudget && managedLiveMinusOccupancyMedian <= 0
          )
          assertTrue(
--            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
--                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
--            m.nativeHeapIncreaseBytes < nativePeakBudget
-+            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
-+                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
-+            nativeIncrease < nativePeakBudget
-         )
-         assertTrue(
 -            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
 -                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
 -            m.rssIncreaseBytes < rssPeakBudget
++            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
++                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
++            nativeIncrease < nativePeakBudget
++        )
++        assertTrue(
 +            "${evidence.rowCount} rows: DURING-export RSS median peak increase " +
 +                "${rssIncrease / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
 +            rssIncrease < rssPeakBudget
@@ -956,7 +967,7 @@ index 3f4ccd9..c1d2959 100644
      @Test
      fun backupMemoryScalingBenchmark() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
-@@ -891,6 +1063,70 @@ class Phase41EndToEndInstrumentedTest {
+@@ -891,6 +1073,70 @@ class Phase41EndToEndInstrumentedTest {
          assertStreamingMemory(evidence)
      }
  

@@ -296,12 +296,16 @@ jobs:
           disable-animations: true
           script: |
             set -e
-            # Measure accepted-baseline startup and candidate startup back-to-back on
-            # the same emulator instance. Baseline production code is not patched.
-            bash tools/revalidate_phase41_startup.sh
+            # Bracket the candidate startup measurement with accepted-baseline
+            # measurements before and after it on the same emulator. Hosted-runner
+            # speed can drift over minutes; the midpoint baseline is the environmental
+            # control while the unchanged ratio guardrails remain enforced. Baseline
+            # production code is not patched.
             ./gradlew :app:assembleDebug --no-daemon
+            bash tools/revalidate_phase41_startup.sh
             python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json
-            python3 tools/compare_phase41_startup.py build/phase41-baseline-performance.json build/phase42-performance-current.json build/phase41-startup-comparison.json
+            python3 tools/measure_android_baseline.py "${RUNNER_TEMP:-/tmp}/pocketforge-phase41-startup-baseline/app/build/outputs/apk/debug/app-debug.apk" --revision "4b2c1125e3acce79b852e1a332aebf6195fe8dd4" --runs 5 --build-configuration debug --output build/phase41-baseline-after-performance.json
+            python3 tools/compare_phase41_startup.py build/phase41-baseline-performance.json build/phase42-performance-current.json build/phase41-startup-comparison.json --baseline-after build/phase41-baseline-after-performance.json
             python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"
             # android-emulator-runner executes script lines as independent shell commands;
             # keep each directory change scoped inside the command that needs it.
@@ -316,6 +320,7 @@ jobs:
             apps/studio_flutter/flutter-android-integration.log
             build/phase42-performance-current.json
             build/phase41-baseline-performance.json
+            build/phase41-baseline-after-performance.json
             build/phase41-startup-comparison.json
           if-no-files-found: error
 

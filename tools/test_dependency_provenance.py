@@ -6,20 +6,29 @@ ROOT = Path(__file__).resolve().parents[1]
 lock = (ROOT / "app/gradle.lockfile").read_text()
 doc = (ROOT / "docs/phase42/DEPENDENCY_PROVENANCE.md").read_text()
 
-required_lock = ["org.bouncycastle:bcprov-jdk18on:1.81"]
 required_doc = [
-    "org.bouncycastle:bcprov-jdk18on:1.81",
-    "Bouncy Castle Licence",
-    "249f396412b0c0ce67f25c8197da757b241b8be3ec4199386c00704a2457459b",
-    "zero vulnerabilities returned",
-    "not globally registered",
+    "Production backup encryption does **not** use Bouncy Castle",
+    "narrowly over the Android platform HMAC-SHA256 primitive",
+    "not production runtime dependencies",
+    "must not reappear in production compile or runtime classpaths",
     "Gradle artifact hashes",
     "Flutter engine provenance",
     "Mutable toolchain sources",
 ]
-missing = [x for x in required_lock if x not in lock] + [x for x in required_doc if x not in doc]
+missing = [x for x in required_doc if x not in doc]
 if missing:
     raise SystemExit("dependency provenance regression: missing " + ", ".join(missing))
+for line in lock.splitlines():
+    if line.startswith("org.bouncycastle:bcprov-jdk18on:1.81="):
+        configurations = line.split("=", 1)[1].split(",")
+        production_names = {
+            "debugCompileClasspath", "debugRuntimeClasspath",
+            "releaseCompileClasspath", "releaseRuntimeClasspath",
+            "debugAndroidTestCompileClasspath", "debugAndroidTestRuntimeClasspath",
+        }
+        production = [x for x in configurations if x in production_names]
+        if production:
+            raise SystemExit("Bouncy Castle reintroduced in production classpath(s): " + ", ".join(production))
 
 cargo_lock = (ROOT / "apps/studio_flutter/rust/Cargo.lock").read_text()
 cargo_required = [

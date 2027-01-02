@@ -52,7 +52,7 @@
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "a6a8da79b09648d73825bb16008cf8c3f21e9e15eaaa6f94b34c8093bd8ac791",
+    "measurementOverlaySha256": "00174c216ee8d2151a24ad01bf27b41801d061b7e4eafe393b8d3e3e7814b632",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "controlledThresholdRegistration": {
       "ciRunId": "53173683336",
@@ -75,7 +75,7 @@
       "debugApkSha256": "a4c8729c7e5faaf6d62cfe725cec4851a53bc54ad98a94ec13c4607600772412",
       "postLaunchTotalPssKib": 129606
     },
-    "method": "one post-install priming launch, then five force-stop process-cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size",
+    "method": "one post-install priming launch, then five force-stop process-cold starts using adb am start -W; median and worst TotalTime; dumpsys meminfo after launch; unsigned debug APK size; exact-head candidate comparison uses accepted-baseline measurements before and after the candidate, with their midpoint as the same-job environmental control",
     "thresholds": {
       "debugApkBytesMax": 88878687,
       "postLaunchTotalPssKibMax": 142567

@@ -932,7 +932,17 @@ class Phase41EndToEndInstrumentedTest {
         android.util.Log.i("MemoryBench", "MEMCSV|$row")
     }
 
+    private fun enforceMemoryBudgets(): Boolean =
+        InstrumentationRegistry.getArguments().getString("enforceMemoryBudgets") != "false"
+
     private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
+        // The accepted-baseline overlay is a measurement control, not a candidate
+        // acceptance target. Baseline revalidation explicitly disables these
+        // candidate budgets so accepted production behavior can be measured even
+        // when its unpaced allocation rate exceeds them; every artifact schema,
+        // repetition and environment gate still applies. Candidate matrix runs use
+        // the default strict path.
+        if (!enforceMemoryBudgets()) return
         val estimated = evidence.uncompressedEstimateBytes
         val managedPeakBudget = managedPeakBudgetBytes(estimated)
         val nativePeakBudget = nativePeakBudgetBytes(estimated)

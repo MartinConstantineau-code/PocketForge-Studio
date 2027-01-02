@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Emit a machine-readable same-job comparison of accepted-baseline and candidate startup evidence."""
+import argparse
+import copy
 import json
 import math
 import re
@@ -15,6 +17,7 @@ METRICS = (
     "postLaunchTotalPssKib",
     "debugApkBytes",
 )
+ENVIRONMENT_KEYS = ("device", "deviceClass", "api", "abi", "buildConfiguration")
 
 
 def load(path: Path, label: str) -> dict:
@@ -33,13 +36,37 @@ def load(path: Path, label: str) -> dict:
     return payload
 
 
+def bracketed_control(before: dict, after: dict | None) -> tuple[dict, str]:
+    if after is None:
+        return before, "single-baseline-before-candidate"
+    if before["revision"] != after["revision"]:
+        raise SystemExit("bracketed startup baseline measurements are not the same exact revision")
+    for key in ENVIRONMENT_KEYS:
+        if before.get(key) != after.get(key):
+            raise SystemExit(f"bracketed startup baseline {key} metadata diverges")
+    control = copy.deepcopy(before)
+    for metric in METRICS:
+        first = before["startup"].get(metric)
+        second = after["startup"].get(metric)
+        if not isinstance(first, (int, float)) or not isinstance(second, (int, float)):
+            raise SystemExit(f"bracketed startup baseline metric {metric} missing or nonnumeric")
+        control["startup"][metric] = (first + second) / 2
+    return control, "bracketed-before-after-midpoint"
+
+
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("usage: compare_phase41_startup.py baseline.json candidate.json output.json", file=sys.stderr)
-        return 2
-    baseline = load(Path(sys.argv[1]), "baseline")
-    candidate = load(Path(sys.argv[2]), "candidate")
-    for key in ("device", "deviceClass", "api", "abi", "buildConfiguration"):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--baseline-after", type=Path)
+    args = parser.parse_args()
+
+    baseline_before = load(args.baseline, "baseline-before")
+    candidate = load(args.candidate, "candidate")
+    baseline_after = load(args.baseline_after, "baseline-after") if args.baseline_after else None
+    baseline, control_method = bracketed_control(baseline_before, baseline_after)
+    for key in ENVIRONMENT_KEYS:
         if baseline.get(key) != candidate.get(key):
             raise SystemExit(f"startup baseline/candidate {key} metadata diverges")
     comparisons = {}
@@ -55,20 +82,21 @@ def main() -> int:
             "ratio": None if b == 0 else c / b,
         }
     output = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "baselineControlMethod": control_method,
         "baselineRevision": baseline["revision"],
         "candidateRevision": candidate["revision"],
         "environment": {
-            key: baseline[key] for key in ("device", "deviceClass", "api", "abi", "buildConfiguration")
+            key: baseline[key] for key in ENVIRONMENT_KEYS
         },
         "startup": comparisons,
-        "baselineRuns": baseline["startup"].get("coldStartTotalMsRuns"),
+        "baselineRuns": baseline_before["startup"].get("coldStartTotalMsRuns"),
+        "baselineAfterRuns": None if baseline_after is None else baseline_after["startup"].get("coldStartTotalMsRuns"),
         "candidateRuns": candidate["startup"].get("coldStartTotalMsRuns"),
     }
-    out = Path(sys.argv[3])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
-    print(f"wrote startup baseline/candidate comparison to {out}")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n")
+    print(f"wrote startup baseline/candidate comparison to {args.output}")
 
     try:
         config = json.loads(BASELINE_CONFIG.read_text())

@@ -13,7 +13,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASELINE_SHA="4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
 PATCH_FILE="$ROOT/tools/benchmarking/phase41-measurement-v2-backport.patch"
-PATCH_SHA256="a6a8da79b09648d73825bb16008cf8c3f21e9e15eaaa6f94b34c8093bd8ac791"
+PATCH_SHA256="00174c216ee8d2151a24ad01bf27b41801d061b7e4eafe393b8d3e3e7814b632"
 WORKTREE="${RUNNER_TEMP:-/tmp}/pocketforge-phase41-baseline-measurement"
 OUT_CSV="$ROOT/phase41-baseline-${ENVIRONMENT}-benchmark-results.csv"
 
@@ -46,6 +46,10 @@ if java -version 2>&1 | grep -Eq 'version "21\.'; then
   sed -i '/^plugins { id("org\.gradle\.toolchains\.foojay-resolver-convention") version "1\.0\.0" }$/d' settings.gradle.kts
 fi
 
+# The accepted baseline is an environmental control, not a candidate acceptance
+# target. Collect its exact production measurements without enforcing candidate-only
+# memory budgets; strict schema, repetition, environment and revision validation still
+# applies to every emitted artifact. Candidate runs keep the default enforcement.
 FILTER="$(bash "$ROOT/tools/performance_matrix_filter.sh")"
 adb logcat -G 4M 2>/dev/null || true
 adb logcat -c 2>/dev/null || true
@@ -53,7 +57,8 @@ set +e
 ./gradlew :app:connectedDebugAndroidTest --no-daemon \
   "-Pandroid.testInstrumentationRunnerArguments.class=$FILTER" \
   "-Pandroid.testInstrumentationRunnerArguments.revision=$BASELINE_SHA" \
-  "-Pandroid.testInstrumentationRunnerArguments.environment=$ENVIRONMENT"
+  "-Pandroid.testInstrumentationRunnerArguments.environment=$ENVIRONMENT" \
+  "-Pandroid.testInstrumentationRunnerArguments.enforceMemoryBudgets=false"
 TEST_RC=$?
 set -e
 

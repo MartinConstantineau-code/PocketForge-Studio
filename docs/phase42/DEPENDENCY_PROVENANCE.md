@@ -11,25 +11,12 @@
 | Dart/Flutter | `apps/studio_flutter/pubspec.lock` | pub.dev and Flutter SDK packages | pub SHA-256 hashes where present |
 | Node development tooling | `tools/devtools/package-lock.json` | npm registry | npm integrity hashes |
 
-`tools/check_architecture.py` fails when a required lockfile is missing or a Go dependency appears without an explicit written justification. `tools/generate_sbom.py` emits a deterministic CycloneDX-shaped inventory with ecosystem, name, version, lockfile provenance and hashes where the lockfile format exposes them. The corrective pass expanded SBOM collection to the Flutter Android lockfile, so the JUnit test dependency and the Rust `futures-timer` nonblocking-delay dependency are inventoried rather than omitted. Production backup encryption uses `org.bouncycastle:bcprov-jdk18on:1.81` for its allocation-stable, vetted PKCS5S2 PBKDF2-HMAC-SHA256 implementation; the dependency is version-locked in `app/gradle.lockfile` and included in the SBOM. Upstream source identity is the Legion of the Bouncy Castle project (`https://www.bouncycastle.org/`) through the pinned Maven coordinate. The broader Bouncy Castle provider is not registered globally and does not replace Android platform cryptography. License inventory/compliance automation remains an explicit unresolved provenance limitation rather than an unnoticed exception.
+`tools/check_architecture.py` fails when a required lockfile is missing or a Go dependency appears without an explicit written justification. `tools/generate_sbom.py` emits a deterministic CycloneDX-shaped inventory with ecosystem, name, version, lockfile provenance and hashes where the lockfile format exposes them. The corrective pass expanded SBOM collection to the Flutter Android lockfile, so the JUnit test dependency and the Rust `futures-timer` nonblocking-delay dependency are inventoried rather than omitted. Production backup encryption does **not** use Bouncy Castle. It uses the standard PBKDF2-HMAC-SHA256 construction implemented narrowly over the Android platform HMAC-SHA256 primitive, avoiding a broad cryptographic provider dependency in the production APK. Bouncy Castle artifacts remain visible only where test tooling such as Robolectric resolves them transitively; they are not production runtime dependencies. License inventory/compliance automation remains an explicit unresolved provenance limitation rather than an unnoticed exception.
 
 
 ## Corrective dependency-security review (2027-01-01)
 
-`org.bouncycastle:bcprov-jdk18on:1.81` was explicitly reviewed because it is now the production PBKDF2 implementation:
-
-| Property | Verified value |
-|---|---|
-| Maven coordinate | `org.bouncycastle:bcprov-jdk18on:1.81` |
-| Upstream publisher | The Legion of the Bouncy Castle Inc. |
-| Source identity | `https://www.bouncycastle.org/`, distributed through Maven Central |
-| Declared license | Bouncy Castle Licence (MIT-style permissive license declared in the published POM) |
-| Locally resolved artifact SHA-256 | `249f396412b0c0ce67f25c8197da757b241b8be3ec4199386c00704a2457459b` |
-| OSV vulnerability query result | zero vulnerabilities returned for Maven `bcprov-jdk18on` version `1.81` on 2027-01-01 |
-| Production use | narrow direct use of standard `PKCS5S2ParametersGenerator` PBKDF2-HMAC-SHA256; provider is not globally registered |
-
-The lockfile also records Bouncy Castle `1.79` in some configurations because existing transitive dependencies reference it. Gradle conflict resolution selects `1.81` where both are present in the production runtime classpath, but the inventory deliberately keeps both locked coordinates visible rather than hiding the transitive graph. This is a documented compatibility/provenance fact, not a claim that every artifact in every configuration is unused.
-
+Bouncy Castle `1.81` was reviewed temporarily while it provided the production PBKDF2 implementation. That direct production dependency has now been removed because exact-head CI showed its package-size/startup cost while the narrow standard HMAC construction passed compatibility and memory validation. The prior point-in-time review is historical evidence only. The lockfile may still record Bouncy Castle coordinates in unit-test or internal test-tool configurations because existing test dependencies reference them; those entries are deliberately visible and must not reappear in production compile or runtime classpaths.
 
 ### Rust corrective dependency review
 
@@ -51,7 +38,7 @@ On 2027-01-01 the complete locked Rust runtime graph was queried against crates.
 1. **Gradle artifact hashes:** accepted as a narrow 4.2A exception. Gradle lockfiles pin versions but do not carry artifact digests. Full Gradle verification metadata is deferred because retrofitting it across the existing Android/Flutter dependency graph requires a separate compatibility audit. This exception must not be represented as release-grade supply-chain verification.
 2. **Flutter engine provenance:** accepted as a narrow 4.2A exception. The pinned Flutter SDK version and distribution channel are recorded, while ABI-filtered engine artifacts are not globally locked because doing so makes legitimate per-ABI builds unresolvable. Runtime engine provenance must be resolved before release-security claims.
 3. **Mutable toolchain sources:** accepted only for foundation CI. GitHub/distribution package managers and toolchain installers are external mutable services even when versions are pinned. The exact compiler/tool versions are pinned and logged, but independent mirror/artifact digest infrastructure is deferred.
-4. **License/vulnerability automation:** partially open. Bouncy Castle and the locked Rust runtime graph received manual point-in-time review as documented above. Repository-wide continuous license/vulnerability policy automation remains a later hardening task; the SBOM remains provenance inventory rather than compliance certification.
+4. **License/vulnerability automation:** partially open. The locked Rust runtime graph received manual point-in-time review as documented above; the removed Bouncy Castle production dependency is historical evidence only. Repository-wide continuous license/vulnerability policy automation remains a later hardening task; the SBOM remains provenance inventory rather than compliance certification.
 5. **Reproducibility:** selected controlled-artifact rebuild checks only. No full release-security, cross-machine reproducibility or independently bootstrappable toolchain claim is made for 4.2A.
 
 These are explicit scope decisions, not silent gaps. They do not weaken offline operation, application data protection or the mandatory fail-closed evidence gates.
