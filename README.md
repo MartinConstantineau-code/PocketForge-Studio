@@ -10,6 +10,7 @@ ForgeLocal is an Android app studio built in Kotlin and Jetpack Compose. It runs
 - [Backup and recovery](docs/BACKUP_AND_RECOVERY.md) · [Export compatibility](docs/EXPORT_COMPATIBILITY.md) · [Project specification](docs/PROJECT_SPECIFICATION.md)
 - [AI runtime](docs/AI_RUNTIME.md) · [Testing](docs/TESTING.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 - [Production readiness](docs/PRODUCTION_READINESS.md) · [Roadmap](docs/ROADMAP.md)
+- [Phase 4.2A architecture foundations](docs/phase42/ARCHITECTURE.md) · [Phase 4.2A acceptance report](docs/phase42/PHASE_4_2A_ACCEPTANCE_REPORT.md) · [ADR status](docs/phase42/ADR_4_2A_IMPLEMENTATION.md)
 
 ---
 

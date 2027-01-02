@@ -4,6 +4,10 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
 }
 
+dependencyLocking {
+  lockAllConfigurations()
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -33,12 +37,19 @@ android {
     }
   }
 
+  val unsignedReleaseVerification = providers
+        .environmentVariable("UNSIGNED_RELEASE_VERIFICATION")
+        .map { it == "true" }
+        .getOrElse(false)
+
   buildTypes {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      // CI security verification can assemble the release bytecode unsigned only when explicitly
+      // requested. Normal release builds still require the real upload signing configuration.
+      signingConfig = if (unsignedReleaseVerification) null else signingConfigs.getByName("release")
     }
   }
   compileOptions {
@@ -107,4 +118,11 @@ dependencies {
 
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
+}
+// Some unit tests intentionally export generated fixtures when FORGE_FIXTURE_DIR is set.
+// Those filesystem side effects are outside the declared test outputs, so cached or
+// up-to-date test execution can incorrectly omit required fixture generation.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    outputs.cacheIf { false }
+    outputs.upToDateWhen { false }
 }

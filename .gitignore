@@ -22,3 +22,8 @@ debug.keystore
 __pycache__/
 *.pyc
 benchmark-collection-diagnostics/
+
+# Phase 4.2A generated dependency/build output
+**/target/
+**/node_modules/
+tools/devtools/dist/

@@ -51,9 +51,9 @@ except Exception as e:
     print(f"BENCHMARK EVIDENCE VALIDATION FAILED: unparseable CSV: {e}", file=sys.stderr)
     sys.exit(1)
 required_cols = ["scenario","export_baseline_heap_bytes","export_peak_heap_bytes","export_heap_increase_bytes",
-                 "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms",
+                 "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms","export_ms_run_1","export_ms_run_2","export_ms_run_3",
                  "restore_baseline_heap_bytes","restore_peak_heap_bytes","restore_heap_increase_bytes",
-                 "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms",
+                 "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms","restore_ms_run_1","restore_ms_run_2","restore_ms_run_3",
                  "backup_bytes","record_count","revision","device","api","abi","heap_limit_mb","environment",
                  "expected_outcome","actual_outcome"]
 if not rows:
@@ -78,19 +78,27 @@ else:
             errors.append(f"row {i}: duplicate contradictory measurement for scenario {sc!r}")
         seen_scenarios.add(sc)
         for c in ["export_baseline_heap_bytes","export_peak_heap_bytes","export_heap_increase_bytes",
-                  "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms",
+                  "export_baseline_rss_bytes","export_peak_rss_bytes","export_rss_increase_bytes","export_ms","export_ms_run_1","export_ms_run_2","export_ms_run_3",
                   "restore_baseline_heap_bytes","restore_peak_heap_bytes","restore_heap_increase_bytes",
-                  "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms",
+                  "restore_baseline_rss_bytes","restore_peak_rss_bytes","restore_rss_increase_bytes","restore_ms","restore_ms_run_1","restore_ms_run_2","restore_ms_run_3",
                   "api","heap_limit_mb"]:
             v = (r.get(c) or "").strip()
             if not re.fullmatch(r"-?\d+(\.\d+)?", v):
                 errors.append(f"row {i} ({sc or '?'}): column {c} is not numeric: {v!r}")
-        for c in ["backup_bytes","record_count"]:
+        for c in ["backup_bytes","record_count","export_ms_run_1","export_ms_run_2","export_ms_run_3","restore_ms_run_1","restore_ms_run_2","restore_ms_run_3"]:
             v = (r.get(c) or "").strip()
             # "unavailable" is the documented explicit representation of a missing
             # measurement — a numeric zero is never acceptable as a stand-in.
             if v != "unavailable" and not re.fullmatch(r"\d+(\.\d+)?", v):
                 errors.append(f"row {i} ({sc or '?'}): column {c} is neither numeric nor explicitly unavailable: {v!r}")
+        if (r.get("actual_outcome") or "").strip() == "pass":
+            for metric in ("export_ms", "restore_ms"):
+                try:
+                    runs = [float((r.get(f"{metric}_run_{index}") or "")) for index in (1, 2, 3)]
+                    if sorted(runs)[1] != float((r.get(metric) or "nan")):
+                        errors.append(f"row {i} ({sc}): {metric} aggregate is not the median of its three repetitions")
+                except (ValueError, TypeError):
+                    errors.append(f"row {i} ({sc}): missing or malformed three-repetition {metric} evidence")
         # Measurement ranges: negative durations or absurd memory values are contradictory.
         for c in ["export_ms", "restore_ms"]:
             try:
@@ -108,7 +116,9 @@ else:
                 errors.append(f"row {i} ({sc}): invalid heap limit {r.get('heap_limit_mb')!r}")
         except ValueError:
             pass
-        if not (r.get("revision") or "").strip():
+        if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+            errors.append("expected revision binding is not an exact lowercase 40-character commit SHA")
+        elif not (r.get("revision") or "").strip():
             errors.append(f"row {i}: revision missing")
         elif expected_revision:
             rev = (r.get("revision") or "").strip()
@@ -124,10 +134,18 @@ else:
         for col, val in r.items():
             if val and "${" in val:
                 errors.append(f"row {i} ({sc}): unresolved interpolation placeholder in {col}: {val[:40]!r}")
-        if not (r.get("device") or "").strip():
-            errors.append(f"row {i}: device configuration missing")
-        if not (r.get("abi") or "").strip():
-            errors.append(f"row {i} ({sc}): abi missing or empty")
+        if (r.get("device") or "").strip() != "Android SDK built for x86_64":
+            errors.append(f"row {i}: unexpected device metadata {(r.get('device') or '')!r}")
+        if (r.get("api") or "").strip() != "35":
+            errors.append(f"row {i} ({sc}): unexpected API metadata {(r.get('api') or '')!r}")
+        if "x86_64" not in (r.get("abi") or ""):
+            errors.append(f"row {i} ({sc}): unexpected ABI metadata {(r.get('abi') or '')!r}")
+        try:
+            heap_limit = int((r.get("heap_limit_mb") or "0"))
+            if not 128 <= heap_limit <= 512:
+                errors.append(f"row {i} ({sc}): implausible heap limit {heap_limit}")
+        except ValueError:
+            pass
         # Round-11: expected versus actual outcome agreement. An expectation of success
         # with an observed failure is a failed measurement, never a passing record.
         exp_o = (r.get("expected_outcome") or "").strip()
@@ -145,12 +163,16 @@ else:
 scenarios = {r.get("scenario","") for r in rows}
 if len(scenarios) < min_scenarios:
     errors.append(f"only {len(scenarios)} scenario(s) present, expected at least {min_scenarios}: {sorted(scenarios)}")
-# Required inventory check for the standard matrix (constrained job passes min=1 and
-# is inventory-exempt until its coverage expansion lands — documented limitation).
+# Required inventory check for controlled measurement matrices. Standard,
+# constrained and accepted-baseline performance evidence all invoke this validator
+# with min=10; smaller minima exist only for explicitly filtered diagnostics.
 if min_scenarios >= 3:
     missing_required = REQUIRED_SCENARIOS_STANDARD - scenarios
     if missing_required:
         errors.append(f"required benchmark scenarios missing: {sorted(missing_required)}")
+    unexpected_required = scenarios - REQUIRED_SCENARIOS_STANDARD
+    if unexpected_required:
+        errors.append(f"unexpected benchmark scenarios present: {sorted(unexpected_required)}")
 # Round-9 P1-04 D: CSV/JSON equivalence — both published representations must agree
 # exactly on scenario inventory, revisions and numerical values. A missing JSON or any
 # disagreement is an evidence failure.
@@ -184,7 +206,7 @@ else:
                 cr, jr = csv_by_scenario[sc], json_by_scenario[sc]
                 if (jr.get("revision") or "") != (cr.get("revision") or ""):
                     errors.append(f"{sc}: CSV/JSON revision disagreement")
-                for col in ["export_heap_increase_bytes","export_rss_increase_bytes","export_ms",
+                for col in ["export_heap_increase_bytes","export_rss_increase_bytes","export_ms","export_ms_run_1","export_ms_run_2","export_ms_run_3",
                             "restore_heap_increase_bytes","restore_rss_increase_bytes","restore_ms"]:
                     try:
                         if float(str(jr.get(col))) != float(str(cr.get(col))):

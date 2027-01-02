@@ -14,9 +14,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -100,10 +98,108 @@ class PortableBackupManager(private val context: Context) {
 
     private val random = SecureRandom()
 
+    private fun utf8PasswordBytes(passphrase: CharArray): ByteArray {
+        // PBKDF2 password bytes are UTF-8. Encode directly so the immutable String
+        // implementation does not retain a second unwipable copy of the passphrase.
+        // Three bytes per UTF-16 unit is enough even for a supplementary pair (four
+        // output bytes from two units). Isolated surrogates use U+FFFD, matching the
+        // replacement behavior of normal UTF-8 string encoding.
+        val encoded = ByteArray(passphrase.size * 3)
+        var position = 0
+        var index = 0
+        while (index < passphrase.size) {
+            val first = passphrase[index]
+            var codePoint = first.code
+            if (first in '\uD800'..'\uDBFF') {
+                val nextIndex = index + 1
+                if (nextIndex < passphrase.size && passphrase[nextIndex] in '\uDC00'..'\uDFFF') {
+                    codePoint = 0x10000 + ((first.code - 0xD800) shl 10) + (passphrase[nextIndex].code - 0xDC00)
+                    index = nextIndex
+                } else {
+                    codePoint = 0xFFFD
+                }
+            } else if (first in '\uDC00'..'\uDFFF') {
+                codePoint = 0xFFFD
+            }
+            when {
+                codePoint < 0x80 -> {
+                    encoded[position++] = codePoint.toByte()
+                }
+                codePoint < 0x800 -> {
+                    encoded[position++] = (0xC0 or (codePoint shr 6)).toByte()
+                    encoded[position++] = (0x80 or (codePoint and 0x3F)).toByte()
+                }
+                codePoint < 0x10000 -> {
+                    encoded[position++] = (0xE0 or (codePoint shr 12)).toByte()
+                    encoded[position++] = (0x80 or ((codePoint shr 6) and 0x3F)).toByte()
+                    encoded[position++] = (0x80 or (codePoint and 0x3F)).toByte()
+                }
+                else -> {
+                    encoded[position++] = (0xF0 or (codePoint shr 18)).toByte()
+                    encoded[position++] = (0x80 or ((codePoint shr 12) and 0x3F)).toByte()
+                    encoded[position++] = (0x80 or ((codePoint shr 6) and 0x3F)).toByte()
+                    encoded[position++] = (0x80 or (codePoint and 0x3F)).toByte()
+                }
+            }
+            index++
+        }
+        return encoded.copyOf(position)
+    }
+
+    private fun pbkdf2HmacSha256Block(passwordBytes: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+        // Standard PBKDF2-HMAC-SHA256 for the single 32-byte output block needed by
+        // AES-256. The vetted platform HMAC primitive performs the cryptographic
+        // primitive operations; this loop is the standard block construction and keeps
+        // only a few fixed-size buffers so backup export does not allocate once per
+        // iteration or add a broad cryptographic provider dependency.
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        // HMAC pads keys shorter than its 64-byte block with zero bytes. A zero-length
+        // password is therefore exactly equivalent to a 64-byte zero key, which also
+        // avoids the JCA SecretKeySpec empty-key rejection.
+        val hmacKey = if (passwordBytes.isEmpty()) ByteArray(64) else passwordBytes
+        mac.init(SecretKeySpec(hmacKey, "HmacSHA256"))
+        val firstInput = ByteArray(salt.size + 4)
+        salt.copyInto(firstInput)
+        firstInput[firstInput.lastIndex] = 1 // block index 1, big-endian 32-bit
+        var current = ByteArray(32)
+        var next = ByteArray(32)
+        val derived = ByteArray(32)
+        try {
+            mac.update(firstInput)
+            mac.doFinal(current, 0)
+            current.copyInto(derived)
+            repeat(iterations - 1) {
+                mac.update(current)
+                mac.doFinal(next, 0)
+                for (index in derived.indices) {
+                    derived[index] = (derived[index].toInt() xor next[index].toInt()).toByte()
+                }
+                val swap = current
+                current = next
+                next = swap
+            }
+            return derived.copyOf()
+        } finally {
+            java.util.Arrays.fill(firstInput, 0)
+            java.util.Arrays.fill(current, 0)
+            java.util.Arrays.fill(next, 0)
+            java.util.Arrays.fill(derived, 0)
+            if (hmacKey !== passwordBytes) java.util.Arrays.fill(hmacKey, 0)
+        }
+    }
+
     private fun deriveKey(passphrase: CharArray, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(passphrase, salt, 120_000, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val passwordBytes = utf8PasswordBytes(passphrase)
+        var derived: ByteArray? = null
+        try {
+            derived = pbkdf2HmacSha256Block(passwordBytes, salt, 120_000)
+            // SecretKeySpec copies the key bytes it retains, so the temporary derived
+            // block can always be wiped under production control.
+            return SecretKeySpec(derived, "AES")
+        } finally {
+            java.util.Arrays.fill(passwordBytes, 0)
+            derived?.let { java.util.Arrays.fill(it, 0) }
+        }
     }
 
     fun encrypt(passphrase: CharArray, plaintext: ByteArray): ByteArray {
@@ -150,11 +246,26 @@ class PortableBackupManager(private val context: Context) {
         out.write(nonce.size)
         out.write(nonce)
         return object : java.io.FilterOutputStream(out) {
+            // AES/GCM ciphertext length never exceeds plaintext plus authentication
+            // state handled at finalization. Reusing one output buffer avoids allocating
+            // a new byte array for every compressed archive chunk streamed through here.
+            private val cipherBuffer = ByteArray(64 * 1024 + 32)
+            private val singleByte = ByteArray(1)
+
             override fun write(b: ByteArray, off: Int, len: Int) {
-                cipher.update(b, off, len)?.let { out.write(it) }
+                var offset = off
+                var remaining = len
+                while (remaining > 0) {
+                    val chunk = minOf(remaining, cipherBuffer.size - 32)
+                    val produced = cipher.update(b, offset, chunk, cipherBuffer)
+                    out.write(cipherBuffer, 0, produced)
+                    offset += chunk
+                    remaining -= chunk
+                }
             }
             override fun write(b: Int) {
-                write(byteArrayOf(b.toByte()), 0, 1)
+                singleByte[0] = b.toByte()
+                write(singleByte, 0, 1)
             }
             override fun close() {
                 cipher.doFinal()?.let { out.write(it) }
@@ -364,7 +475,7 @@ class PortableBackupManager(private val context: Context) {
                         // JsonWriter emits many small fragments. Buffering plaintext before the
                         // compression/encryption pipeline avoids per-fragment stream overhead while
                         // preserving one-pass streaming behavior; rows are never materialized together.
-                        val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(counting, Charsets.UTF_8), 32 * 1024)
+                        val writer = com.example.data.local.UserSqlEngine.Utf8BackupWriter(counting)
                         val producedInventory = entry.recordsWriter.invoke(writer)
                         writer.flush()
                         zip.closeEntry()

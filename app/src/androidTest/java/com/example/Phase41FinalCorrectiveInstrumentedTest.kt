@@ -528,25 +528,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 repo.restoreEncryptedBackup("p108ms".toCharArray(), backupUri)
             }
             assertEquals(1, report.restoredProjects)
-            val restored = repo.projects.first().first { it.name == "P108ManySmall" }
-            // Round-9 P1-03: complete workload fidelity — verify ALL 500 files individually:
-            // expected relative path, exact content and byte length. No sampling.
-            val expectedContent = { i: Int -> "content of file $i\n".repeat(3) }
-            var verified = 0
-            repeat(500) { i ->
-                val path = "src/module$i/file$i.txt"
-                val content = repo.readWorkspaceFile(restored.id, path)
-                val expected = expectedContent(i)
-                assertEquals(
-                    "file $path must round-trip byte-exact (length ${expected.length})",
-                    expected, content
-                )
-                verified++
+            // Complete workload fidelity is verified after every repetition: all 500
+            // expected relative paths, exact content and byte length. No sampling.
+            val verifyAllFiles: suspend () -> Unit = {
+                val restored = repo.projects.first().single { it.name == "P108ManySmall" }
+                val expectedContent = { i: Int -> "content of file $i\n".repeat(3) }
+                var verified = 0
+                repeat(500) { i ->
+                    val path = "src/module$i/file$i.txt"
+                    val content = repo.readWorkspaceFile(restored.id, path)
+                    val expected = expectedContent(i)
+                    assertEquals(
+                        "file $path must round-trip byte-exact (length ${expected.length})",
+                        expected, content
+                    )
+                    verified++
+                }
+                assertEquals("every one of the 500 files must be individually verified", 500, verified)
             }
-            assertEquals("every one of the 500 files must be individually verified", 500, verified)
-            recordBenchmark("many-small-files", exportM, restoreM, "files=500", backupBytes = backupFile.length(), recordCount = 500,
-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
-        )
+            verifyAllFiles()
+            val repeated = measureCompleteRoundTrips(
+                repo, backupFile, backupUri, { "p108ms".toCharArray() },
+                selectIncluded = { projects -> projects.filter { it.name == "P108ManySmall" } },
+                expectedRestoredProjects = 1,
+                verifyRestored = verifyAllFiles,
+                initialExport = exportM,
+                initialRestore = restoreM
+            )
+            val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+            val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
+            recordBenchmark(
+                "many-small-files", repeatedExportM, repeatedRestoreM, "files=500",
+                backupBytes = repeated.backupBytes, recordCount = 500,
+                exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+                restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
+                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+            )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -581,33 +598,48 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 repo.restoreEncryptedBackup("p108tp".toCharArray(), backupUri)
             }
             assertEquals("all ten projects must restore", 10, report.restoredProjects)
-            // Round-9 P1-03: verify all ten projects individually — unique identity,
-            // expected name, exact record inventory, isolation (no cross-contamination).
-            val restoredProjects = repo.projects.first().filter { it.name.startsWith("P108TenProj") }
-            assertEquals("exactly ten distinct projects must be visible", 10, restoredProjects.size)
-            assertEquals("project identities must be unique", 10, restoredProjects.map { it.id }.toSet().size)
-            restoredProjects.forEach { proj ->
-                val sw = java.io.StringWriter()
-                val inv = repo.previewEngine(proj.id).writeBackupJson(sw)
-                val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
-                assertEquals("${proj.name}: exact record inventory must round-trip", 101L, rows)
-            }
-                        // Round-10 stage F: distinct content verification — each project's unique marker
-            // must be present in exactly its own restored project and absent from all others.
-            restoredProjects.forEach { rp ->
-                val i = rp.name.removePrefix("P108TenProj")
-                val rows = repo.previewEngine(rp.id).queryTableRecordsJsonSync("tasks", limit = 200)
-                assertTrue("project $i must contain its own unique marker", rows.contains("project-$i-unique-marker"))
-                (1..10).filter { it != i.toInt() }.forEach { other ->
-                    assertTrue(
-                        "project $i must NOT contain project $other's marker (cross-contamination)",
-                        !rows.contains("project-$other-unique-marker")
-                    )
+            // Verify all ten projects after every repetition: unique identity,
+            // exact record inventory and isolation without cross-contamination.
+            val verifyTenProjects: suspend () -> Unit = {
+                val restoredProjects = repo.projects.first().filter { it.name.startsWith("P108TenProj") }
+                assertEquals("exactly ten distinct projects must be visible", 10, restoredProjects.size)
+                assertEquals("project identities must be unique", 10, restoredProjects.map { it.id }.toSet().size)
+                restoredProjects.forEach { proj ->
+                    val sw = java.io.StringWriter()
+                    val inv = repo.previewEngine(proj.id).writeBackupJson(sw)
+                    val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+                    assertEquals("${proj.name}: exact record inventory must round-trip", 101L, rows)
+                }
+                restoredProjects.forEach { rp ->
+                    val i = rp.name.removePrefix("P108TenProj")
+                    val rows = repo.previewEngine(rp.id).queryTableRecordsJsonSync("tasks", limit = 200)
+                    assertTrue("project $i must contain its own unique marker", rows.contains("project-$i-unique-marker"))
+                    (1..10).filter { it != i.toInt() }.forEach { other ->
+                        assertTrue(
+                            "project $i must NOT contain project $other's marker (cross-contamination)",
+                            !rows.contains("project-$other-unique-marker")
+                        )
+                    }
                 }
             }
-            recordBenchmark("ten-project-recovery", exportM, restoreM, "projects=10", backupBytes = backupFile.length(), recordCount = 1000,
-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
-        )
+            verifyTenProjects()
+            val repeated = measureCompleteRoundTrips(
+                repo, backupFile, backupUri, { "p108tp".toCharArray() },
+                selectIncluded = { projects -> projects.filter { it.name.startsWith("P108TenProj") } },
+                expectedRestoredProjects = 10,
+                verifyRestored = verifyTenProjects,
+                initialExport = exportM,
+                initialRestore = restoreM
+            )
+            val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+            val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
+            recordBenchmark(
+                "ten-project-recovery", repeatedExportM, repeatedRestoreM, "projects=10",
+                backupBytes = repeated.backupBytes, recordCount = 1010,
+                exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+                restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
+                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+            )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
@@ -643,25 +675,167 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 repo.restoreEncryptedBackup("p108bw".toCharArray(), backupUri)
             }
             assertEquals(1, report.restoredProjects)
-            val restored = repo.projects.first().first { it.name == "P108BinWs" }
-            val restoredFile = java.io.File(fm.getProjectDir(restored.id), "assets/image.bin")
-            if (!restoredFile.isFile) {
-                val listing = fm.getProjectDir(restored.id).walkTopDown().filter { it.isFile }
-                    .joinToString(", ") { it.relativeTo(fm.getProjectDir(restored.id)).path + "(" + it.length() + ")" }
-                org.junit.Assert.fail("restored binary missing; restored project ${restored.id} files: $listing")
+            val verifyBinary: suspend () -> Unit = {
+                val restored = repo.projects.first().single { it.name == "P108BinWs" }
+                val restoredFile = java.io.File(fm.getProjectDir(restored.id), "assets/image.bin")
+                if (!restoredFile.isFile) {
+                    val listing = fm.getProjectDir(restored.id).walkTopDown().filter { it.isFile }
+                        .joinToString(", ") { it.relativeTo(fm.getProjectDir(restored.id)).path + "(" + it.length() + ")" }
+                    org.junit.Assert.fail("restored binary missing; restored project ${restored.id} files: $listing")
+                }
+                val restoredBytes = restoredFile.readBytes()
+                assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
             }
-            val restoredBytes = restoredFile.readBytes()
-            assertTrue("binary content must be byte-exact", binary.contentEquals(restoredBytes))
-            recordBenchmark("binary-workspace-content", exportM, restoreM, "binaryBytes=${binary.size}", backupBytes = backupFile.length(),
-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
-        )
+            verifyBinary()
+            val repeated = measureCompleteRoundTrips(
+                repo, backupFile, backupUri, { "p108bw".toCharArray() },
+                selectIncluded = { projects -> projects.filter { it.name == "P108BinWs" } },
+                expectedRestoredProjects = 1,
+                verifyRestored = verifyBinary,
+                initialExport = exportM,
+                initialRestore = restoreM
+            )
+            val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+            val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
+            recordBenchmark(
+                "binary-workspace-content", repeatedExportM, repeatedRestoreM, "binaryBytes=${binary.size}",
+                backupBytes = repeated.backupBytes,
+                exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+                restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
+                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+            )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
     }
 
+    private fun medianLong(values: List<Long>): Long {
+        require(values.isNotEmpty()) { "median requires at least one measurement" }
+        return values.sorted()[values.size / 2]
+    }
+
+    private fun medianMeasurement(
+        repetitions: List<com.example.data.local.MemoryProfiler.Measurement>
+    ): com.example.data.local.MemoryProfiler.Measurement {
+        fun medianOf(selector: (com.example.data.local.MemoryProfiler.Measurement) -> Long): Long =
+            medianLong(repetitions.map(selector))
+        return com.example.data.local.MemoryProfiler.Measurement(
+            baselineHeapBytes = medianOf { it.baselineHeapBytes },
+            peakHeapBytes = medianOf { it.peakHeapBytes },
+            baselineRssBytes = medianOf { it.baselineRssBytes },
+            peakRssBytes = medianOf { it.peakRssBytes },
+            durationMs = medianOf { it.durationMs },
+            postHeapBytes = medianOf { it.postHeapBytes },
+            baselineNativeHeapBytes = medianOf { it.baselineNativeHeapBytes },
+            peakNativeHeapBytes = medianOf { it.peakNativeHeapBytes },
+            postNativeHeapBytes = medianOf { it.postNativeHeapBytes },
+            postRssBytes = medianOf { it.postRssBytes },
+            peakLiveHeapBytes = medianOf { it.peakLiveHeapBytes },
+            occupancySampleCount = medianOf { it.occupancySampleCount.toLong() }.toInt(),
+            nativeRssSampleCount = medianOf { it.nativeRssSampleCount.toLong() }.toInt(),
+            gcSamplesRequested = medianOf { it.gcSamplesRequested.toLong() }.toInt(),
+            gcSamplesConfirmed = medianOf { it.gcSamplesConfirmed.toLong() }.toInt(),
+            postGcConfirmed = repetitions.all { it.postGcConfirmed }
+        )
+    }
+
+    private data class RepeatedRoundTripMeasurements(
+        val exportMeasurements: List<com.example.data.local.MemoryProfiler.Measurement>,
+        val restoreMeasurements: List<com.example.data.local.MemoryProfiler.Measurement>,
+        val backupBytes: Long
+    )
+
+    /**
+     * Execute complete production export/delete/restore cycles and verify the restored
+     * workload after every cycle. The first measured export/restore pair may be supplied
+     * when a scenario must prove a genuine fault or format-conversion path before the
+     * repetition series; later repetitions always use the same production workflow.
+     */
+    private suspend fun measureCompleteRoundTrips(
+        repo: com.example.data.repository.ForgeRepository,
+        backupFile: java.io.File,
+        backupUri: android.net.Uri,
+        passwordProvider: () -> CharArray,
+        selectIncluded: (List<com.example.data.local.AppProjectEntity>) -> List<com.example.data.local.AppProjectEntity>,
+        expectedRestoredProjects: Int,
+        verifyRestored: suspend () -> Unit,
+        initialExport: com.example.data.local.MemoryProfiler.Measurement? = null,
+        initialRestore: com.example.data.local.MemoryProfiler.Measurement? = null,
+        repetitions: Int = 3,
+        prepareBeforeMeasuredRestore: (suspend (repetition: Int) -> Unit)? = null,
+        primeWithCompleteRoundTrip: Boolean = false
+    ): RepeatedRoundTripMeasurements {
+        require((initialExport == null) == (initialRestore == null)) {
+            "initial export and restore measurements must be supplied together"
+        }
+        val exportMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
+        val restoreMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
+        if (initialExport != null && initialRestore != null) {
+            exportMeasurements += initialExport
+            restoreMeasurements += initialRestore
+        }
+        var backupBytes = backupFile.length()
+        if (primeWithCompleteRoundTrip) {
+            // Arrangement normalization, not a dropped measurement: the initially seeded
+            // database is physically different from a database produced by the restore
+            // path. One unrecorded complete cycle makes every measured export start from
+            // the same restored-workload arrangement instead of mixing first-generation
+            // and post-restoration physical state. Repetition zero runs the same
+            // scenario-specific failure arrangement when one is required.
+            val included = selectIncluded(repo.projects.first())
+            if (included.isEmpty()) {
+                throw IllegalStateException("round-trip arrangement primer has no active workload to export")
+            }
+            backupFile.delete()
+            // The primer intentionally uses the same measurement harness as the recorded
+            // repetitions, while its measurements are discarded. Besides normalizing the
+            // database arrangement, this prevents first-use sampler/JIT initialization in
+            // whichever benchmark happens to execute first from being misattributed to the
+            // first recorded repetition.
+            val (primerExport, _) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
+            }
+            assertTrue("round-trip arrangement primer export must succeed: ${primerExport.code} ${primerExport.detail}", primerExport.success)
+            included.forEach { repo.deleteProject(it.id) }
+            prepareBeforeMeasuredRestore?.invoke(0)
+            val (primerReport, _) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup(passwordProvider(), backupUri)
+            }
+            assertEquals("round-trip arrangement primer must restore the complete workload", expectedRestoredProjects, primerReport.restoredProjects)
+            assertTrue("round-trip arrangement primer errors: ${primerReport.errors}", primerReport.errors.isEmpty())
+            verifyRestored()
+        }
+        while (exportMeasurements.size < repetitions) {
+            val repetition = exportMeasurements.size + 1
+            val included = selectIncluded(repo.projects.first())
+            if (included.isEmpty()) {
+                throw IllegalStateException("round-trip repetition $repetition has no active workload to export")
+            }
+            backupFile.delete()
+            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
+            }
+            assertTrue("export repetition $repetition must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
+            backupBytes = backupFile.length()
+            included.forEach { repo.deleteProject(it.id) }
+            prepareBeforeMeasuredRestore?.invoke(repetition)
+
+            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup(passwordProvider(), backupUri)
+            }
+            assertEquals("restoration repetition $repetition must restore the complete workload", expectedRestoredProjects, report.restoredProjects)
+            assertTrue("restoration repetition $repetition errors: ${report.errors}", report.errors.isEmpty())
+            verifyRestored()
+            exportMeasurements += exportM
+            restoreMeasurements += restoreM
+        }
+        return RepeatedRoundTripMeasurements(exportMeasurements, restoreMeasurements, backupBytes)
+    }
+
     private fun recordCountRoundTripBenchmark(count: Int, label: String) {
-        // Mandatory benchmark: complete record round trip — export, restore,
-        // verify — with peak working memory measured separately for each stage.
+        // Mandatory performance benchmark: three complete production streaming
+        // export+restore cycles. Every repetition exports the active project, deletes it,
+        // restores the encrypted backup and verifies the complete row inventory. Median
+        // measurements are aggregated only after all per-repetition values are recorded.
         val (_, repo) = freshRepo()
         kotlinx.coroutines.runBlocking {
             repo.projects.first().forEach { repo.deleteProject(it.id) }
@@ -671,36 +845,54 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             android.util.Log.i("P108Bench", "seeded $count rows in ${seedMs}ms")
 
-            // Production streaming URI workflow — the complete backup never resides in memory.
             val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
             val backupFile = java.io.File(ctx.cacheDir, "p108-100k-benchmark.pfbak")
-            backupFile.delete()
             val backupUri = android.net.Uri.fromFile(backupFile)
-            val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
-                repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
-            }
-            assertTrue("export must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
-            repo.deleteProject(pid)
+            val exportMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
+            val restoreMeasurements = mutableListOf<com.example.data.local.MemoryProfiler.Measurement>()
+            var backupBytes = 0L
 
-            val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
-                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-            }
-            assertEquals("$label restoration must succeed", 1, report.restoredProjects)
-            assertTrue("errors: ${report.errors}", report.errors.isEmpty())
+            repeat(3) { repetition ->
+                val active = repo.projects.first().singleOrNull()
+                    ?: throw IllegalStateException("benchmark repetition ${repetition + 1} requires exactly one active project")
+                backupFile.delete()
+                val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
+                    repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+                }
+                assertTrue("export repetition ${repetition + 1} must succeed: ${exportResult.code} ${exportResult.detail}", exportResult.success)
+                backupBytes = backupFile.length()
+                repo.deleteProject(active.id)
 
-            val sample = repo.projects.first().first { it.name == "P108Large$label" }
-            val sw = java.io.StringWriter()
-            val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
-            val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
-            assertEquals("every record must round-trip", count.toLong(), rows)
+                val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+                    repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+                }
+                assertEquals("$label restoration repetition ${repetition + 1} must succeed", 1, report.restoredProjects)
+                assertTrue("repetition ${repetition + 1} errors: ${report.errors}", report.errors.isEmpty())
+
+                val sample = repo.projects.first().single { it.name == "P108Large$label" }
+                val sw = java.io.StringWriter()
+                val inv = repo.previewEngine(sample.id).writeBackupJson(sw)
+                val rows = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+                assertEquals("every record must round-trip in repetition ${repetition + 1}", count.toLong(), rows)
+                exportMeasurements += exportM
+                restoreMeasurements += restoreM
+            }
+
+            val exportM = medianMeasurement(exportMeasurements)
+            val restoreM = medianMeasurement(restoreMeasurements)
             android.util.Log.i(
                 "P108Bench",
-                "100k round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
-                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms | backupBytes=${backupFile.length()}"
+                "$label three-repetition round trip: export ${exportMeasurements.map { it.durationMs }}ms " +
+                    "restore ${restoreMeasurements.map { it.durationMs }}ms backupBytes=$backupBytes"
             )
-            recordBenchmark(label, exportM, restoreM, backupBytes = backupFile.length(), recordCount = count.toLong(),
-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
-        )
+            recordBenchmark(
+                label, exportM, restoreM,
+                backupBytes = backupBytes,
+                recordCount = count.toLong(),
+                exportRunsMs = exportMeasurements.map { it.durationMs },
+                restoreRunsMs = restoreMeasurements.map { it.durationMs },
+                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
+            )
             assertTrue(
                 "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for $label",
                 exportM.rssIncreaseMb < 350
@@ -758,25 +950,42 @@ class Phase41FinalCorrectiveInstrumentedTest {
             }
             assertEquals("100MB workspace restoration must succeed: ${report.errors}", 1, report.restoredProjects)
 
-            val sample = repo.projects.first().first { it.name == "P108Ws100mb" }
-            val restoredDir = fm.getProjectDir(sample.id)
-            val restoredBytes = restoredDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            assertEquals("every workspace byte must round-trip", wsBytes, restoredBytes)
+            val verifyWorkspaceBytes: suspend () -> Unit = {
+                val sample = repo.projects.first().single { it.name == "P108Ws100mb" }
+                val restoredDir = fm.getProjectDir(sample.id)
+                val restoredBytes = restoredDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                assertEquals("every workspace byte must round-trip", wsBytes, restoredBytes)
+            }
+            verifyWorkspaceBytes()
+            val repeated = measureCompleteRoundTrips(
+                repo, backupFile, backupUri, { "p108w".toCharArray() },
+                selectIncluded = { projects -> projects.filter { it.name == "P108Ws100mb" } },
+                expectedRestoredProjects = 1,
+                verifyRestored = verifyWorkspaceBytes,
+                initialExport = exportM,
+                initialRestore = restoreM
+            )
+            val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+            val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
             android.util.Log.i(
                 "P108Bench",
-                "100MB workspace round trip: export peakHeap+${exportM.heapIncreaseMb}MB peakRss+${exportM.rssIncreaseMb}MB ${exportM.durationMs}ms | " +
-                    "restore peakHeap+${restoreM.heapIncreaseMb}MB peakRss+${restoreM.rssIncreaseMb}MB ${restoreM.durationMs}ms"
+                "100MB workspace three-repetition round trip: export ${repeated.exportMeasurements.map { it.durationMs }}ms " +
+                    "restore ${repeated.restoreMeasurements.map { it.durationMs }}ms backupBytes=${repeated.backupBytes}"
             )
-            recordBenchmark("100mb-workspace", exportM, restoreM, "workspaceBytes=100MB", backupBytes = backupFile.length(),
-            actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
-        )
-            assertTrue(
-                "export peak RSS increase ${exportM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
-                exportM.rssIncreaseMb < 450
+            recordBenchmark(
+                "100mb-workspace", repeatedExportM, repeatedRestoreM, "workspaceBytes=100MB",
+                backupBytes = repeated.backupBytes,
+                exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+                restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
+                actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
             )
             assertTrue(
-                "restore peak RSS increase ${restoreM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
-                restoreM.rssIncreaseMb < 450
+                "export peak RSS increase ${repeatedExportM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
+                repeatedExportM.rssIncreaseMb < 450
+            )
+            assertTrue(
+                "restore peak RSS increase ${repeatedRestoreM.rssIncreaseMb}MB must stay bounded for a 100MB workspace",
+                repeatedRestoreM.rssIncreaseMb < 450
             )
             repo.projects.first().forEach { repo.deleteProject(it.id) }
         }
@@ -855,7 +1064,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
 
         // --- Restore the historical backup through the production path ---
         val t0 = System.nanoTime()
-        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
+        val (report, historicalImportM) = com.example.data.local.MemoryProfiler.measure {
             repo.restoreEncryptedBackup("legacy".toCharArray(), android.net.Uri.fromFile(fixtureFile))
         }
         val importMs = (System.nanoTime() - t0) / 1_000_000
@@ -881,21 +1090,40 @@ class Phase41FinalCorrectiveInstrumentedTest {
         }
         assertTrue("re-export of imported historical project must succeed", exportResult.success)
         repo.deleteProject(restored.id)
-        val report2 = repo.restoreEncryptedBackup("legacy".toCharArray(), reexportUri)
+        val (report2, currentRestoreM) = com.example.data.local.MemoryProfiler.measure {
+            repo.restoreEncryptedBackup("legacy".toCharArray(), reexportUri)
+        }
         assertEquals("restoration of the re-exported backup must succeed", 1, report2.restoredProjects)
-        val restored2 = repo.projects.first().first { it.name == "LegacyV2Fixture" }
-        val rows2 = repo.previewEngine(restored2.id).queryTableRecordsJsonSync("tasks")
-        assertTrue("historical records must survive the v2 -> v3 -> restore chain", rows2.contains("legacy-row-1"))
-        // Round-10 P0-01: binary content byte-exact after BOTH restoration stages —
-        // original length, digest and exact equality, never UTF-8-reconstructed size.
-        val binFile2 = java.io.File(ctx.filesDir, "workspaces/project_${restored2.id}/assets/binary.bin")
-        assertTrue("binary must survive the full historical conversion chain", binFile2.isFile)
-        val chainBytes = binFile2.readBytes()
-        assertEquals("restored byte length must equal original (never UTF-8-reconstructed)", binaryAsset.size, chainBytes.size)
-        assertTrue("binary content must be exactly equal after v2 -> v3 -> restore", chainBytes.contentEquals(binaryAsset))
-        recordBenchmark("legacy-import", exportM, restoreM,
-            "historicalFormatVersion=2,importMs=$importMs",
-            backupBytes = fixtureFile.length(), recordCount = 2,
+        assertTrue("restoration of the re-exported backup errors: ${report2.errors}", report2.errors.isEmpty())
+        val verifyCurrentLegacy: suspend () -> Unit = {
+            val restoredNow = repo.projects.first().single { it.name == "LegacyV2Fixture" }
+            assertEquals(indexHtml, repo.readWorkspaceFile(restoredNow.id, "app/index.html"))
+            val rowsNow = repo.previewEngine(restoredNow.id).queryTableRecordsJsonSync("tasks")
+            assertTrue("historical records must survive the v2 -> v3 -> restore chain", rowsNow.contains("legacy-row-1"))
+            assertTrue("second legacy row must survive the chain", rowsNow.contains("legacy-row-2"))
+            val binNow = java.io.File(ctx.filesDir, "workspaces/project_${restoredNow.id}/assets/binary.bin")
+            assertTrue("binary must survive the full historical conversion chain", binNow.isFile)
+            val chainBytes = binNow.readBytes()
+            assertEquals("restored byte length must equal original (never UTF-8-reconstructed)", binaryAsset.size, chainBytes.size)
+            assertTrue("binary content must be exactly equal after v2 -> v3 -> restore", chainBytes.contentEquals(binaryAsset))
+        }
+        verifyCurrentLegacy()
+        val repeated = measureCompleteRoundTrips(
+            repo, reexportFile, reexportUri, { "legacy".toCharArray() },
+            selectIncluded = { projects -> projects.filter { it.name == "LegacyV2Fixture" } },
+            expectedRestoredProjects = 1,
+            verifyRestored = verifyCurrentLegacy,
+            initialExport = exportM,
+            initialRestore = currentRestoreM
+        )
+        val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+        val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
+        recordBenchmark(
+            "legacy-import", repeatedExportM, repeatedRestoreM,
+            "historicalFormatVersion=2,importMs=$importMs,historicalImportMeasuredMs=${historicalImportM.durationMs}",
+            backupBytes = repeated.backupBytes, recordCount = 2,
+            exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+            restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
             actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
         )
         fixtureFile.delete(); reexportFile.delete()
@@ -1011,9 +1239,38 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
         assertEquals("every record must survive the genuine interruption + retry", 1_000L, count)
         assertTrue("no duplicated projects after retry", repo2.projects.first().count { it.name == "P108Interrupt" } == 1)
-        recordBenchmark("interrupted-restoration-retry", exportM, restoreM,
+
+        // Complete the three-repetition full export/restore timing series without
+        // repeating the fault itself. The first run is the genuine interruption+retry
+        // measurement above; the next two are complete production cycles over the same
+        // 1,000-record restorable state. This keeps the recovery assertion genuine while
+        // satisfying the performance repetition contract.
+        repo2.deleteProject(survivor)
+        val exportMeasurements = mutableListOf(exportM)
+        val restoreMeasurements = mutableListOf(restoreM)
+        repeat(2) { repetition ->
+            val active = repo2.projects.first().single { it.name == "P108Interrupt" }
+            backupFile.delete()
+            val (repeatExportResult, repeatExportM) = com.example.data.local.MemoryProfiler.measure {
+                repo2.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+            }
+            assertTrue("interrupted-retry export repetition ${repetition + 2} must succeed", repeatExportResult.success)
+            repo2.deleteProject(active.id)
+            val (repeatReport, repeatRestoreM) = com.example.data.local.MemoryProfiler.measure {
+                repo2.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+            }
+            assertEquals("interrupted-retry restoration repetition ${repetition + 2} must succeed", 1, repeatReport.restoredProjects)
+            assertTrue("interrupted-retry repetition ${repetition + 2} errors: ${repeatReport.errors}", repeatReport.errors.isEmpty())
+            exportMeasurements += repeatExportM
+            restoreMeasurements += repeatRestoreM
+        }
+        val repeatedExportM = medianMeasurement(exportMeasurements)
+        val repeatedRestoreM = medianMeasurement(restoreMeasurements)
+        recordBenchmark("interrupted-restoration-retry", repeatedExportM, repeatedRestoreM,
             "interruptionMs=$interruptionMs,retryMs=$retryMs",
             backupBytes = backupFile.length(), recordCount = 1000,
+            exportRunsMs = exportMeasurements.map { it.durationMs },
+            restoreRunsMs = restoreMeasurements.map { it.durationMs },
             actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
         )
         repo2.projects.first().forEach { repo2.deleteProject(it.id) }
@@ -1038,52 +1295,77 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val backupFile = java.io.File(ctx.cacheDir, "p108-pressure.pfbak")
         backupFile.delete()
         val backupUri = android.net.Uri.fromFile(backupFile)
-        val (exportResult, exportM) = com.example.data.local.MemoryProfiler.measure {
-            repo.exportEncryptedBackupTyped("p108x".toCharArray(), backupUri, includeRecords = true)
+        val verifyPressureInventory: suspend () -> Unit = {
+            val restored = repo.projects.first().single { it.name == "P108Pressure" }
+            val sw = java.io.StringWriter()
+            val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
+            val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
+            assertEquals("no unintended data loss — every record survives", 10_000L, count)
         }
-        assertTrue("export must succeed: ${exportResult.code}", exportResult.success)
-        assertTrue("export peak RSS increase ${exportM.rssIncreaseBytes} must stay bounded", exportM.rssIncreaseMb < 350)
-        repo.deleteProject(pid)
 
-        // Controlled ENOSPC-style failure injection at the production workspace-write
-        // boundary during restoration. The failure must genuinely fire.
-        var enospcFired = false
-        repo.fileManager.writeFaultInjector = {
-            enospcFired = true
-            throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
+        // Every measured restore is the same operation type: a successful retry after a
+        // genuine controlled ENOSPC-style restoration failure. Repeating the fault in
+        // every repetition keeps the series homogeneous; mixing one post-failure retry
+        // with ordinary clean restores made dispersion measure arrangement differences
+        // rather than implementation stability. One unrecorded complete primer cycle also
+        // normalizes the physical database arrangement so the first measured export is not
+        // the only export of the initially seeded rather than restored workload. The primer
+        // uses the same measurement harness with its measurements discarded, because this
+        // scenario can execute first under JUnit method ordering and first-use sampler/JIT
+        // initialization otherwise becomes false first-repetition variance. The failed
+        // attempt itself remains an unmeasured arrangement/correctness step, exactly as in
+        // the original protocol.
+        val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
+            val projectsBeforeFailure = repo.projects.first().map { it.id to it.name }
+            var enospcFired = false
+            repo.fileManager.writeFaultInjector = {
+                enospcFired = true
+                throw java.io.IOException("ENOSPC: No space left on device (controlled injection)")
+            }
+            val pressureReport = try {
+                repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+            } finally {
+                repo.fileManager.writeFaultInjector = null
+            }
+            assertTrue("repetition $repetition insufficient-storage failure must actually be triggered", enospcFired)
+            assertEquals("repetition $repetition must not activate through a storage failure", 0, pressureReport.restoredProjects)
+            assertTrue(
+                "repetition $repetition storage failure must be reported — never silent",
+                pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
+            )
+            assertTrue(
+                "repetition $repetition must not leave a partially restored active project",
+                repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
+            )
+            assertEquals(
+                "repetition $repetition storage failure must not damage existing projects",
+                projectsBeforeFailure,
+                repo.projects.first().map { it.id to it.name }
+            )
+            assertTrue("repetition $repetition backup artifact must remain intact", backupFile.isFile)
         }
-        // Round-10 P1-01/P1-03 contract: entry-level failures surface through the failure
-        // REPORT — never exceptions, never silence. The injection now reaches the genuine
-        // byte-oriented streaming restoration pathway, not only the text atomic-write path.
-        val pressureReport = repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
-        repo.fileManager.writeFaultInjector = null
-        assertTrue("the insufficient-storage failure must actually be triggered", enospcFired)
-        assertEquals("no project may activate through a storage failure", 0, pressureReport.restoredProjects)
-        assertTrue(
-            "the storage failure must be reported — never silent",
-            pressureReport.errors.isNotEmpty() || pressureReport.skippedEntries > 0
+        val repeated = measureCompleteRoundTrips(
+            repo, backupFile, backupUri, { "p108x".toCharArray() },
+            selectIncluded = { projects -> projects.filter { it.name == "P108Pressure" } },
+            expectedRestoredProjects = 1,
+            verifyRestored = verifyPressureInventory,
+            prepareBeforeMeasuredRestore = injectStorageFailureBeforeRetry,
+            primeWithCompleteRoundTrip = true
         )
-        assertTrue(
-            "no partially restored project may become usable after the storage failure",
-            repo.projects.first().none { it.name == "P108Pressure" && it.restoreState == "active" }
-        )
-        // The previously valid backup remains usable and intact — incomplete state can
-        // never be mistaken for a completed backup.
-        assertTrue("the original backup artifact must remain intact", backupFile.isFile)
-
-        // Storage availability restored: retry succeeds completely.
-        val (report, restoreM) = com.example.data.local.MemoryProfiler.measure {
-            repo.restoreEncryptedBackup("p108x".toCharArray(), backupUri)
+        repeated.exportMeasurements.forEachIndexed { index, measurement ->
+            assertTrue(
+                "export repetition ${index + 1} peak RSS increase ${measurement.rssIncreaseBytes} must stay bounded",
+                measurement.rssIncreaseMb < 350
+            )
         }
-        assertEquals("retry after storage recovery must succeed", 1, report.restoredProjects)
-        val restored = repo.projects.first().first { it.name == "P108Pressure" }
-        val sw = java.io.StringWriter()
-        val inv = repo.previewEngine(restored.id).writeBackupJson(sw)
-        val count = inv.filter { !it.table.startsWith("_forge_") }.sumOf { it.rowCount }
-        assertEquals("no unintended data loss — every record survives", 10_000L, count)
-        recordBenchmark("insufficient-storage-pressure", exportM, restoreM,
+        val repeatedExportM = medianMeasurement(repeated.exportMeasurements)
+        val repeatedRestoreM = medianMeasurement(repeated.restoreMeasurements)
+        recordBenchmark(
+            "insufficient-storage-pressure", repeatedExportM, repeatedRestoreM,
             "availableMb=$availableMb",
-            backupBytes = backupFile.length(), recordCount = 10000,
+            backupBytes = repeated.backupBytes, recordCount = 10000,
+            exportRunsMs = repeated.exportMeasurements.map { it.durationMs },
+            restoreRunsMs = repeated.restoreMeasurements.map { it.durationMs },
             actualOutcome = "pass" // observed: verification assertions executed; failures record via benchmarkFailureEvidenceRule
         )
         repo.projects.first().forEach { repo.deleteProject(it.id) }
@@ -1099,7 +1381,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
             try {
                 val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
                 val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
-                val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
+                val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
                 if (!f.exists()) f.writeText(header + "\n")
                 val args = androidx.test.platform.app.InstrumentationRegistry.getArguments()
                 val revision = args.getString("revision") ?: "local"
@@ -1111,14 +1393,11 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 // Do not double-record a scenario that already wrote its row before failing later.
                 val already = f.isFile && f.readText().lines().any { it.startsWith(d.methodName + ",") }
                 if (!already) {
-                    val row = listOf(
-                        d.methodName,
-                        "unavailable","unavailable","unavailable","unavailable","unavailable","unavailable","unavailable",
-                        "unavailable","unavailable","unavailable","unavailable","unavailable","unavailable","unavailable",
-                        "unavailable","unavailable",
+                    val unavailableMeasurements = List(22) { "unavailable" }
+                    val row = (listOf(d.methodName) + unavailableMeasurements + listOf(
                         revision, android.os.Build.MODEL.replace(",", ";"), api.toString(), abi, heapLimitMb.toString(), environment,
                         "pass", "failure:" + failureClass, "recorded-by-failure-evidence-rule"
-                    ).joinToString(",")
+                    )).joinToString(",")
                     f.appendText(row + "\n")
                 }
             } catch (_: Exception) { /* evidence failure must never mask the test failure */ }
@@ -1132,6 +1411,8 @@ class Phase41FinalCorrectiveInstrumentedTest {
         extra: String = "",
         backupBytes: Long = -1L,
         recordCount: Long = -1L,
+        exportRunsMs: List<Long> = emptyList(),
+        restoreRunsMs: List<Long> = emptyList(),
         expectedOutcome: String = "pass",
         actualOutcome: String
     ) {
@@ -1146,7 +1427,7 @@ class Phase41FinalCorrectiveInstrumentedTest {
         val api = android.os.Build.VERSION.SDK_INT
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
         val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
-        val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
+        val header = "scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,expected_outcome,actual_outcome,extra"
         val f = java.io.File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "benchmark-results.csv")
         f.parentFile?.mkdirs()
         if (!f.exists()) f.writeText(header + "\n")
@@ -1154,14 +1435,15 @@ class Phase41FinalCorrectiveInstrumentedTest {
             if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
                 "\"" + v.replace("\"", "\"\"") + "\"" else v
         fun num(v: Long): String = if (v >= 0) v.toString() else "unavailable"
+        fun runField(values: List<Long>, index: Int): String = values.getOrNull(index)?.toString() ?: "unavailable"
         val csvLine = listOf(
             csvField(scenario),
             exportM.baselineHeapBytes.toString(), exportM.peakHeapBytes.toString(), exportM.heapIncreaseBytes.toString(),
             exportM.baselineRssBytes.toString(), exportM.peakRssBytes.toString(), exportM.rssIncreaseBytes.toString(),
-            exportM.durationMs.toString(),
+            exportM.durationMs.toString(), runField(exportRunsMs, 0), runField(exportRunsMs, 1), runField(exportRunsMs, 2),
             restoreM.baselineHeapBytes.toString(), restoreM.peakHeapBytes.toString(), restoreM.heapIncreaseBytes.toString(),
             restoreM.baselineRssBytes.toString(), restoreM.peakRssBytes.toString(), restoreM.rssIncreaseBytes.toString(),
-            restoreM.durationMs.toString(),
+            restoreM.durationMs.toString(), runField(restoreRunsMs, 0), runField(restoreRunsMs, 1), runField(restoreRunsMs, 2),
             num(backupBytes), num(recordCount),
             csvField(revision), csvField(device), api.toString(),
             csvField(abi), heapLimitMb.toString(), csvField(environment),

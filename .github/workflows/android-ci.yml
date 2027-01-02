@@ -101,9 +101,272 @@ jobs:
           path: |
             app/build/test-results/
             app/build/reports/
-  encrypted-storage:
+  architecture-foundations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install S0 containment dependency
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Check source, architecture and negative boundary controls
+        run: |
+          python3 tools/check_source.py
+          python3 tools/check_architecture.py
+          python3 tools/test_check_architecture_negative.py
+          python3 tools/check_documentation_consistency.py
+          python3 tools/test_documentation_consistency_negative.py
+          python3 tools/test_offline_network_isolation.py
+          python3 tools/test_s0_containment_controls.py
+          python3 tools/check_fail_closed_ci_gates.py
+          python3 tools/test_fail_closed_ci_gates_negative.py
+          python3 tools/test_mandatory_gate_negative.py
+          python3 tools/test_performance_regression.py
+          python3 tools/test_workflow_performance_regression.py
+          python3 tools/test_downloaded_artifact_negative.py
+          python3 tools/test_dependency_provenance.py
+          python3 tools/test_backup_kdf_hardening.py
+          python3 tools/test_phase41_baseline_artifact_negative.py
+          python3 tools/test_compare_phase41_candidate_benchmarks.py
+          python3 tools/test_compare_phase41_startup.py
+          python3 tools/test_measurement_overlay_integrity.py
+          python3 tools/test_performance_matrix_consistency.py
+          python3 tools/test_register_controlled_performance_thresholds.py
+      - name: Verify assembled release security boundaries
+        run: |
+          UNSIGNED_RELEASE_VERIFICATION=true ./gradlew :app:assembleRelease :app:compileDebugAndroidTestKotlin --no-daemon
+          python3 tools/verify_release_hook_inert.py
+          python3 tools/verify_release_js_interface.py
+      - name: Test Rust domain core
+        run: cargo test --manifest-path core/pocketforge_core/Cargo.toml --locked
+      - name: Compile Flutter Rust bridge crate
+        run: cargo test --manifest-path apps/studio_flutter/rust/Cargo.toml --locked
+      - name: Build TypeScript evidence tooling
+        working-directory: tools/devtools
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Test TypeScript exact-revision evidence validator
+        run: python3 tools/test_validate_evidence_typescript.py
+      - name: Generate SBOM from lockfiles
+        run: python3 tools/generate_sbom.py
+      - name: Verify deterministic foundation builds
+        run: python3 tools/verify_reproducible_builds.py --include-android-debug
+      - name: Verify S0 disposable containment
+        run: |
+          python3 tools/s0_containment.py 2>&1 | tee s0-containment.log
+          test "${PIPESTATUS[0]}" -eq 0
+          python3 tools/check_mandatory_containment_gate.py build/s0-containment.json
+      - name: Offline network-isolation probe
+        run: |
+          tools/offline_network_isolation_test.sh | tee offline-network-isolation.log
+          python3 tools/check_mandatory_offline_gate.py offline-network-isolation.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: architecture-foundation-evidence
+          path: |
+            build/sbom/pocketforge-sbom.json
+            build/s0-containment.json
+            s0-containment.log
+            offline-network-isolation.log
+          if-no-files-found: error
+
+  flutter-linux-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install Linux desktop dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev xvfb
+      - name: Install pinned Rust toolchains and FRB codegen
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustup component add rustfmt --toolchain 1.100.0
+          rustup toolchain install nightly-2026-12-31 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain nightly-2026-12-31
+          rustup component add rust-src --toolchain nightly-2026-12-31
+          ln -sfn "$HOME/.rustup/toolchains/nightly-2026-12-31-x86_64-unknown-linux-gnu" "$HOME/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu"
+          cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+      - name: Regenerate pinned bindings and reject unexpected differences
+        working-directory: apps/studio_flutter
+        run: |
+          flutter pub get
+          flutter_rust_bridge_codegen generate
+          flutter pub run pigeon --input pigeons/android_capability_api.dart
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- \
+            apps/studio_flutter/lib/src/rust \
+            apps/studio_flutter/rust/src/frb_generated.rs \
+            apps/studio_flutter/lib/src/platform/android_capability_api.g.dart \
+            apps/studio_flutter/android/app/src/main/kotlin/com/pocketforge/studio_flutter/AndroidCapabilityApi.g.kt
+      - name: Flutter analyze and unit test
+        working-directory: apps/studio_flutter
+        run: |
+          flutter analyze
+          flutter test
+      - name: Build Linux shell and run real FRB integration tests
+        working-directory: apps/studio_flutter
+        run: |
+          flutter build linux --debug
+          xvfb-run -a flutter test integration_test/simple_test.dart -d linux
+      - name: Build Rust WASM bridge and web bundle
+        working-directory: apps/studio_flutter
+        run: |
+          FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          PATH="$FLUTTER_ROOT/bin:$PATH" flutter_rust_bridge_codegen build-web
+          flutter build web --release --no-web-resources-cdn
+      - name: Build TypeScript tooling and run cross-origin-isolated web smoke
+        run: |
+          cd tools/devtools
+          npm ci --ignore-scripts
+          npm run build
+          cd "$GITHUB_WORKSPACE"
+          node tools/devtools/dist/web-runtime-smoke.js apps/studio_flutter/build/web 8877
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-linux-web-evidence
+          path: |
+            apps/studio_flutter/build/web/index.html
+            apps/studio_flutter/build/web/main.dart.js
+            apps/studio_flutter/build/web/pkg/pocketforge_core.js
+            apps/studio_flutter/build/web/pkg/pocketforge_core_bg.wasm
+          if-no-files-found: error
+
+  flutter-android-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          rustup component add rustfmt --toolchain 1.100.0
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android --toolchain 1.100.0
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Flutter shell integration tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          # API 35 x86_64 images enforce a 2,560 MiB floor. Record and enforce the
+          # effective memory rather than nominally requesting an impossible 512 MiB guest.
+          ram-size: 2560
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -skin 480x800 -cores 4 -qemu -m 2560
+          disable-animations: true
+          script: |
+            set -e
+            # Bracket the candidate startup measurement with accepted-baseline
+            # measurements before and after it on the same emulator. Hosted-runner
+            # speed can drift over minutes; the midpoint baseline is the environmental
+            # control while the unchanged ratio guardrails remain enforced. Baseline
+            # production code is not patched.
+            ./gradlew :app:assembleDebug --no-daemon
+            bash tools/revalidate_phase41_startup.sh
+            python3 tools/measure_android_baseline.py app/build/outputs/apk/debug/app-debug.apk --revision "$HEAD_SHA" --runs 5 --build-configuration debug --output build/phase42-performance-current.json
+            python3 tools/measure_android_baseline.py "${RUNNER_TEMP:-/tmp}/pocketforge-phase41-startup-baseline/app/build/outputs/apk/debug/app-debug.apk" --revision "4b2c1125e3acce79b852e1a332aebf6195fe8dd4" --runs 5 --build-configuration debug --output build/phase41-baseline-after-performance.json
+            python3 tools/compare_phase41_startup.py build/phase41-baseline-performance.json build/phase42-performance-current.json build/phase41-startup-comparison.json --baseline-after build/phase41-baseline-after-performance.json
+            python3 tools/check_performance_regression.py build/phase42-performance-current.json --startup-only --expected-revision "$HEAD_SHA"
+            # android-emulator-runner executes script lines as independent shell commands;
+            # keep each directory change scoped inside the command that needs it.
+            (cd apps/studio_flutter && flutter pub get)
+            (cd apps/studio_flutter/android && ./gradlew :app:testDebugUnitTest --no-daemon)
+            (cd apps/studio_flutter && flutter test integration_test/simple_test.dart -d emulator-5554 2>&1 | tee flutter-android-integration.log)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-android-smoke-evidence
+          path: |
+            apps/studio_flutter/flutter-android-integration.log
+            build/phase42-performance-current.json
+            build/phase41-baseline-performance.json
+            build/phase41-baseline-after-performance.json
+            build/phase41-startup-comparison.json
+          if-no-files-found: error
+
+  windows-build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Analyze, test and compile Windows shell
+        working-directory: apps/studio_flutter
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build windows --debug
+      - name: Run Windows FRB integration smoke
+        working-directory: apps/studio_flutter
+        shell: pwsh
+        run: |
+          flutter test integration_test/simple_test.dart -d windows 2>&1 | Tee-Object flutter-windows-integration.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-windows-build-evidence
+          path: |
+            apps/studio_flutter/build/windows/x64/runner/Debug/
+            apps/studio_flutter/flutter-windows-integration.log
+          if-no-files-found: error
+
+  encrypted-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       # pull_request workflows otherwise use an ephemeral merge commit as GITHUB_SHA.
       # Evidence must be bound to the exact reviewed PR head.
@@ -119,6 +382,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -129,11 +395,13 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
+          # Unit suffixes are silently mis-parsed by current emulator config handling;
+          # use numeric MiB and enforce the effective QEMU guest memory explicitly.
+          ram-size: 2048
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -qemu -m 2048
           disable-animations: true
           script: |
-            adb logcat -G 4M 2>/dev/null || true
-            adb logcat -c 2>/dev/null || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=standard" benchmark-results.csv standard 10
+            bash tools/run_standard_encrypted_storage_ci.sh
       - name: Upload benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -144,7 +412,18 @@ jobs:
             benchmark-results.json
             benchmark-results-memory.csv
             benchmark-results-memory.json
+            benchmark-results-comparison.csv
+            benchmark-results-comparison.json
+            benchmark-results-comparison-memory.csv
+            benchmark-results-comparison-memory.json
             benchmark-collection-diagnostics/
+            benchmark-driver-environment.json
+            benchmark-comparison-driver-environment.json
+            phase41-baseline-standard-driver-environment.json
+            phase41-baseline-standard-benchmark-results.csv
+            phase41-baseline-standard-benchmark-results.json
+            phase41-baseline-standard-benchmark-results-memory.csv
+            phase41-baseline-standard-benchmark-results-memory.json
       - name: Download and independently validate published benchmark artifact
         if: always()
         uses: actions/download-artifact@v4
@@ -158,6 +437,12 @@ jobs:
           # download — never assumed identical to what the pipeline wrote.
           if [ -f downloaded-benchmark-artifact/benchmark-results.csv ]; then
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results.csv "$HEAD_SHA"
+            (cd tools/devtools && npm ci --ignore-scripts && npm run build)
+            node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact "$HEAD_SHA"
+            python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact/benchmark-results-comparison.csv downloaded-benchmark-artifact/benchmark-results-comparison-memory.csv --expected-revision "$HEAD_SHA" --environment standard --baseline-benchmark-csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv --baseline-memory-csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results-memory.csv --baseline-revision 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact/benchmark-results-comparison.csv "$HEAD_SHA"
+            python3 tools/validate_phase41_baseline_artifact.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results-memory.csv downloaded-benchmark-artifact/benchmark-results-comparison.csv downloaded-benchmark-artifact/benchmark-results-comparison-memory.csv build/phase41-candidate-comparison-standard.json
           else
             echo "benchmark artifact missing after download — publication failure"
             exit 1
@@ -191,17 +476,18 @@ jobs:
           # cross-environment comparisons invalid. Constrained-ness is memory, not API level.
           api-level: 35
           arch: x86_64
-          ram-size: 1536M
+          # Unit suffixes are silently mis-parsed by current emulator config handling;
+          # use numeric MiB and enforce the effective QEMU guest memory explicitly.
+          ram-size: 1536
           emulator-port: 5556
           emulator-boot-timeout: 1200
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -qemu -m 1536
           disable-animations: true
           # Genuine constrained execution: a 1,536MB-RAM emulator configuration. The
           # benchmark assertions are the same production streaming workflow — an RSS
           # threshold on a large-memory machine is not represented as equivalent.
           script: |
-            adb shell dumpsys meminfo | head -5 || true
-            bash tools/run_instrumented_with_benchmarks.sh "-Pandroid.testInstrumentationRunnerArguments.class=com.example.Phase41FinalCorrectiveInstrumentedTest#largeRecordCountRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount1kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#recordCount10kRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#largeWorkspace100MbRoundTripWithPeakMemoryMeasurement,com.example.Phase41FinalCorrectiveInstrumentedTest#manySmallFilesRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#tenProjectRecoveryRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#binaryWorkspaceContentRoundTripBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#genuineLegacyV2BackupImportBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#interruptedRestorationRetryBenchmark,com.example.Phase41FinalCorrectiveInstrumentedTest#insufficientStoragePressureBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryScalingBenchmark,com.example.Phase41EndToEndInstrumentedTest#backupMemoryBenchmarkLargestSize,com.example.Phase41EndToEndInstrumentedTest#backupMemoryNegativeControlDetectsBuffering -Pandroid.testInstrumentationRunnerArguments.revision=$HEAD_SHA -Pandroid.testInstrumentationRunnerArguments.environment=constrained" benchmark-results-constrained.csv constrained 10
+            bash tools/run_constrained_performance_ci.sh
       - name: Upload constrained-memory benchmark measurements
         uses: actions/upload-artifact@v4
         if: always()
@@ -212,6 +498,12 @@ jobs:
             benchmark-results-constrained.json
             benchmark-results-constrained-memory.csv
             benchmark-results-constrained-memory.json
+            benchmark-constrained-driver-environment.json
+            phase41-baseline-constrained-driver-environment.json
+            phase41-baseline-constrained-benchmark-results.csv
+            phase41-baseline-constrained-benchmark-results.json
+            phase41-baseline-constrained-benchmark-results-memory.csv
+            phase41-baseline-constrained-benchmark-results-memory.json
       - name: Download and independently validate constrained benchmark artifact
         if: always()
         uses: actions/download-artifact@v4
@@ -223,7 +515,21 @@ jobs:
         run: |
           if [ -f downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv ]; then
             python3 tools/validate_downloaded_artifact.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv "$HEAD_SHA"
+            (cd tools/devtools && npm ci --ignore-scripts && npm run build)
+            node tools/devtools/dist/validate-evidence.js downloaded-benchmark-artifact-constrained "$HEAD_SHA"
+            python3 tools/validate_phase41_baseline_artifact.py downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/check_workflow_performance_regression.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained-memory.csv --expected-revision "$HEAD_SHA" --environment constrained --baseline-benchmark-csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv --baseline-memory-csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results-memory.csv --baseline-revision 4b2c1125e3acce79b852e1a332aebf6195fe8dd4
+            python3 tools/compare_phase41_candidate_benchmarks.py downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results-memory.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained-memory.csv build/phase41-candidate-comparison-constrained.json
           else
             echo "constrained benchmark artifact missing after download — publication failure"
             exit 1
           fi
+      - name: Upload baseline and candidate comparison evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase41-baseline-candidate-comparison
+          path: |
+            build/phase41-candidate-comparison-standard.json
+            build/phase41-candidate-comparison-constrained.json
+          if-no-files-found: warn

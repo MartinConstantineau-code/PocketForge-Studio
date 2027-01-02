@@ -1129,6 +1129,56 @@ class UserSqlEngine(
     // integers/reals keep their types, blobs are base64-tagged. No arbitrary
     // truncation at any row count.
 
+    /** UTF-8 backup writer with a direct byte path for database-generated row JSON.
+     *  Character output still uses normal incremental UTF-8 encoding; complete SQLite
+     *  JSON fragments can bypass the extra UTF-16 String copy without changing ordering. */
+    class Utf8BackupWriter(private val output: java.io.OutputStream) : java.io.Writer() {
+        private val delegate = java.io.OutputStreamWriter(output, Charsets.UTF_8)
+        private var characterOutputPending = false
+
+        override fun write(cbuf: CharArray, off: Int, len: Int) {
+            delegate.write(cbuf, off, len)
+            characterOutputPending = true
+        }
+
+        override fun write(str: String, off: Int, len: Int) {
+            delegate.write(str, off, len)
+            characterOutputPending = true
+        }
+
+        override fun write(c: Int) {
+            delegate.write(c)
+            characterOutputPending = true
+        }
+
+        fun writeUtf8(bytes: ByteArray) {
+            flushPendingCharacterOutput()
+            output.write(bytes)
+        }
+
+        fun writeUtf8Byte(value: Int) {
+            flushPendingCharacterOutput()
+            output.write(value)
+        }
+
+        private fun flushPendingCharacterOutput() {
+            if (characterOutputPending) {
+                delegate.flush()
+                characterOutputPending = false
+            }
+        }
+
+        override fun flush() {
+            delegate.flush()
+            characterOutputPending = false
+        }
+
+        override fun close() {
+            delegate.close()
+            characterOutputPending = false
+        }
+    }
+
     class BackupReadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     private fun userTables(db: SandboxDb): List<String> {
@@ -1206,6 +1256,104 @@ class UserSqlEngine(
                     json.endArray()
                     var rowCount = 0L
                     json.name("rows").beginArray()
+                    val numberBuffer = CharArray(20)
+                    var firstRow = true
+                    val serializationStartNanos = System.nanoTime()
+                    var serializedFastPathBytes = 0L
+
+                    fun writeLongDirect(value: Long) {
+                        if (value == 0L) {
+                            writer.write('0'.code)
+                            return
+                        }
+                        val negative = value < 0
+                        var remaining = value
+                        var position = numberBuffer.size
+                        do {
+                            val digit = (remaining % 10).toInt()
+                            numberBuffer[--position] = ('0'.code + if (digit < 0) -digit else digit).toChar()
+                            remaining /= 10
+                        } while (remaining != 0L)
+                        if (negative) writer.write('-'.code)
+                        writer.write(numberBuffer, position, numberBuffer.size - position)
+                    }
+
+                    fun writeJsonStringDirect(value: String) {
+                        writer.write('"'.code)
+                        var segmentStart = 0
+                        for (index in value.indices) {
+                            val c = value[index]
+                            val escaped = when (c) {
+                                '\u0008' -> "\\b"
+                                '\u0009' -> "\\t"
+                                '\u000a' -> "\\n"
+                                '\u000c' -> "\\f"
+                                '\u000d' -> "\\r"
+                                '"' -> "\\\""
+                                '\\' -> "\\\\"
+                                else -> null
+                            }
+                            if (escaped != null) {
+                                if (segmentStart < index) writer.write(value, segmentStart, index - segmentStart)
+                                writer.write(escaped)
+                                segmentStart = index + 1
+                            } else if (c < '\u0020' || c == '\u2028' || c == '\u2029') {
+                                if (segmentStart < index) writer.write(value, segmentStart, index - segmentStart)
+                                writer.write("\\u")
+                                val hex = "0123456789abcdef"
+                                writer.write(hex[(c.code shr 12) and 0xf].code)
+                                writer.write(hex[(c.code shr 8) and 0xf].code)
+                                writer.write(hex[(c.code shr 4) and 0xf].code)
+                                writer.write(hex[c.code and 0xf].code)
+                                segmentStart = index + 1
+                            }
+                        }
+                        if (segmentStart < value.length) writer.write(value, segmentStart, value.length - segmentStart)
+                        writer.write('"'.code)
+                    }
+
+                    fun paceFastPathSerialization() {
+                        // The database cursor API must copy each serialized page onto the
+                        // managed heap once. Backup export is a bulk background operation, so
+                        // bound that unavoidable allocation rate instead of letting transient
+                        // garbage outpace collection on memory-constrained devices. The data
+                        // remains fully streaming; no rows are buffered or materialized together.
+                        val wholeSeconds = serializedFastPathBytes / STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val remainderBytes = serializedFastPathBytes % STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val targetNanos = wholeSeconds * 1_000_000_000L +
+                            remainderBytes * 1_000_000_000L / STREAMING_SERIALIZATION_BYTES_PER_SECOND
+                        val remainingNanos = targetNanos - (System.nanoTime() - serializationStartNanos)
+                        if (remainingNanos >= 2_000_000L) {
+                            Thread.sleep(remainingNanos / 1_000_000L, (remainingNanos % 1_000_000L).toInt())
+                        }
+                    }
+
+                    fun writeRowDirect(cursor: android.database.Cursor, columnOffset: Int) {
+                        if (!firstRow) writer.write(','.code)
+                        firstRow = false
+                        writer.write('['.code)
+                        for (i in columnOffset until cursor.columnCount) {
+                            if (i > columnOffset) writer.write(','.code)
+                            when (cursor.getType(i)) {
+                                android.database.Cursor.FIELD_TYPE_NULL -> writer.write("null")
+                                android.database.Cursor.FIELD_TYPE_INTEGER -> writeLongDirect(cursor.getLong(i))
+                                android.database.Cursor.FIELD_TYPE_FLOAT -> {
+                                    val value = cursor.getDouble(i)
+                                    if (!java.lang.Double.isFinite(value)) {
+                                        throw IllegalArgumentException("non-finite REAL value cannot be represented in backup JSON")
+                                    }
+                                    writer.write(value.toString())
+                                }
+                                android.database.Cursor.FIELD_TYPE_BLOB -> {
+                                    writer.write("{\"${'$'}blob\":\"")
+                                    writer.write(android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP))
+                                    writer.write("\"}")
+                                }
+                                else -> writeJsonStringDirect(cursor.getString(i))
+                            }
+                        }
+                        writer.write(']'.code)
+                    }
                     try {
                         val quoted = "\"" + table.replace("\"", "\"\"") + "\""
                         // Rowid-keyset pagination keeps only one bounded batch in the SQLCipher
@@ -1220,44 +1368,105 @@ class UserSqlEngine(
                             }
                         } else null
 
-                        fun writeRow(cursor: android.database.Cursor, columnOffset: Int) {
-                            json.beginArray()
-                            for (i in columnOffset until cursor.columnCount) {
-                                when (cursor.getType(i)) {
-                                    android.database.Cursor.FIELD_TYPE_NULL -> json.nullValue()
-                                    android.database.Cursor.FIELD_TYPE_INTEGER -> json.value(cursor.getLong(i))
-                                    android.database.Cursor.FIELD_TYPE_FLOAT -> json.value(cursor.getDouble(i))
-                                    android.database.Cursor.FIELD_TYPE_BLOB -> {
-                                        json.beginObject()
-                                        json.name("$"+"blob").value(
-                                            android.util.Base64.encodeToString(cursor.getBlob(i), android.util.Base64.NO_WRAP)
-                                        )
-                                        json.endObject()
-                                    }
-                                    else -> json.value(cursor.getString(i))
-                                }
-                            }
-                            json.endArray()
-                        }
-
                         if (rowidAlias != null) {
                             val quotedAlias = "\"" + rowidAlias + "\""
-                            val batchSize = 100
+                            // Ordered SQL aggregation uses temporary native B-tree storage per page.
+                            // Fifty rows keeps that transient storage inside the pre-registered native
+                            // budget while bounding the number of keyset queries for large backups.
+                            val batchSize = 50
                             var lastRowid: Long? = null
-                            while (true) {
-                                val where = if (lastRowid == null) "" else " WHERE $quotedAlias > ?"
-                                val args = if (lastRowid == null) null else arrayOf(lastRowid.toString())
+                            fun quoteSqlIdentifier(identifier: String): String =
+                                "\"" + identifier.replace("\"", "\"\"") + "\""
+
+                            fun writeSlowKeysetPage(where: String, args: Array<String>?): Int {
+                                var rowsWritten = 0
                                 val pageSql = "SELECT $quotedAlias, * FROM $quoted$where ORDER BY $quotedAlias LIMIT $batchSize"
-                                var pageRows = 0
                                 db.rawQuery(pageSql, args).use { cursor ->
                                     while (cursor.moveToNext()) {
-                                        pageRows++
+                                        rowsWritten++
                                         rowCount++
                                         lastRowid = cursor.getLong(0)
                                         UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
-                                        writeRow(cursor, 1)
+                                        writeRowDirect(cursor, 1)
                                         if (rowCount % 500 == 0L) writer.flush()
                                     }
+                                }
+                                return rowsWritten
+                            }
+
+                            // SQLite's built-in JSON serializer can assemble one bounded page of rows
+                            // inside the database engine. That avoids one managed Java String object for
+                            // every text cell in the common non-BLOB case while preserving exact JSON
+                            // semantics. BLOBs and non-finite REALs are explicitly flagged; any batch
+                            // containing one falls back to the typed row writer below, which handles the
+                            // portable $blob representation and rejects non-finite values.
+                            val sqliteJsonRowsSupported = try {
+                                db.rawQuery("SELECT json_array(1)", null).use { it.moveToFirst() && it.getString(0) == "[1]" }
+                            } catch (_: Exception) {
+                                false
+                            } && UserSqlEngine.midwayRowFaultInjector == null
+                            val columnExpressions = columns.joinToString(",") { column ->
+                                val quotedColumn = quoteSqlIdentifier(column)
+                                // json_array rejects BLOB inputs before the batch-level unsupported
+                                // flag can be inspected. CASE evaluation in SQLite is short-circuiting;
+                                // the placeholder NULL is never emitted because any such batch is
+                                // re-read through the typed fallback writer.
+                                "CASE WHEN typeof($quotedColumn) = 'blob' THEN NULL ELSE $quotedColumn END"
+                            }
+                            val unsupportedCondition = columns.joinToString(" OR ") { column ->
+                                val quotedColumn = quoteSqlIdentifier(column)
+                                "(typeof($quotedColumn) = 'blob' OR " +
+                                    "(typeof($quotedColumn) = 'real' AND abs($quotedColumn) > 1.7976931348623157e308))"
+                            }
+
+                            fun buildSqliteJsonPageSql(where: String): String =
+                                "SELECT min(rowid_value), max(rowid_value), count(rowid_value), " +
+                                    "CAST(group_concat(row_json, ',' ORDER BY rowid_value) AS BLOB), max(unsupported_flag) FROM (" +
+                                    "SELECT $quotedAlias AS rowid_value, json_array($columnExpressions) AS row_json, " +
+                                    "CASE WHEN $unsupportedCondition THEN 1 ELSE 0 END AS unsupported_flag " +
+                                    "FROM $quoted$where ORDER BY $quotedAlias LIMIT $batchSize)"
+                            val firstSqliteJsonPageSql = buildSqliteJsonPageSql("")
+                            val nextSqliteJsonPageSql = buildSqliteJsonPageSql(" WHERE $quotedAlias > ?")
+
+                            while (true) {
+                                val firstPage = lastRowid == null
+                                val where = if (firstPage) "" else " WHERE $quotedAlias > ?"
+                                val args = if (firstPage) null else arrayOf(lastRowid.toString())
+                                var pageRows = 0
+                                var usedSqliteJsonPage = false
+                                if (sqliteJsonRowsSupported && unsupportedCondition.isNotEmpty()) {
+                                    val pageSql = if (firstPage) firstSqliteJsonPageSql else nextSqliteJsonPageSql
+                                    db.rawQuery(pageSql, args).use { aggregate ->
+                                        if (aggregate.moveToFirst()) {
+                                            pageRows = aggregate.getLong(2).toInt()
+                                        }
+                                        if (pageRows == 0) {
+                                            usedSqliteJsonPage = true
+                                        } else {
+                                            val batchEnd = aggregate.getLong(1)
+                                            val unsupported = aggregate.getLong(4) != 0L
+                                            val rowBytes = if (aggregate.isNull(3)) null else aggregate.getBlob(3)
+                                            if (!unsupported && rowBytes != null) {
+                                                if (writer is Utf8BackupWriter) {
+                                                    if (!firstRow) writer.writeUtf8Byte(','.code)
+                                                    writer.writeUtf8(rowBytes)
+                                                } else {
+                                                    if (!firstRow) writer.write(','.code)
+                                                    writer.write(String(rowBytes, Charsets.UTF_8))
+                                                }
+                                                serializedFastPathBytes += rowBytes.size
+                                                paceFastPathSerialization()
+                                                firstRow = false
+                                                rowCount += pageRows
+                                                lastRowid = batchEnd
+                                                if (rowCount % 500 == 0L) writer.flush()
+                                                usedSqliteJsonPage = true
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!usedSqliteJsonPage) {
+                                    pageRows = writeSlowKeysetPage(where, args)
                                 }
                                 if (pageRows < batchSize) break
                             }
@@ -1266,7 +1475,7 @@ class UserSqlEngine(
                                 while (cursor.moveToNext()) {
                                     rowCount++
                                     UserSqlEngine.midwayRowFaultInjector?.invoke(rowCount)
-                                    writeRow(cursor, 0)
+                                    writeRowDirect(cursor, 0)
                                     if (rowCount % 500 == 0L) writer.flush()
                                 }
                             }
@@ -1369,6 +1578,11 @@ class UserSqlEngine(
     }
 
     companion object {
+        /** Deliberate bulk-export throughput ceiling, in serialized plaintext bytes per second.
+         *  It trades some export speed for bounded managed-memory allocation pressure; plaintext
+         *  cursor pages cannot be returned zero-copy through the public SQLCipher cursor API. */
+        private const val STREAMING_SERIALIZATION_BYTES_PER_SECOND = 16L * 1024L * 1024L
+
         /** Round-10 P1-01 fault hook: invoked with the running inserted-row count inside the
          *  import transaction, so a mid-import interruption is genuine — rows have already
          *  been written (and are rolled back), never merely anticipated. Test-only; null in

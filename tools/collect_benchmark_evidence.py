@@ -14,24 +14,46 @@ import json
 import os
 import subprocess
 import sys
+import re
+import math
+
 
 MARKER_ROW = "BENCHCSV|"
 MARKER_HDR = "BENCHHDR|"
 EXPECTED_HEADER = ("scenario,export_baseline_heap_bytes,export_peak_heap_bytes,export_heap_increase_bytes,"
-                   "export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,"
+                   "export_baseline_rss_bytes,export_peak_rss_bytes,export_rss_increase_bytes,export_ms,export_ms_run_1,export_ms_run_2,export_ms_run_3,"
                    "restore_baseline_heap_bytes,restore_peak_heap_bytes,restore_heap_increase_bytes,"
-                   "restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,"
+                   "restore_baseline_rss_bytes,restore_peak_rss_bytes,restore_rss_increase_bytes,restore_ms,restore_ms_run_1,restore_ms_run_2,restore_ms_run_3,"
                    "backup_bytes,record_count,revision,device,api,abi,heap_limit_mb,environment,"
                    "expected_outcome,actual_outcome,extra")
 APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/benchmark-results.csv"
 MEM_APP_FILES = "/sdcard/Android/data/com.aistudio.forgelocal.vqxkzn/files/backup-memory-benchmark.csv"
 MEM_MARKER_ROW = "MEMCSV|"
 MEM_MARKER_HDR = "MEMHDR|"
+MEMORY_REPETITION_COUNT = 5
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+MEMORY_REPETITION_METRICS = (
+    "duration_ms",
+    "peak_managed_heap_increase_bytes",
+    "peak_managed_live_heap_increase_bytes",
+    "peak_native_heap_increase_bytes",
+    "peak_rss_increase_bytes",
+    "managed_heap_retained_bytes",
+    "native_heap_retained_bytes",
+    "rss_retained_bytes",
+)
+MEMORY_REPETITION_HEADER = ",".join(
+    f"{metric}_run_{repetition}"
+    for metric in MEMORY_REPETITION_METRICS
+    for repetition in range(1, MEMORY_REPETITION_COUNT + 1)
+)
 EXPECTED_MEMORY_HEADER = ("scenario,row_count,backup_bytes,uncompressed_estimate_bytes,"
     "baseline_managed_heap_bytes,peak_managed_heap_bytes,peak_managed_heap_increase_bytes,post_managed_heap_bytes,managed_heap_retained_bytes,"
+    "peak_managed_live_heap_bytes,peak_managed_live_heap_increase_bytes,"
     "baseline_native_heap_bytes,peak_native_heap_bytes,peak_native_heap_increase_bytes,post_native_heap_bytes,native_heap_retained_bytes,"
     "baseline_rss_bytes,peak_rss_bytes,peak_rss_increase_bytes,post_rss_bytes,rss_retained_bytes,duration_ms,"
-    "revision,device,api,abi,heap_limit_mb,environment")
+    "revision,device,api,abi,heap_limit_mb,ram_total_mb,environment,repetitions,"
+    "occupancy_sample_count,native_rss_sample_count,gc_samples_requested,gc_samples_confirmed,post_gc_confirmed,measurement_protocol,warmup_methodology," + MEMORY_REPETITION_HEADER)
 DIAG_DIR = "benchmark-collection-diagnostics"
 
 
@@ -96,7 +118,57 @@ def memory_rss_retention_budget(estimate):
     return 10 * 1024 * 1024
 
 
-def validate_memory_rows(header, rows, expected_revision=None):
+def median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+
+
+def validate_memory_repetitions(rec, errors):
+    try:
+        repetitions = int(rec.get("repetitions", ""))
+    except ValueError:
+        errors.append(f"missing or malformed repetition count in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+        return
+    if repetitions != MEMORY_REPETITION_COUNT:
+        errors.append(
+            f"memory measurement {rec.get('scenario')!r}/{rec.get('row_count')!r} has {repetitions} repetitions, "
+            f"expected exactly {MEMORY_REPETITION_COUNT}"
+        )
+        return
+    for metric in MEMORY_REPETITION_METRICS:
+        try:
+            runs = [float(rec[f"{metric}_run_{i}"]) for i in range(1, MEMORY_REPETITION_COUNT + 1)]
+        except (KeyError, ValueError):
+            errors.append(f"missing or malformed {metric} repetition series in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+            continue
+        allow_negative = metric.endswith("retained_bytes")
+        if any(not ((allow_negative or value >= 0) and math.isfinite(value)) for value in runs):
+            errors.append(f"nonfinite or invalid-sign {metric} repetition in {rec.get('scenario')!r}/{rec.get('row_count')!r}")
+            continue
+        expected_median = median(runs)
+        try:
+            reported = float(rec[metric])
+        except ValueError:
+            continue
+        if reported != expected_median:
+            errors.append(
+                f"{metric} aggregate mismatch in {rec.get('scenario')!r}/{rec.get('row_count')!r}: "
+                f"{reported} != median repetition {expected_median}"
+            )
+    try:
+        for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+            live = float(rec[f"peak_managed_live_heap_increase_bytes_run_{repetition}"])
+            occupancy = float(rec[f"peak_managed_heap_increase_bytes_run_{repetition}"])
+            if live > occupancy:
+                errors.append(
+                    f"confirmed live-memory repetition exceeds occupancy in {rec.get('scenario')!r}/{rec.get('row_count')!r} "
+                    f"run {repetition}: {live} > {occupancy}"
+                )
+    except (KeyError, ValueError):
+        pass
+
+
+def validate_memory_rows(header, rows, expected_revision=None, expected_environment="standard", enforce_streaming_bounds=True):
     """Validate dedicated during-export memory measurements.
 
     The memory artifact is independently mandatory: post-GC retention alone cannot
@@ -113,7 +185,7 @@ def validate_memory_rows(header, rows, expected_revision=None):
     nfields = len(names)
     valid = []
     seen = {}
-    numeric_fields = [n for n in names if n not in ("scenario", "revision", "device", "abi", "environment")]
+    numeric_fields = [n for n in names if n not in ("scenario", "revision", "device", "abi", "environment", "post_gc_confirmed", "measurement_protocol", "warmup_methodology")]
     for raw in rows:
         try:
             fields = next(csv.reader(io.StringIO(raw)))
@@ -128,8 +200,8 @@ def validate_memory_rows(header, rows, expected_revision=None):
         for nf in numeric_fields:
             try:
                 v = float(rec[nf])
-                if v != v:  # NaN
-                    raise ValueError("NaN")
+                if not math.isfinite(v):
+                    raise ValueError("nonfinite")
             except ValueError:
                 errors.append(f"invalid numerical memory field {nf} in {rec.get('scenario')!r}: {rec[nf]!r}")
                 bad = True
@@ -147,7 +219,17 @@ def validate_memory_rows(header, rows, expected_revision=None):
                 break
         if bad:
             continue
+        if float(rec["peak_managed_live_heap_bytes"]) > float(rec["peak_managed_heap_bytes"]):
+            errors.append(f"logical memory violation in {rec['scenario']!r}/{rec['row_count']}: live heap peak above occupancy peak")
+            continue
+        if float(rec["peak_managed_live_heap_increase_bytes"]) > float(rec["peak_managed_heap_increase_bytes"]):
+            errors.append(f"logical memory violation in {rec['scenario']!r}/{rec['row_count']}: live heap increase above occupancy increase")
+            continue
+        validate_memory_repetitions(rec, errors)
         if expected_revision:
+            if not HEX40.fullmatch(expected_revision):
+                errors.append("expected memory revision binding is not an exact lowercase 40-character commit SHA")
+                continue
             if rec["revision"] == "local":
                 errors.append(f"literal 'local' revision in memory record {rec['scenario']!r}/{rec['row_count']}")
                 continue
@@ -157,11 +239,53 @@ def validate_memory_rows(header, rows, expected_revision=None):
         if not rec["device"] or not rec["abi"] or rec["abi"] == "unknown":
             errors.append(f"missing device/ABI memory metadata in {rec['scenario']!r}/{rec['row_count']}")
             continue
+        if rec["device"] != "Android SDK built for x86_64":
+            errors.append(f"unexpected memory device metadata {rec['device']!r}; expected controlled emulator Android SDK built for x86_64")
+            continue
+        if rec["api"] != "35":
+            errors.append(f"unexpected memory API metadata {rec['api']!r}; expected API 35")
+            continue
+        if "x86_64" not in rec["abi"]:
+            errors.append(f"unexpected memory ABI metadata {rec['abi']!r}; expected x86_64 emulator ABI")
+            continue
+        heap_limit = float(rec["heap_limit_mb"])
+        if not 128 <= heap_limit <= 512:
+            errors.append(f"implausible memory heap limit metadata {rec['heap_limit_mb']!r}")
+            continue
+        ram_total = float(rec["ram_total_mb"])
+        if expected_environment == "constrained":
+            if not 1400 <= ram_total <= 1700:
+                errors.append(f"constrained memory RAM metadata {rec['ram_total_mb']!r} outside controlled 1536M tolerance")
+                continue
+        elif not 1800 <= ram_total <= 4096:
+            errors.append(f"standard memory RAM metadata {rec['ram_total_mb']!r} outside controlled emulator tolerance")
+            continue
+        if rec["environment"] != expected_environment:
+            errors.append(f"memory environment mismatch: {rec['environment']!r} != {expected_environment!r}")
+            continue
+        if rec["measurement_protocol"] != "pocketforge-memory/v2":
+            errors.append(f"unsupported memory measurement protocol {rec['measurement_protocol']!r}")
+            continue
+        if rec["warmup_methodology"] != "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs":
+            errors.append(f"unsupported memory warmup methodology {rec['warmup_methodology']!r}")
+            continue
+        if rec["post_gc_confirmed"] != "true":
+            errors.append(f"memory row lacks confirmed post-operation GC completion")
+            continue
+        if int(float(rec["occupancy_sample_count"])) <= 0 or int(float(rec["native_rss_sample_count"])) <= 0:
+            errors.append("memory row lacks independent occupancy/native-RSS samples")
+            continue
+        gc_confirmed = int(float(rec["gc_samples_confirmed"]))
+        gc_requested = int(float(rec["gc_samples_requested"]))
+        if gc_confirmed <= 0 or gc_confirmed > gc_requested or gc_confirmed * 2 < gc_requested:
+            errors.append("memory row lacks sufficient confirmed managed-GC sample accounting")
+            continue
         key = (rec["scenario"], rec["row_count"])
         if key in seen:
             if seen[key] == raw:
-                continue
-            errors.append(f"conflicting duplicate memory measurement for {key!r}")
+                errors.append(f"duplicate memory measurement for {key!r}")
+            else:
+                errors.append(f"conflicting duplicate memory measurement for {key!r}")
             continue
         seen[key] = raw
         valid.append((fields, rec))
@@ -180,7 +304,7 @@ def validate_memory_rows(header, rows, expected_revision=None):
 
     for row_count in ("1001", "10000", "100001"):
         streaming = by_key.get(("streaming-export", row_count))
-        if streaming is None:
+        if streaming is None or not enforce_streaming_bounds:
             continue
         checks = (
             ("peak_managed_heap_increase_bytes", memory_peak_budget, "managed-peak"),
@@ -191,12 +315,22 @@ def validate_memory_rows(header, rows, expected_revision=None):
             ("rss_retained_bytes", memory_rss_retention_budget, "rss-retention"),
         )
         for field, budget_fn, label in checks:
-            if float(streaming[field]) >= budget_fn(streaming["uncompressed_estimate_bytes"]):
+            budget = budget_fn(streaming["uncompressed_estimate_bytes"])
+            if float(streaming[field]) >= budget:
                 errors.append(f"streaming {row_count}-row measurement violates its {label} budget")
+            for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+                run_value = float(streaming[f"{field}_run_{repetition}"])
+                if run_value >= budget:
+                    errors.append(
+                        f"streaming {row_count}-row repetition {repetition} violates hard {label} budget"
+                    )
+        for repetition in range(1, MEMORY_REPETITION_COUNT + 1):
+            if float(streaming[f"peak_managed_live_heap_increase_bytes_run_{repetition}"]) > float(streaming[f"peak_managed_heap_increase_bytes_run_{repetition}"]):
+                errors.append(f"streaming {row_count}-row repetition {repetition} live peak exceeds occupancy peak")
 
     small = by_key.get(("streaming-export", "1001"))
     large = by_key.get(("streaming-export", "100001"))
-    if small is not None and large is not None:
+    if enforce_streaming_bounds and small is not None and large is not None:
         # Scaling guard: fixed startup/page-cache costs may dominate the smallest
         # fixture, but native/RSS peak growth across a 100x row-count increase must
         # remain tightly bounded. Managed heap is reported but not used as the primary
@@ -250,22 +384,41 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                          "restore_baseline_rss_bytes", "restore_peak_rss_bytes", "restore_rss_increase_bytes", "restore_ms",
                          "api", "heap_limit_mb"):
             try:
-                float(rec[numfield])
+                if not math.isfinite(float(rec[numfield])):
+                    raise ValueError("nonfinite")
             except ValueError:
                 errors.append(f"invalid numerical field {numfield} in {rec.get('scenario')!r}: {rec[numfield]!r}")
                 numeric_failed = True
                 break
         # backup_bytes / record_count may be the explicit literal "unavailable" — never zero-filled.
         if not numeric_failed:
-            for optfield in ("backup_bytes", "record_count"):
+            for optfield in ("backup_bytes", "record_count", "export_ms_run_1", "export_ms_run_2", "export_ms_run_3", "restore_ms_run_1", "restore_ms_run_2", "restore_ms_run_3"):
                 v = rec.get(optfield, "")
                 if v != "unavailable":
                     try:
-                        float(v)
+                        if not math.isfinite(float(v)):
+                            raise ValueError("nonfinite")
                     except ValueError:
                         errors.append(f"invalid numerical field {optfield} in {rec.get('scenario')!r}: {v!r}")
                         numeric_failed = True
                         break
+        if not numeric_failed and rec.get("actual_outcome") == "pass":
+            repetition_failed = False
+            for metric in ("export_ms", "restore_ms"):
+                try:
+                    runs = [float(rec[f"{metric}_run_{index}"]) for index in range(1, 4)]
+                    if any(not math.isfinite(value) or value < 0 for value in runs):
+                        raise ValueError("nonfinite or negative repetition")
+                    if float(rec[metric]) != sorted(runs)[1]:
+                        raise ValueError("aggregate is not repetition median")
+                except (ValueError, KeyError):
+                    errors.append(
+                        f"successful benchmark row {rec.get('scenario')!r} lacks genuine finite three-repetition {metric} evidence"
+                    )
+                    repetition_failed = True
+                    break
+            if repetition_failed:
+                numeric_failed = True
         if numeric_failed:
             continue
         # Round-10 P1-04/P1-07: structural and logical-relationship validation.
@@ -277,8 +430,7 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                 return float(rec[f])
             except (ValueError, KeyError):
                 return None
-        # NaN is numeric for float() but is not a measurement.
-        import math
+        # NaN and infinities are numeric for float() but are not measurements.
         nan_found = False
         for nf in ("export_baseline_heap_bytes", "export_ms"):
             v = numval(nf)
@@ -336,6 +488,22 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                 )
                 continue
         if True:
+            if rec["device"] != "Android SDK built for x86_64":
+                errors.append(f"unexpected benchmark device metadata {rec['device']!r}; expected controlled emulator Android SDK built for x86_64")
+                continue
+            if rec["api"] != "35":
+                errors.append(f"unexpected benchmark API metadata {rec['api']!r}; expected API 35")
+                continue
+            if "x86_64" not in rec["abi"]:
+                errors.append(f"unexpected benchmark ABI metadata {rec['abi']!r}; expected x86_64 emulator ABI")
+                continue
+            try:
+                heap_limit = float(rec["heap_limit_mb"])
+            except ValueError:
+                heap_limit = 0
+            if not 128 <= heap_limit <= 512:
+                errors.append(f"implausible benchmark heap limit metadata {rec['heap_limit_mb']!r}")
+                continue
             if not rec["abi"] or rec["abi"] == "unknown":
                 errors.append(f"missing ABI in {rec.get('scenario')!r}")
                 continue
@@ -343,6 +511,9 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                 errors.append(f"missing device in {rec.get('scenario')!r}")
                 continue
             if expected_revision:
+                if not HEX40.fullmatch(expected_revision):
+                    errors.append("expected benchmark revision binding is not an exact lowercase 40-character commit SHA")
+                    continue
                 if rec["revision"] == "local":
                     errors.append(f"literal 'local' revision in {rec.get('scenario')!r} — rejected in CI")
                     continue
@@ -351,9 +522,13 @@ def validate_rows(header, rows, expected_revision=None, expected_environment=Non
                     continue
             key = rec["scenario"]
             if key in seen:
+                # Even a byte-identical duplicate means the measurement pipeline emitted the
+                # same scenario twice. Unique evidence cannot be inferred by silently dropping
+                # one copy; reject the duplicate loudly whether or not the values conflict.
                 if seen[key] == raw:
-                    continue  # identical duplicate (header re-emitted) — dedup
-                errors.append(f"conflicting duplicate measurement for {key!r}")
+                    errors.append(f"duplicate measurement for {key!r}")
+                else:
+                    errors.append(f"conflicting duplicate measurement for {key!r}")
                 continue
             seen[key] = raw
             valid.append((fields, rec))
@@ -392,6 +567,7 @@ def preserve_diagnostics(logcat_text, note):
 def main():
     out_csv = sys.argv[1] if len(sys.argv) > 1 else "benchmark-results.csv"
     environment = sys.argv[2] if len(sys.argv) > 2 else "standard"
+    reference_baseline = len(sys.argv) > 3 and sys.argv[3] == "--reference-baseline"
     expected_revision = os.environ.get("EXPECTED_REVISION") or None
     out_json = out_csv.rsplit(".csv", 1)[0] + ".json"
 
@@ -431,7 +607,7 @@ def main():
     # Round-10 P1-06: malformed evidence records are FATAL — a measurement pipeline that
     # silently drops unparsable rows can convert a failed or absent measurement into an
     # apparently complete artifact. No evidence record may be silently discarded.
-    fatal = [e for e in errors if "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e or "malformed" in e]
+    fatal = [e for e in errors if "duplicate measurement" in e or "duplicate memory measurement" in e or "conflicting duplicate" in e or "revision mismatch" in e or "'local' revision" in e or "malformed" in e]
     if fatal:
         preserve_diagnostics(logcat_text, "fatal evidence corruption: " + "; ".join(fatal[:10]))
         print("BENCHMARK EVIDENCE FAILURE: evidence integrity violations are fatal", file=sys.stderr)
@@ -466,7 +642,10 @@ def main():
                 mem_rows = [ln for ln in lines[1:] if ln.strip()]
                 mem_channel = "file"
             os.remove(out_csv + ".memory.raw")
-    mem_valid, mem_errors = validate_memory_rows(mem_header, mem_rows, expected_revision)
+    mem_valid, mem_errors = validate_memory_rows(
+        mem_header, mem_rows, expected_revision, environment,
+        enforce_streaming_bounds=not reference_baseline
+    )
     mem_base = out_csv.rsplit(".csv", 1)[0] + "-memory"
     # Failure evidence is still evidence: publish every structurally parseable memory
     # row before returning failure. Suppressing a failed measurement would make CI

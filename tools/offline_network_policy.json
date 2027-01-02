@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "offlineMode": "all external egress is unexpected unless explicitly predeclared",
+  "predeclaredEgress": []
+}
