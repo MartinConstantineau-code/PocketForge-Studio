@@ -52,7 +52,7 @@
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "042ebbf2e2aa90853316c688864c74ead7eb343e0427c351599adaa6e26e8f25",
+    "measurementOverlaySha256": "7358d1223bc2f41b217cffcada79bd70320ed380dc4773c448cde4a082f86cf9",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "controlledThresholdRegistration": {
       "ciRunId": "53173683336",

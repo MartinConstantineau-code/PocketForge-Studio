@@ -83,6 +83,15 @@ constrained_regression = "check_workflow_performance_regression.py downloaded-be
 require(constrained_regression in workflow and "--baseline-benchmark-csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv" in workflow,
         "constrained regression validator must use controlled candidate evidence plus the same-job baseline timing control")
 
+profiler = (ROOT / "app/src/main/java/com/example/data/local/MemoryProfiler.kt").read_text()
+require('ProcessBuilder("/system/bin/sync")' in profiler and "quiesceFilesystemWrites()" in profiler,
+        "measurement instrumentation must quiesce unrelated filesystem writeback before every measured operation")
+require("measurement filesystem quiesce failed" in profiler and "measurement filesystem quiesce timed out" in profiler,
+        "filesystem-writeback quiesce failures must fail measurement rather than silently passing")
+performance_docs = (ROOT / "docs/phase42/PERFORMANCE_BASELINE.md").read_text()
+require("writeback" in performance_docs and "quiesce" in performance_docs,
+        "performance methodology must disclose the filesystem-writeback quiesce")
+
 if failures:
     print("performance matrix consistency controls failed:", file=sys.stderr)
     for failure in failures:

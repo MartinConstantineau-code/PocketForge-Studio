@@ -124,12 +124,35 @@ object MemoryProfiler {
         return confirmed
     }
 
+    private fun quiesceFilesystemWrites() {
+        // Prior benchmark setup often writes workspaces, databases and archives without
+        // waiting for kernel writeback. Flush that unrelated I/O before measurement so a
+        // repetition times the operation under test rather than the previous step's cache
+        // flush. A failure is instrumentation failure, never a skipped or weakened gate.
+        val process = try {
+            ProcessBuilder("/system/bin/sync").redirectErrorStream(true).start()
+        } catch (error: Exception) {
+            throw IllegalStateException("measurement filesystem quiesce could not start", error)
+        }
+        val completed = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+        val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+        if (!completed) {
+            process.destroyForcibly()
+            throw IllegalStateException("measurement filesystem quiesce timed out")
+        }
+        if (process.exitValue() != 0) {
+            throw IllegalStateException("measurement filesystem quiesce failed: $output")
+        }
+    }
+
     /**
      * Measure peak memory pressure of [block]. Managed occupancy uses ten-millisecond
      * sampling; native heap and RSS use one-millisecond sampling because their transient
      * streaming peaks can be shorter than a ten-millisecond scheduler window. The sampler
      * threads are initialized before the baseline so instrumentation memory is not
-     * attributed to the measured operation.
+     * attributed to the measured operation. Kernel writeback from prior setup is quiesced
+     * before timing begins so unrelated benchmark arrangement I/O is not measured as part
+     * of the production operation.
      */
     suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
         measureInternal(periodicManagedGc = false, block)
@@ -145,6 +168,7 @@ object MemoryProfiler {
         measureInternal(periodicManagedGc = true, block)
 
     private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
+        quiesceFilesystemWrites()
         settleGc()
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
         val measurementActive = java.util.concurrent.atomic.AtomicBoolean(false)

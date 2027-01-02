@@ -1028,7 +1028,7 @@ index 3f4ccd9..c1d2959 100644
      fun backupMemoryNegativeControlDetectsBuffering() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
 diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
-index f07b492..5d1d61a 100644
+index f07b492..ea1bcff 100644
 --- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 +++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 @@ -5,15 +5,16 @@ package com.example.data.local
@@ -1070,7 +1070,7 @@ index f07b492..5d1d61a 100644
          val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
          val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
          val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
-@@ -82,17 +90,46 @@ object MemoryProfiler {
+@@ -82,17 +90,69 @@ object MemoryProfiler {
          android.os.Debug.getNativeHeapAllocatedSize()
      }.getOrDefault(0L)
  
@@ -1107,8 +1107,29 @@ index f07b492..5d1d61a 100644
 -            Thread.sleep(75)
 +            confirmed = requestGcAndWait() || confirmed
 +            Thread.sleep(25)
-         }
++        }
 +        return confirmed
++    }
++
++    private fun quiesceFilesystemWrites() {
++        // Prior benchmark setup often writes workspaces, databases and archives without
++        // waiting for kernel writeback. Flush that unrelated I/O before measurement so a
++        // repetition times the operation under test rather than the previous step's cache
++        // flush. A failure is instrumentation failure, never a skipped or weakened gate.
++        val process = try {
++            ProcessBuilder("/system/bin/sync").redirectErrorStream(true).start()
++        } catch (error: Exception) {
++            throw IllegalStateException("measurement filesystem quiesce could not start", error)
++        }
++        val completed = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
++        val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
++        if (!completed) {
++            process.destroyForcibly()
++            throw IllegalStateException("measurement filesystem quiesce timed out")
++        }
++        if (process.exitValue() != 0) {
++            throw IllegalStateException("measurement filesystem quiesce failed: $output")
+         }
      }
  
      /**
@@ -1119,13 +1140,17 @@ index f07b492..5d1d61a 100644
 +     * sampling; native heap and RSS use one-millisecond sampling because their transient
 +     * streaming peaks can be shorter than a ten-millisecond scheduler window. The sampler
 +     * threads are initialized before the baseline so instrumentation memory is not
-+     * attributed to the measured operation.
++     * attributed to the measured operation. Kernel writeback from prior setup is quiesced
++     * before timing begins so unrelated benchmark arrangement I/O is not measured as part
++     * of the production operation.
       */
      suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
          measureInternal(periodicManagedGc = false, block)
-@@ -109,50 +146,167 @@ object MemoryProfiler {
+@@ -108,51 +168,169 @@ object MemoryProfiler {
+         measureInternal(periodicManagedGc = true, block)
  
      private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
++        quiesceFilesystemWrites()
          settleGc()
 -        val baselineHeap = heapBytes()
 -        val baselineNativeHeap = nativeHeapBytes()
