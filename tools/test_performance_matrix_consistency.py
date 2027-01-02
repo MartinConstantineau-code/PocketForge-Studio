@@ -88,9 +88,13 @@ require('ProcessBuilder("/system/bin/sync")' in profiler and "quiesceFilesystemW
         "measurement instrumentation must quiesce unrelated filesystem writeback before every measured operation")
 require("measurement filesystem quiesce failed" in profiler and "measurement filesystem quiesce timed out" in profiler,
         "filesystem-writeback quiesce failures must fail measurement rather than silently passing")
+require("settleNativeHeap()" in profiler and "measurement native heap did not settle" in profiler,
+        "measurement instrumentation must wait for prior process-native cleanup before independent repetition baselines")
 performance_docs = (ROOT / "docs/phase42/PERFORMANCE_BASELINE.md").read_text()
 require("writeback" in performance_docs and "quiesce" in performance_docs,
         "performance methodology must disclose the filesystem-writeback quiesce")
+require("native cleanup" in performance_docs and "independent repetitions" in performance_docs,
+        "performance methodology must disclose process-native cleanup settling before independent repetitions")
 
 if failures:
     print("performance matrix consistency controls failed:", file=sys.stderr)

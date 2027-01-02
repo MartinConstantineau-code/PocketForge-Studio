@@ -18,7 +18,7 @@
     "workflowMemoryRepetitions": 5,
     "workflowMemoryWorstGuardrailPercent": 120,
     "protocol": "pocketforge-memory/v2",
-    "varianceGuardrail": "No repetition may exceed the registered worst threshold. Stable positive-valued duration/native-heap and workflow timing signals also have absolute worst-to-median dispersion limits. GC/RSS occupancy and signed or near-zero retention use non-waivable absolute hard streaming bounds because their small differences are environmentally unstable.",
+    "varianceGuardrail": "No repetition may exceed the registered worst threshold. Stable positive-valued duration and workflow timing signals also have worst-to-median dispersion limits after symmetric unclamped same-job host-speed normalization. Native-heap dispersion remains an absolute byte limit. GC/RSS occupancy and signed or near-zero retention use non-waivable absolute hard streaming bounds because their small differences are environmentally unstable.",
     "startupEmulatorConfiguration": {
       "cpuCores": 4,
       "densityDpi": 240,
@@ -52,7 +52,7 @@
     "mergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "revalidatedBaselineMergeSha": "4b2c1125e3acce79b852e1a332aebf6195fe8dd4",
     "measurementOverlay": "tools/benchmarking/phase41-measurement-v2-backport.patch",
-    "measurementOverlaySha256": "c31ac5083652503747869b5edab7342e4f4690604d723a813dc70da3a0401d33",
+    "measurementOverlaySha256": "a6a8da79b09648d73825bb16008cf8c3f21e9e15eaaa6f94b34c8093bd8ac791",
     "protocolNote": "Historical v1 measurements are provenance only. Acceptance comparison uses the measurement-only overlay applied to the exact accepted baseline and the identical v2 candidate protocol in the same controlled CI environment.",
     "controlledThresholdRegistration": {
       "ciRunId": "53173683336",
@@ -133,7 +133,7 @@
           "baselineWorstToMedianDelta": 64,
           "maximumWorstToMedianDelta": 69533
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 6834,
@@ -175,7 +175,7 @@
           "baselineWorstToMedianDelta": 17312,
           "maximumWorstToMedianDelta": 66100
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -223,7 +223,7 @@
           "baselineWorstToMedianDelta": 64,
           "maximumWorstToMedianDelta": 71357
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 56640,
@@ -265,7 +265,7 @@
           "baselineWorstToMedianDelta": 7360,
           "maximumWorstToMedianDelta": 69892
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -313,7 +313,7 @@
           "baselineWorstToMedianDelta": 2288,
           "maximumWorstToMedianDelta": 71293
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 551438,
@@ -355,7 +355,7 @@
           "baselineWorstToMedianDelta": 1392,
           "maximumWorstToMedianDelta": 71287
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -385,7 +385,7 @@
           "baselineWorstToMedianDelta": 2,
           "maximumWorstToMedianDelta": 182
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 34578,
@@ -409,7 +409,7 @@
           "baselineWorstToMedianDelta": 15,
           "maximumWorstToMedianDelta": 186
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -439,7 +439,7 @@
           "baselineWorstToMedianDelta": 18,
           "maximumWorstToMedianDelta": 196
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 84393,
@@ -463,7 +463,7 @@
           "baselineWorstToMedianDelta": 13,
           "maximumWorstToMedianDelta": 200
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -493,7 +493,7 @@
           "baselineWorstToMedianDelta": 13,
           "maximumWorstToMedianDelta": 362
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 579195,
@@ -517,7 +517,7 @@
           "baselineWorstToMedianDelta": 28,
           "maximumWorstToMedianDelta": 369
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -546,7 +546,7 @@
           "baselineWorstToMedianDelta": 4,
           "maximumWorstToMedianDelta": 1109
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 446484,
@@ -570,7 +570,7 @@
           "baselineWorstToMedianDelta": 73,
           "maximumWorstToMedianDelta": 1059
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -600,7 +600,7 @@
           "baselineWorstToMedianDelta": 51,
           "maximumWorstToMedianDelta": 633
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 157722,
@@ -624,7 +624,7 @@
           "baselineWorstToMedianDelta": 25,
           "maximumWorstToMedianDelta": 645
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -654,7 +654,7 @@
           "baselineWorstToMedianDelta": 14,
           "maximumWorstToMedianDelta": 959
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 287793,
@@ -678,7 +678,7 @@
           "baselineWorstToMedianDelta": 40,
           "maximumWorstToMedianDelta": 958
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -707,7 +707,7 @@
           "baselineWorstToMedianDelta": 5,
           "maximumWorstToMedianDelta": 198
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 2126876,
@@ -731,7 +731,7 @@
           "baselineWorstToMedianDelta": 32,
           "maximumWorstToMedianDelta": 201
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -761,7 +761,7 @@
           "baselineWorstToMedianDelta": 14,
           "maximumWorstToMedianDelta": 171
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 2221,
@@ -785,7 +785,7 @@
           "baselineWorstToMedianDelta": 25,
           "maximumWorstToMedianDelta": 175
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -815,7 +815,7 @@
           "baselineWorstToMedianDelta": 4,
           "maximumWorstToMedianDelta": 180
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 34535,
@@ -839,7 +839,7 @@
           "baselineWorstToMedianDelta": 42,
           "maximumWorstToMedianDelta": 181
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     },
     {
@@ -869,7 +869,7 @@
           "baselineWorstToMedianDelta": 28,
           "maximumWorstToMedianDelta": 327
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       },
       "constrainedBaseline": {
         "backupBytes": 84343,
@@ -893,7 +893,7 @@
           "baselineWorstToMedianDelta": 37,
           "maximumWorstToMedianDelta": 206
         },
-        "note": "absolute worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "note": "worst-to-median dispersion limits are registered only where the signal is stable enough for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
       }
     }
   ]

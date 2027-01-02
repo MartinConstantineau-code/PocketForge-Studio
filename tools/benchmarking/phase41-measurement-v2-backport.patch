@@ -1028,7 +1028,7 @@ index 3f4ccd9..c1d2959 100644
      fun backupMemoryNegativeControlDetectsBuffering() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
 diff --git a/app/src/main/java/com/example/data/local/MemoryProfiler.kt b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
-index f07b492..eb8a48d 100644
+index f07b492..9df4300 100644
 --- a/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 +++ b/app/src/main/java/com/example/data/local/MemoryProfiler.kt
 @@ -5,15 +5,16 @@ package com.example.data.local
@@ -1070,7 +1070,7 @@ index f07b492..eb8a48d 100644
          val rssIncreaseBytes: Long get() = peakRssBytes - baselineRssBytes
          val nativeHeapIncreaseBytes: Long get() = peakNativeHeapBytes - baselineNativeHeapBytes
          val heapRetainedBytes: Long get() = postHeapBytes - baselineHeapBytes
-@@ -82,17 +90,80 @@ object MemoryProfiler {
+@@ -82,17 +90,106 @@ object MemoryProfiler {
          android.os.Debug.getNativeHeapAllocatedSize()
      }.getOrDefault(0L)
  
@@ -1109,6 +1109,31 @@ index f07b492..eb8a48d 100644
 +            Thread.sleep(25)
 +        }
 +        return confirmed
++    }
++
++    private fun settleNativeHeap() {
++        // Repetitions are independent operation measurements. Native crypto, database
++        // and compression objects can release through asynchronous cleaners after a
++        // previous unmeasured or measured export. Wait for that process-native cleanup
++        // to become observably stable before the baseline; otherwise the next operation
++        // can falsely include prior-repetition cleaner activity or fail to reuse native
++        // memory still occupied by that repetition. Failure is evidence failure, not a
++        // skipped gate.
++        val deadline = System.currentTimeMillis() + 1_500L
++        var last = nativeHeapBytes()
++        var stableSince = System.currentTimeMillis()
++        while (System.currentTimeMillis() < deadline) {
++            Thread.sleep(20)
++            val current = nativeHeapBytes()
++            val now = System.currentTimeMillis()
++            if (current != last) {
++                last = current
++                stableSince = now
++            } else if (now - stableSince >= 60L) {
++                return
++            }
++        }
++        throw IllegalStateException("measurement native heap did not settle before baseline")
 +    }
 +
 +    private fun quiesceFilesystemWrites() {
@@ -1153,11 +1178,12 @@ index f07b492..eb8a48d 100644
 +     * threads are initialized before the baseline so instrumentation memory is not
 +     * attributed to the measured operation. Kernel writeback from prior setup is quiesced
 +     * before timing begins so unrelated benchmark arrangement I/O is not measured as part
-+     * of the production operation.
++     * of the production operation. Process-native cleanup from prior repetitions is also
++     * allowed to settle before the baseline so independent repetitions do not overlap.
       */
      suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
          measureInternal(periodicManagedGc = false, block)
-@@ -108,51 +179,169 @@ object MemoryProfiler {
+@@ -108,51 +205,170 @@ object MemoryProfiler {
          measureInternal(periodicManagedGc = true, block)
  
      private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
@@ -1169,6 +1195,7 @@ index f07b492..eb8a48d 100644
 -        val peakHeap = java.util.concurrent.atomic.AtomicLong(baselineHeap)
 -        val peakNativeHeap = java.util.concurrent.atomic.AtomicLong(baselineNativeHeap)
 -        val peakRss = java.util.concurrent.atomic.AtomicLong(baselineRss)
++        settleNativeHeap()
          val running = java.util.concurrent.atomic.AtomicBoolean(true)
 -        val sampler = Thread {
 -            var nextGcAt = System.currentTimeMillis() + 100

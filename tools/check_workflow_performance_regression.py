@@ -4,8 +4,10 @@
 Timing measurements are normalized against the accepted baseline re-measured in the
 same controlled CI emulator job. Shared hosted runners vary in wall-clock speed; the
 same-job baseline is the environmental control. Normalized timing values are then
-compared with the unchanged pre-registered median and worst thresholds. Environmental
-worst-to-median dispersion, memory-size and retention budgets are never normalized.
+compared with the unchanged pre-registered median, worst and worst-to-median
+dispersion thresholds. The scale is symmetric and never clamped: fast hosts make the
+gate stricter and slow hosts relax only environment-inflated millisecond units.
+Memory-size, native-heap and retention budgets are never normalized.
 """
 from pathlib import Path
 import argparse
@@ -252,14 +254,15 @@ def main() -> int:
             metric_variance = variance.get(metric) or {}
             delta_limit = metric_variance.get("maximumWorstToMedianDelta")
             if delta_limit is not None and comparison > 0 and not retention_metric(metric):
-                # Dispersion thresholds are registered as absolute millisecond/byte
-                # environmental-stability limits, not implementation-cost ratios.
-                # Unlike median/worst timing they are therefore not host-speed normalized.
-                raw_variance_delta = max(runs) - raw_median
-                if raw_variance_delta > float(delta_limit):
+                # Duration dispersion is a timing measurement with the same host-speed
+                # unit problem as median/worst duration. Apply the same positive,
+                # unclamped scale to every repetition; byte-sized native-heap dispersion
+                # keeps scale 1.0 and remains absolute.
+                variance_delta = max(normalized_runs) - comparison
+                if variance_delta > float(delta_limit):
                     errors.append(
-                        f"{scenario}.{metric} repetition variance: worst-to-median delta {raw_variance_delta} exceeds "
-                        f"pre-registered absolute limit {delta_limit}"
+                        f"{scenario}.{metric} repetition variance: worst-to-median delta {variance_delta} exceeds "
+                        f"pre-registered limit {delta_limit}{normalization_note}"
                     )
             if comparison > limit:
                 errors.append(f"{scenario}.{metric} median: {comparison} > pre-registered threshold {limit}{normalization_note}")

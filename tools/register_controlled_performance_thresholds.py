@@ -196,8 +196,9 @@ def workflow_evidence(row: dict[str, str], scenario: str) -> tuple[dict[str, int
 def update_environment(entry: dict, prefix: str, baseline: dict, thresholds: dict, worsts: dict, variances: dict) -> None:
     variance_payload = dict(variances)
     variance_payload["note"] = (
-        "absolute worst-to-median dispersion limits are registered only where the signal is stable enough "
-        "for environmental variance enforcement; GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
+        "worst-to-median dispersion limits are registered only where the signal is stable enough "
+        "for environmental variance enforcement; duration dispersion uses symmetric unclamped host-speed normalization, "
+        "native-heap byte dispersion remains absolute, and GC/RSS occupancy noise remains bounded by non-waivable hard streaming budgets"
     )
     if prefix:
         entry[f"{prefix}Baseline"] = baseline

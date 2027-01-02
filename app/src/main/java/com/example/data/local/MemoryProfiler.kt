@@ -124,6 +124,31 @@ object MemoryProfiler {
         return confirmed
     }
 
+    private fun settleNativeHeap() {
+        // Repetitions are independent operation measurements. Native crypto, database
+        // and compression objects can release through asynchronous cleaners after a
+        // previous unmeasured or measured export. Wait for that process-native cleanup
+        // to become observably stable before the baseline; otherwise the next operation
+        // can falsely include prior-repetition cleaner activity or fail to reuse native
+        // memory still occupied by that repetition. Failure is evidence failure, not a
+        // skipped gate.
+        val deadline = System.currentTimeMillis() + 1_500L
+        var last = nativeHeapBytes()
+        var stableSince = System.currentTimeMillis()
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+            val current = nativeHeapBytes()
+            val now = System.currentTimeMillis()
+            if (current != last) {
+                last = current
+                stableSince = now
+            } else if (now - stableSince >= 60L) {
+                return
+            }
+        }
+        throw IllegalStateException("measurement native heap did not settle before baseline")
+    }
+
     private fun quiesceFilesystemWrites() {
         // Prior benchmark setup often writes workspaces, databases and archives without
         // waiting for kernel writeback. Flush that unrelated I/O before measurement so a
@@ -163,7 +188,8 @@ object MemoryProfiler {
      * threads are initialized before the baseline so instrumentation memory is not
      * attributed to the measured operation. Kernel writeback from prior setup is quiesced
      * before timing begins so unrelated benchmark arrangement I/O is not measured as part
-     * of the production operation.
+     * of the production operation. Process-native cleanup from prior repetitions is also
+     * allowed to settle before the baseline so independent repetitions do not overlap.
      */
     suspend fun <T> measure(block: suspend () -> T): Pair<T, Measurement> =
         measureInternal(periodicManagedGc = false, block)
@@ -181,6 +207,7 @@ object MemoryProfiler {
     private suspend fun <T> measureInternal(periodicManagedGc: Boolean, block: suspend () -> T): Pair<T, Measurement> {
         quiesceFilesystemWrites()
         settleGc()
+        settleNativeHeap()
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
         val measurementActive = java.util.concurrent.atomic.AtomicBoolean(false)
         val sampleLock = Any()
