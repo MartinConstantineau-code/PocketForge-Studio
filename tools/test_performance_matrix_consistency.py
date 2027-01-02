@@ -76,6 +76,12 @@ require("benchmark-results-comparison-memory.csv" in workflow,
         "workflow does not upload controlled comparison memory evidence")
 require("compare_phase41_candidate_benchmarks.py" in workflow and "benchmark-results-comparison.csv" in workflow.split("compare_phase41_candidate_benchmarks.py", 1)[1],
         "standard comparator must use controlled comparison evidence, not full-suite evidence")
+standard_regression = "check_workflow_performance_regression.py downloaded-benchmark-artifact/benchmark-results-comparison.csv downloaded-benchmark-artifact/benchmark-results-comparison-memory.csv"
+require(standard_regression in workflow and "--baseline-benchmark-csv downloaded-benchmark-artifact/phase41-baseline-standard-benchmark-results.csv" in workflow,
+        "standard regression validator must use controlled comparison evidence plus the same-job baseline timing control")
+constrained_regression = "check_workflow_performance_regression.py downloaded-benchmark-artifact-constrained/benchmark-results-constrained.csv downloaded-benchmark-artifact-constrained/benchmark-results-constrained-memory.csv"
+require(constrained_regression in workflow and "--baseline-benchmark-csv downloaded-benchmark-artifact-constrained/phase41-baseline-constrained-benchmark-results.csv" in workflow,
+        "constrained regression validator must use controlled candidate evidence plus the same-job baseline timing control")
 
 if failures:
     print("performance matrix consistency controls failed:", file=sys.stderr)
