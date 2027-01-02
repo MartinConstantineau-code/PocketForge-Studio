@@ -98,6 +98,8 @@ require("mixing one post-failure retry" in final_corrective_test and "arrangemen
         "insufficient-storage benchmark must document why clean restores are not mixed with recovery retries")
 require("primeWithCompleteRoundTrip = true" in final_corrective_test and "restored-workload arrangement" in final_corrective_test,
         "insufficient-storage benchmark must normalize first-generation versus restored physical arrangement")
+require("val (primerExport, _) = com.example.data.local.MemoryProfiler.measure" in final_corrective_test and "first-use sampler/JIT initialization" in final_corrective_test,
+        "insufficient-storage primer must warm the same measurement harness without recording a repetition")
 baseline_script = (ROOT / "tools/revalidate_phase41_baseline.sh").read_text()
 require('getString("enforceMemoryBudgets") != "false"' in regression_test,
         "candidate memory-budget enforcement must default on with an explicit baseline-control opt-out")

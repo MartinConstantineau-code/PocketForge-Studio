@@ -786,11 +786,20 @@ class Phase41FinalCorrectiveInstrumentedTest {
                 throw IllegalStateException("round-trip arrangement primer has no active workload to export")
             }
             backupFile.delete()
-            val primerExport = repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
+            // The primer intentionally uses the same measurement harness as the recorded
+            // repetitions, while its measurements are discarded. Besides normalizing the
+            // database arrangement, this prevents first-use sampler/JIT initialization in
+            // whichever benchmark happens to execute first from being misattributed to the
+            // first recorded repetition.
+            val (primerExport, _) = com.example.data.local.MemoryProfiler.measure {
+                repo.exportEncryptedBackupTyped(passwordProvider(), backupUri, includeRecords = true)
+            }
             assertTrue("round-trip arrangement primer export must succeed: ${primerExport.code} ${primerExport.detail}", primerExport.success)
             included.forEach { repo.deleteProject(it.id) }
             prepareBeforeMeasuredRestore?.invoke(0)
-            val primerReport = repo.restoreEncryptedBackup(passwordProvider(), backupUri)
+            val (primerReport, _) = com.example.data.local.MemoryProfiler.measure {
+                repo.restoreEncryptedBackup(passwordProvider(), backupUri)
+            }
             assertEquals("round-trip arrangement primer must restore the complete workload", expectedRestoredProjects, primerReport.restoredProjects)
             assertTrue("round-trip arrangement primer errors: ${primerReport.errors}", primerReport.errors.isEmpty())
             verifyRestored()
@@ -1300,7 +1309,10 @@ class Phase41FinalCorrectiveInstrumentedTest {
         // with ordinary clean restores made dispersion measure arrangement differences
         // rather than implementation stability. One unrecorded complete primer cycle also
         // normalizes the physical database arrangement so the first measured export is not
-        // the only export of the initially seeded rather than restored workload. The failed
+        // the only export of the initially seeded rather than restored workload. The primer
+        // uses the same measurement harness with its measurements discarded, because this
+        // scenario can execute first under JUnit method ordering and first-use sampler/JIT
+        // initialization otherwise becomes false first-repetition variance. The failed
         // attempt itself remains an unmeasured arrangement/correctness step, exactly as in
         // the original protocol.
         val injectStorageFailureBeforeRetry: suspend (Int) -> Unit = { repetition ->
