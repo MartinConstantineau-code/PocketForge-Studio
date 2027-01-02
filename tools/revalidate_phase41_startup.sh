@@ -19,6 +19,13 @@ if ! git -C "$ROOT" cat-file -e "$BASELINE_SHA^{commit}" 2>/dev/null; then
 fi
 git -C "$ROOT" worktree add --detach "$WORKTREE" "$BASELINE_SHA" >/dev/null
 cd "$WORKTREE"
+if java -version 2>&1 | grep -Eq 'version "21\.'; then
+  # The startup baseline is measured with the Java 21 toolchain already installed.
+  # Removing only the optional download resolver avoids a Plugin Portal failure mode;
+  # baseline production source and the selected Java toolchain remain unchanged.
+  grep -Fx 'plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0" }' settings.gradle.kts >/dev/null
+  sed -i '/^plugins { id("org\.gradle\.toolchains\.foojay-resolver-convention") version "1\.0\.0" }$/d' settings.gradle.kts
+fi
 ./gradlew :app:assembleDebug --no-daemon
 cd "$ROOT"
 python3 tools/measure_android_baseline.py \

@@ -808,11 +808,15 @@ class Phase41EndToEndInstrumentedTest {
                 outFile.delete()
                 outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
             }
-            // Prime lazy exporter, cursor, compression and cipher initialization before
-            // measurement. The registered methodology measures export behavior, not
-            // first-use runtime initialization; regression evidence still includes five
-            // complete measured exports and their worst repetition.
-            writeExportOnce()
+            // Prime lazy exporter, cursor, compression, cipher and sampler/GC initialization
+            // before measurement. The registered methodology measures export behavior, not
+            // first-use runtime or instrumentation initialization; regression evidence still
+            // includes exactly five complete measured exports and their worst repetition.
+            kotlinx.coroutines.runBlocking {
+                com.example.data.local.MemoryProfiler.measureManagedLive {
+                    writeExportOnce()
+                }
+            }
             repeat(repetitionCount) {
                 // Timing is measured without the memory sampler: sampler-forced GC is
                 // instrumentation overhead and must not be counted as production export time.

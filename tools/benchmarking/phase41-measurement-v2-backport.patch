@@ -623,7 +623,7 @@ index ab2ec70..36d580e 100644
              csvField(revision), csvField(device), api.toString(),
              csvField(abi), heapLimitMb.toString(), csvField(environment),
 diff --git a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
-index 3f4ccd9..d3b9152 100644
+index 3f4ccd9..0154c21 100644
 --- a/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 +++ b/app/src/androidTest/java/com/example/Phase41RegressionInstrumentedTest.kt
 @@ -685,10 +685,43 @@ class Phase41EndToEndInstrumentedTest {
@@ -693,22 +693,24 @@ index 3f4ccd9..d3b9152 100644
              val entry = com.example.data.local.PortableBackupManager.BackupEntry(
                  name = "bench", description = "", blueprintJson = "{}", targetStack = "Flutter",
                  files = emptyMap(),
-@@ -767,10 +804,28 @@ class Phase41EndToEndInstrumentedTest {
+@@ -767,11 +804,33 @@ class Phase41EndToEndInstrumentedTest {
                      "[]"
                  }
              )
--            kotlinx.coroutines.runBlocking {
--                com.example.data.local.MemoryProfiler.measureManagedLive {
--                    outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
 +            fun writeExportOnce() {
 +                outFile.delete()
 +                outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
 +            }
-+            // Prime lazy exporter, cursor, compression and cipher initialization before
-+            // measurement. The registered methodology measures export behavior, not
-+            // first-use runtime initialization; regression evidence still includes five
-+            // complete measured exports and their worst repetition.
-+            writeExportOnce()
++            // Prime lazy exporter, cursor, compression, cipher and sampler/GC initialization
++            // before measurement. The registered methodology measures export behavior, not
++            // first-use runtime or instrumentation initialization; regression evidence still
++            // includes exactly five complete measured exports and their worst repetition.
+             kotlinx.coroutines.runBlocking {
+                 com.example.data.local.MemoryProfiler.measureManagedLive {
+-                    outFile.outputStream().use { pm.buildBackupStreaming(passphrase, listOf(entry), it) }
++                    writeExportOnce()
+                 }
+             }
 +            repeat(repetitionCount) {
 +                // Timing is measured without the memory sampler: sampler-forced GC is
 +                // instrumentation overhead and must not be counted as production export time.
@@ -720,12 +722,13 @@ index 3f4ccd9..d3b9152 100644
 +                    com.example.data.local.MemoryProfiler.measureManagedLive {
 +                        writeExportOnce()
 +                    }
-                 }
++                }
 +                memoryRepetitions.add(measured.second)
-             }
++            }
          } finally {
              engine2.close()
-@@ -779,15 +834,33 @@ class Phase41EndToEndInstrumentedTest {
+             context.deleteDatabase("preview_$pid.db")
+@@ -779,15 +838,33 @@ class Phase41EndToEndInstrumentedTest {
          }
          val backupSize = outFile.length()
          outFile.delete()
@@ -760,7 +763,7 @@ index 3f4ccd9..d3b9152 100644
      private fun memoryCsvRow(evidence: ExportMemoryEvidence): String {
          val m = evidence.measurement
          val args = InstrumentationRegistry.getArguments()
-@@ -796,25 +869,52 @@ class Phase41EndToEndInstrumentedTest {
+@@ -796,25 +873,52 @@ class Phase41EndToEndInstrumentedTest {
          val device = android.os.Build.MODEL.replace(",", ";")
          val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.replace(",", ";") ?: "unknown"
          val heapLimitMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
@@ -819,7 +822,7 @@ index 3f4ccd9..d3b9152 100644
          val dir = context.getExternalFilesDir(null) ?: context.filesDir
          val file = java.io.File(dir, "backup-memory-benchmark.csv")
          if (!file.exists()) file.writeText(header + "\n")
-@@ -829,47 +929,115 @@ class Phase41EndToEndInstrumentedTest {
+@@ -829,47 +933,115 @@ class Phase41EndToEndInstrumentedTest {
      }
  
      private fun assertStreamingMemory(evidence: ExportMemoryEvidence) {
@@ -881,25 +884,25 @@ index 3f4ccd9..d3b9152 100644
 +        )
 +        val managedLiveMinusOccupancyMedian = medianLong(
 +            evidence.memoryRepetitions.map { it.liveHeapIncreaseBytes - it.heapIncreaseBytes }
-         )
-         assertTrue(
--            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
--                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
--            m.nativeHeapIncreaseBytes < nativePeakBudget
++        )
++        assertTrue(
 +            "${evidence.rowCount} rows: confirmed-post-GC managed live-memory median increase " +
 +                "${managedLiveIncrease / 1024} KiB must stay below ${managedPeakBudget / 1024} KiB " +
 +                "and per-repetition live-minus-occupancy evidence must not be positive",
 +            managedLiveIncrease < managedPeakBudget && managedLiveMinusOccupancyMedian <= 0
          )
          assertTrue(
--            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
--                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
--            m.rssIncreaseBytes < rssPeakBudget
+-            "${evidence.rowCount} rows: DURING-export native heap peak increase " +
+-                "${m.nativeHeapIncreaseBytes / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
+-            m.nativeHeapIncreaseBytes < nativePeakBudget
 +            "${evidence.rowCount} rows: DURING-export native heap median peak increase " +
 +                "${nativeIncrease / 1024} KiB must stay below ${nativePeakBudget / 1024} KiB",
 +            nativeIncrease < nativePeakBudget
-+        )
-+        assertTrue(
+         )
+         assertTrue(
+-            "${evidence.rowCount} rows: DURING-export RSS peak increase " +
+-                "${m.rssIncreaseBytes / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
+-            m.rssIncreaseBytes < rssPeakBudget
 +            "${evidence.rowCount} rows: DURING-export RSS median peak increase " +
 +                "${rssIncrease / 1024} KiB must stay below ${rssPeakBudget / 1024} KiB",
 +            rssIncrease < rssPeakBudget
@@ -954,7 +957,7 @@ index 3f4ccd9..d3b9152 100644
      @Test
      fun backupMemoryScalingBenchmark() {
          val context = InstrumentationRegistry.getInstrumentation().targetContext
-@@ -891,6 +1059,42 @@ class Phase41EndToEndInstrumentedTest {
+@@ -891,6 +1063,42 @@ class Phase41EndToEndInstrumentedTest {
          assertStreamingMemory(evidence)
      }
  

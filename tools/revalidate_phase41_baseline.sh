@@ -13,7 +13,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASELINE_SHA="4b2c1125e3acce79b852e1a332aebf6195fe8dd4"
 PATCH_FILE="$ROOT/tools/benchmarking/phase41-measurement-v2-backport.patch"
-PATCH_SHA256="b908248633ccfaece8556997468287fb127d862fc54280f7a2d64978b6102179"
+PATCH_SHA256="7018be7f26b763b3ea59c615ac9d9da6f5e9c75244f8a630eeb5ae57e35a27af"
 WORKTREE="${RUNNER_TEMP:-/tmp}/pocketforge-phase41-baseline-measurement"
 OUT_CSV="$ROOT/phase41-baseline-${ENVIRONMENT}-benchmark-results.csv"
 
@@ -37,6 +37,14 @@ git apply "$PATCH_FILE"
 # Prove that the applied overlay is exactly the reviewed measurement-only patch:
 # reversing it must restore a clean accepted-baseline worktree.
 git apply --reverse --check "$PATCH_FILE"
+
+if java -version 2>&1 | grep -Eq 'version "21\.'; then
+  # The accepted measurement baseline uses the Java 21 toolchain already installed.
+  # Removing only the optional download resolver avoids a Plugin Portal failure mode;
+  # baseline production source and the selected Java toolchain remain unchanged.
+  grep -Fx 'plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0" }' settings.gradle.kts >/dev/null
+  sed -i '/^plugins { id("org\.gradle\.toolchains\.foojay-resolver-convention") version "1\.0\.0" }$/d' settings.gradle.kts
+fi
 
 FILTER="$(bash "$ROOT/tools/performance_matrix_filter.sh")"
 adb logcat -G 4M 2>/dev/null || true
