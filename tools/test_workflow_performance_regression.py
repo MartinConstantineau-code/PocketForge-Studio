@@ -106,6 +106,16 @@ def main():
     run(regressed_memory_candidate, regressed_bench_candidate, False, regressed_memory_base, regressed_bench_base)
     print("negative control rejected: normalized candidate timing regression")
 
+    _, fast_memory_base, fast_memory_candidate, _, fast_bench_base, fast_bench_candidate = fixture(time_scale=0.5, candidate_time_ratio=1.15)
+    run(fast_memory_candidate, fast_bench_candidate, True, fast_memory_base, fast_bench_base)
+    print("positive control accepted: fast host does not inflate candidate timing")
+
+    cold_first = [dict(row) for row in bench]
+    many_small = next(row for row in cold_first if row["scenario"] == "many-small-files")
+    many_small["export_ms_run_1"] = "1450"
+    run(memory, cold_first, True)
+    print("positive control accepted: bounded first-use cold outlier excluded from warm dispersion")
+
     stale = [dict(row) for row in memory]; stale[0]["revision"] = "d"*40
     run(stale, bench, False); print("negative control rejected: stale revision")
     missing = memory[1:]
