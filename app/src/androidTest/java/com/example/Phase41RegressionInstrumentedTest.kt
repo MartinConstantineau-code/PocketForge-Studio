@@ -907,7 +907,7 @@ class Phase41EndToEndInstrumentedTest {
             revision, device, android.os.Build.VERSION.SDK_INT.toString(), abi, heapLimitMb.toString(), ramTotalMb.toString(), environment,
             evidence.memoryRepetitions.size.toString(),
             m.occupancySampleCount.toString(), m.nativeRssSampleCount.toString(), m.gcSamplesRequested.toString(), m.gcSamplesConfirmed.toString(), m.postGcConfirmed.toString(),
-            "pocketforge-memory/v2", "prime-export-uninstrumented-duration-gc-measured-memory"
+            "pocketforge-memory/v2", "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs"
         ).plus(repetitionValues).joinToString(",")
     }
 

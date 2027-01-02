@@ -297,7 +297,7 @@ class TestRound10NegativeSuite(unittest.TestCase):
             "gc_samples_confirmed": "4",
             "post_gc_confirmed": "true",
             "measurement_protocol": "pocketforge-memory/v2",
-            "warmup_methodology": "prime-export-uninstrumented-duration-gc-measured-memory",
+            "warmup_methodology": "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs",
         })
         raw = ",".join(rec[name] for name in names)
         valid, errors = C.validate_memory_rows(C.EXPECTED_MEMORY_HEADER, [raw, raw], expected_revision=REV, expected_environment="standard")

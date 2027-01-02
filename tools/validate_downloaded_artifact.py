@@ -167,7 +167,7 @@ def validate_environment_metadata(rows, failures, label, expected_environment):
             if row.get("measurement_protocol") != "pocketforge-memory/v2":
                 failures.append(f"{name} unsupported measurement protocol {row.get('measurement_protocol')!r}")
                 continue
-            if row.get("warmup_methodology") != "prime-export-uninstrumented-duration-gc-measured-memory":
+            if row.get("warmup_methodology") != "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs":
                 failures.append(f"{name} unsupported warmup methodology")
                 continue
             if row.get("post_gc_confirmed") != "true":

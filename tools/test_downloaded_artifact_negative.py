@@ -51,7 +51,7 @@ def memory_row(scenario, count, environment, control=False):
         "occupancy_sample_count": "10", "native_rss_sample_count": "10",
         "gc_samples_requested": "4", "gc_samples_confirmed": "4", "post_gc_confirmed": "true",
         "measurement_protocol": "pocketforge-memory/v2",
-        "warmup_methodology": "prime-export-uninstrumented-duration-gc-measured-memory",
+        "warmup_methodology": "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs",
     }
     for metric in collector.MEMORY_REPETITION_METRICS:
         value = row[metric]

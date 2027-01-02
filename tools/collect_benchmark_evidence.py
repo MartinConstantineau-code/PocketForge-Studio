@@ -266,7 +266,7 @@ def validate_memory_rows(header, rows, expected_revision=None, expected_environm
         if rec["measurement_protocol"] != "pocketforge-memory/v2":
             errors.append(f"unsupported memory measurement protocol {rec['measurement_protocol']!r}")
             continue
-        if rec["warmup_methodology"] != "prime-export-uninstrumented-duration-gc-measured-memory":
+        if rec["warmup_methodology"] != "prime-export-memory-measured-then-five-duration-only-plus-memory-measured-pairs":
             errors.append(f"unsupported memory warmup methodology {rec['warmup_methodology']!r}")
             continue
         if rec["post_gc_confirmed"] != "true":
